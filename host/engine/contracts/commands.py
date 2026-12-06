@@ -30,6 +30,13 @@ class CommandCatalog(str, Enum):
     MEDIA_PREVIOUS = "MEDIA_PREVIOUS"
     MOUSE_CLICK = "MOUSE_CLICK"
     SCREEN_INTERACT = "SCREEN_INTERACT"
+    AUDIO_SESSIONS_LIST = "AUDIO_SESSIONS_LIST"
+    AUDIO_SESSION_SET_VOLUME = "AUDIO_SESSION_SET_VOLUME"
+    MOUSE_MOVE_RELATIVE = "MOUSE_MOVE_RELATIVE"
+    MOUSE_SCROLL = "MOUSE_SCROLL"
+    KEYBOARD_TYPE = "KEYBOARD_TYPE"
+    KEYBOARD_KEY = "KEYBOARD_KEY"
+    SYSTEM_STATS = "SYSTEM_STATS"
 
 
 class MediaAction(str, Enum):
@@ -139,7 +146,7 @@ class AppLaunchPayload(BaseModel):
                 raise ValueError("target_path o app_id es obligatorio para la plataforma SYSTEM")
             if self.target_path:
                 tp = self.target_path.strip()
-                if ".." in tp or tp.startswith("\\\\") or any(c in tp for c in ("\r", "\n", "\0", "|", ";", "&", "`")):
+                if ".." in tp or tp.startswith("\\\\") or any(c in tp for c in ("\r", "\n", "\0", "|", ";", "&", "`", "$")):
                     raise ValueError("target_path contiene secuencias o metacaracteres prohibidos.")
         return self
 
@@ -268,9 +275,9 @@ class OpenUrlPayload(BaseModel):
         if not raw:
             raise ValueError("La URL no puede estar vacía.")
 
-        # Evitar caracteres de control o inyección de nueva línea
-        if any(c in raw for c in ("\r", "\n", "\0")):
-            raise ValueError("La URL contiene caracteres de control no permitidos.")
+        # Evitar caracteres de control o espacios prohibidos
+        if any(ord(c) < 32 or ord(c) == 127 for c in raw) or " " in raw:
+            raise ValueError("La URL contiene caracteres de control o espacios no permitidos.")
 
         parsed_orig = urllib.parse.urlparse(raw)
         if parsed_orig.scheme:
@@ -393,6 +400,97 @@ class MouseClickPayload(BaseModel):
 ScreenInteractPayload = MouseClickPayload
 
 
+class AudioSessionsListPayload(BaseModel):
+    """Payload para listar las sesiones de audio activas y el volumen maestro."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class AudioSessionSetVolumePayload(BaseModel):
+    """
+    Payload para ajustar volumen (0.0..1.0) o silencio (mute) de una aplicación o del volumen maestro.
+    """
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    pid: Optional[int] = Field(default=None, ge=1, le=4194304, description="PID del proceso de audio.")
+    name: Optional[str] = Field(default=None, min_length=1, max_length=128, description="Nombre del proceso de audio.")
+    is_master: bool = Field(default=False, description="True para modificar el volumen maestro del sistema.")
+    volume: Optional[float] = Field(default=None, ge=0.0, le=1.0, description="Nivel de volumen normalizado [0.0, 1.0].")
+    mute: Optional[bool] = Field(default=None, description="Estado de silencio (True/False).")
+
+    @model_validator(mode="after")
+    def validate_audio_target(self) -> "AudioSessionSetVolumePayload":
+        if not self.is_master and self.pid is None and not self.name:
+            raise ValueError("Debe especificar 'is_master=True', 'pid' o 'name'.")
+        if self.volume is None and self.mute is None:
+            raise ValueError("Debe especificar al menos 'volume' o 'mute'.")
+        return self
+
+
+class MouseMoveRelativePayload(BaseModel):
+    """Payload para desplazamiento relativo del ratón (Trackpad) y clic en la posición actual."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    dx: int = Field(default=0, ge=-500, le=500, description="Desplazamiento horizontal relativo en píxeles.")
+    dy: int = Field(default=0, ge=-500, le=500, description="Desplazamiento vertical relativo en píxeles.")
+    button: Optional[Literal["left", "right", "middle", "double_left"]] = Field(
+        default=None,
+        description="Clic opcional en la posición actual del cursor tras el movimiento.",
+    )
+
+
+class MouseScrollPayload(BaseModel):
+    """Payload para desplazamiento de rueda de ratón vertical/horizontal (Trackpad)."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    delta_y: int = Field(default=0, ge=-2400, le=2400, description="Delta de scroll vertical (positivo=arriba, negativo=abajo).")
+    delta_x: int = Field(default=0, ge=-2400, le=2400, description="Delta de scroll horizontal.")
+
+
+class KeyboardTypePayload(BaseModel):
+    """Payload para escritura remota Unicode segura (máximo 256 caracteres)."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    text: str = Field(..., min_length=1, max_length=256, description="Texto Unicode a escribir en el PC.")
+
+    @model_validator(mode="after")
+    def validate_text_chars(self) -> "KeyboardTypePayload":
+        if any((ord(c) < 32 and c != "\t") or ord(c) == 127 for c in self.text):
+            raise ValueError("El texto contiene caracteres de control no permitidos.")
+        return self
+
+
+AllowedSpecialKey = Literal[
+    "enter",
+    "backspace",
+    "tab",
+    "escape",
+    "space",
+    "up",
+    "down",
+    "left",
+    "right",
+    "delete",
+    "copy",
+    "paste",
+    "undo",
+    "select_all",
+    "win_d",
+    "alt_tab",
+]
+
+
+class KeyboardKeyPayload(BaseModel):
+    """Payload para teclas especiales y atajos validados contra lista blanca cerrada."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    key: AllowedSpecialKey = Field(..., description="Tecla especial o atajo permitido.")
+
+
+class SystemStatsPayload(BaseModel):
+    """Payload para consultar métricas de rendimiento en tiempo real (CPU, RAM, GPU, Disco, Red)."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
 CommandPayloadType = Union[
     MediaPayload,
     PowerPayload,
@@ -411,6 +509,13 @@ CommandPayloadType = Union[
     MediaNextPayload,
     MediaPreviousPayload,
     MouseClickPayload,
+    AudioSessionsListPayload,
+    AudioSessionSetVolumePayload,
+    MouseMoveRelativePayload,
+    MouseScrollPayload,
+    KeyboardTypePayload,
+    KeyboardKeyPayload,
+    SystemStatsPayload,
 ]
 
 COMMAND_PAYLOAD_SCHEMA_MAP: Dict[CommandCatalog, type[BaseModel]] = {
@@ -432,6 +537,13 @@ COMMAND_PAYLOAD_SCHEMA_MAP: Dict[CommandCatalog, type[BaseModel]] = {
     CommandCatalog.MEDIA_PREVIOUS: MediaPreviousPayload,
     CommandCatalog.MOUSE_CLICK: MouseClickPayload,
     CommandCatalog.SCREEN_INTERACT: MouseClickPayload,
+    CommandCatalog.AUDIO_SESSIONS_LIST: AudioSessionsListPayload,
+    CommandCatalog.AUDIO_SESSION_SET_VOLUME: AudioSessionSetVolumePayload,
+    CommandCatalog.MOUSE_MOVE_RELATIVE: MouseMoveRelativePayload,
+    CommandCatalog.MOUSE_SCROLL: MouseScrollPayload,
+    CommandCatalog.KEYBOARD_TYPE: KeyboardTypePayload,
+    CommandCatalog.KEYBOARD_KEY: KeyboardKeyPayload,
+    CommandCatalog.SYSTEM_STATS: SystemStatsPayload,
 }
 
 

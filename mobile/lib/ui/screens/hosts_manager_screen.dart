@@ -167,66 +167,133 @@ class _HostsManagerScreenState extends State<HostsManagerScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFF090A0F),
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF11141C),
-        elevation: 0,
-        title: const Row(
-          children: [
-            Icon(Icons.devices_rounded, color: Color(0xFF6366F1), size: 22),
-            SizedBox(width: 10),
-            Flexible(
-              child: Text(
-                'Mis Ordenadores',
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-              ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isLandscape = constraints.maxWidth > constraints.maxHeight;
+
+        return Scaffold(
+          backgroundColor: const Color(0xFF090A0F),
+          body: SafeArea(
+            child: Column(
+              children: [
+                Expanded(
+                  child: CustomScrollView(
+                    slivers: [
+                      SliverAppBar(
+                        floating: true,
+                        snap: true,
+                        backgroundColor: const Color(0xFF11141C),
+                        elevation: 0,
+                        toolbarHeight: isLandscape ? 42 : 54,
+                        title: Row(
+                          children: [
+                            const Icon(Icons.devices_rounded,
+                                color: Color(0xFF6366F1), size: 20),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                'Mis Ordenadores',
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                    fontSize: isLandscape ? 15 : 18,
+                                    fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                          ],
+                        ),
+                        actions: [
+                          IconButton(
+                            icon: const Icon(Icons.refresh_rounded,
+                                color: Colors.white70),
+                            tooltip: 'Comprobar estado de conexión',
+                            onPressed: () => _pingAllHosts(_hosts),
+                          ),
+                        ],
+                      ),
+                      if (_isLoading)
+                        const SliverFillRemaining(
+                          hasScrollBody: false,
+                          child: Center(
+                            child: CircularProgressIndicator(
+                                color: Color(0xFF6366F1)),
+                          ),
+                        )
+                      else if (_hosts.isEmpty)
+                        SliverFillRemaining(
+                          hasScrollBody: false,
+                          child: _buildEmptyState(),
+                        )
+                      else
+                        SliverToBoxAdapter(
+                          child: _buildHostsListContent(constraints.maxWidth),
+                        ),
+                    ],
+                  ),
+                ),
+                Container(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: isLandscape ? 6 : 12,
+                  ),
+                  decoration: const BoxDecoration(
+                    color: Color(0xFF11141C),
+                    border: Border(top: BorderSide(color: Color(0xFF1E2230))),
+                  ),
+                  child: SizedBox(
+                    width: double.infinity,
+                    height: 48,
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF6366F1),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                      ),
+                      icon: const Icon(Icons.qr_code_scanner_rounded,
+                          color: Colors.white),
+                      label: const Text(
+                        '+ Vincular Nuevo Ordenador',
+                        style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold),
+                      ),
+                      onPressed: _pairNewHost,
+                    ),
+                  ),
+                ),
+              ],
             ),
-          ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildHostsListContent(double maxWidth) {
+    final isWide = maxWidth >= 600;
+    if (isWide) {
+      final cardWidth = (maxWidth - 46) / 2;
+      return Padding(
+        padding: const EdgeInsets.all(14),
+        child: Wrap(
+          spacing: 14,
+          runSpacing: 14,
+          children: _hosts
+              .map(
+                (host) => SizedBox(
+                  width: cardWidth,
+                  child: _buildHostCard(host, bottomMargin: 0),
+                ),
+              )
+              .toList(),
         ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh_rounded, color: Colors.white70),
-            tooltip: 'Comprobar estado de conexión',
-            onPressed: () => _pingAllHosts(_hosts),
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: _isLoading
-            ? const Center(
-                child: CircularProgressIndicator(color: Color(0xFF6366F1)))
-            : _hosts.isEmpty
-                ? _buildEmptyState()
-                : _buildHostsList(),
-      ),
-      bottomNavigationBar: SafeArea(
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          decoration: const BoxDecoration(
-            color: Color(0xFF11141C),
-            border: Border(top: BorderSide(color: Color(0xFF1E2230))),
-          ),
-          child: ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF6366F1),
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12)),
-            ),
-            icon:
-                const Icon(Icons.qr_code_scanner_rounded, color: Colors.white),
-            label: const Text(
-              '+ Vincular Nuevo Ordenador',
-              style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 15,
-                  fontWeight: FontWeight.bold),
-            ),
-            onPressed: _pairNewHost,
-          ),
-        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        children: _hosts.map((host) => _buildHostCard(host)).toList(),
       ),
     );
   }
@@ -267,39 +334,6 @@ class _HostsManagerScreenState extends State<HostsManagerScreen> {
           ],
         ),
       ),
-    );
-  }
-
-  Widget _buildHostsList() {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final isWide = constraints.maxWidth >= 600;
-        if (isWide) {
-          // Cuadrícula adaptativa de 2 columnas en orientación horizontal / tablets
-          final cardWidth = (constraints.maxWidth - 46) / 2;
-          return SingleChildScrollView(
-            padding: const EdgeInsets.all(16),
-            child: Wrap(
-              spacing: 14,
-              runSpacing: 14,
-              children: _hosts
-                  .map(
-                    (host) => SizedBox(
-                      width: cardWidth,
-                      child: _buildHostCard(host, bottomMargin: 0),
-                    ),
-                  )
-                  .toList(),
-            ),
-          );
-        }
-
-        return ListView.builder(
-          padding: const EdgeInsets.all(16),
-          itemCount: _hosts.length,
-          itemBuilder: (context, index) => _buildHostCard(_hosts[index]),
-        );
-      },
     );
   }
 

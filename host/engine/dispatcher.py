@@ -29,6 +29,13 @@ from host.engine.contracts.commands import (
     MediaNextPayload,
     MediaPreviousPayload,
     MouseClickPayload,
+    AudioSessionsListPayload,
+    AudioSessionSetVolumePayload,
+    MouseMoveRelativePayload,
+    MouseScrollPayload,
+    KeyboardTypePayload,
+    KeyboardKeyPayload,
+    SystemStatsPayload,
 )
 import socket
 from host.engine.contracts.envelope import SignedEnvelope
@@ -71,6 +78,19 @@ from host.engine.handlers.apps import (
 )
 from host.engine.handlers.screen import capture_screen_jpeg, ScreenCaptureError
 from host.engine.handlers.mouse import execute_mouse_click, MouseExecutionError
+from host.engine.handlers.input_remote import (
+    execute_mouse_move_relative,
+    execute_mouse_scroll,
+    execute_keyboard_type,
+    execute_keyboard_key,
+    InputRemoteError,
+)
+from host.engine.handlers.audio_mixer import (
+    list_audio_sessions,
+    set_audio_session_volume,
+    AudioMixerError,
+)
+from host.core.discovery.system_monitor import get_system_stats, SystemMonitorError
 from host.engine.handlers.camera import capture_camera_jpeg, CameraCaptureError
 from host.engine.handlers.audio_stream import play_audio_chunk, AudioStreamError
 from host.engine.handlers.unlock import (
@@ -257,6 +277,37 @@ class CommandDispatcher:
                     button=parsed_payload.button,
                     monitor_index=parsed_payload.monitor_index if parsed_payload.monitor_index is not None else 1,
                 )
+            elif envelope.command_id == CommandCatalog.AUDIO_SESSIONS_LIST:
+                assert isinstance(parsed_payload, AudioSessionsListPayload)
+                extra_data = list_audio_sessions()
+            elif envelope.command_id == CommandCatalog.AUDIO_SESSION_SET_VOLUME:
+                assert isinstance(parsed_payload, AudioSessionSetVolumePayload)
+                extra_data = set_audio_session_volume(
+                    pid=parsed_payload.pid,
+                    name=parsed_payload.name,
+                    is_master=parsed_payload.is_master,
+                    volume=parsed_payload.volume,
+                    mute=parsed_payload.mute,
+                )
+            elif envelope.command_id == CommandCatalog.MOUSE_MOVE_RELATIVE:
+                assert isinstance(parsed_payload, MouseMoveRelativePayload)
+                extra_data = execute_mouse_move_relative(
+                    dx=parsed_payload.dx,
+                    dy=parsed_payload.dy,
+                    button=parsed_payload.button,
+                )
+            elif envelope.command_id == CommandCatalog.MOUSE_SCROLL:
+                assert isinstance(parsed_payload, MouseScrollPayload)
+                extra_data = execute_mouse_scroll(delta_y=parsed_payload.delta_y, delta_x=parsed_payload.delta_x)
+            elif envelope.command_id == CommandCatalog.KEYBOARD_TYPE:
+                assert isinstance(parsed_payload, KeyboardTypePayload)
+                extra_data = execute_keyboard_type(text=parsed_payload.text)
+            elif envelope.command_id == CommandCatalog.KEYBOARD_KEY:
+                assert isinstance(parsed_payload, KeyboardKeyPayload)
+                extra_data = execute_keyboard_key(key=parsed_payload.key)
+            elif envelope.command_id == CommandCatalog.SYSTEM_STATS:
+                assert isinstance(parsed_payload, SystemStatsPayload)
+                extra_data = get_system_stats()
             else:
                 raise ValueError(f"Comando no soportado: {envelope.command_id}")
 
@@ -280,6 +331,20 @@ class CommandDispatcher:
                 success_msg = "Pista anterior reproducida exitosamente."
             elif envelope.command_id in (CommandCatalog.MOUSE_CLICK, CommandCatalog.SCREEN_INTERACT):
                 success_msg = f"Interacción de ratón ({extra_data.get('button')}) ejecutada en ({extra_data.get('target_x')}, {extra_data.get('target_y')})."
+            elif envelope.command_id == CommandCatalog.AUDIO_SESSIONS_LIST:
+                success_msg = f"{len(extra_data.get('sessions', []))} sesiones de audio activas detectadas."
+            elif envelope.command_id == CommandCatalog.AUDIO_SESSION_SET_VOLUME:
+                success_msg = "Volumen actualizado exitosamente."
+            elif envelope.command_id == CommandCatalog.MOUSE_MOVE_RELATIVE:
+                success_msg = "Cursor desplazado."
+            elif envelope.command_id == CommandCatalog.MOUSE_SCROLL:
+                success_msg = "Scroll ejecutado."
+            elif envelope.command_id == CommandCatalog.KEYBOARD_TYPE:
+                success_msg = "Texto enviado al teclado remoto."
+            elif envelope.command_id == CommandCatalog.KEYBOARD_KEY:
+                success_msg = f"Tecla '{extra_data.get('key')}' enviada."
+            elif envelope.command_id == CommandCatalog.SYSTEM_STATS:
+                success_msg = "Métricas del sistema recolectadas exitosamente."
             else:
                 success_msg = f"Comando {envelope.command_id.value} ejecutado exitosamente."
 
@@ -314,7 +379,15 @@ class CommandDispatcher:
                 message="No se pudo cerrar la aplicación solicitada.",
                 error_code="APP_CLOSE_FAILED"
             )
-        except (MediaExecutionError, PowerExecutionError, AppLaunchError, ScreenCaptureError, CameraCaptureError, AudioStreamError, UnlockExecutionError, MouseExecutionError) as e:
+        except AudioMixerError as e:
+            logger.error("Error en mezclador de audio: %s", e)
+            return ExecutionResult(
+                status=ExecutionStatus.ERROR,
+                command_id=envelope.command_id.value,
+                message=str(e),
+                error_code="AUDIO_MIXER_ERROR"
+            )
+        except (MediaExecutionError, PowerExecutionError, AppLaunchError, ScreenCaptureError, CameraCaptureError, AudioStreamError, UnlockExecutionError, MouseExecutionError, InputRemoteError, SystemMonitorError) as e:
             logger.error("Error durante la ejecución del handler Win32: %s", e)
             return ExecutionResult(
                 status=ExecutionStatus.ERROR,

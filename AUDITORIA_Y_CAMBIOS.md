@@ -176,5 +176,41 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
   - Re-ejecución completa de auditoría WoL (**OK**), AST PowerShell (**OK**), `py_compile` (**59/59 OK**), `pytest tests` (**127/127 passed**), parseo AST Dart (**29/29 OK**), `dart analyze` (**0 issues**) y 7 suites de `mobile/test/` (**38/38 passed**).
   - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
 
+---
+
+## 9. Mejora UX Horizontal, Fix Spotify/UWP + Webs y 3 Nuevas Pantallas Completas
+
+### 9.1 Cambios Implementados
+1. **Rediseño Horizontal Ultralimpio y Eliminación del Botón de Giro (`main.dart`, `deck_screen.dart`, `screen_viewer_screen.dart`, `apps_screen.dart`, `games_screen.dart`, `hosts_manager_screen.dart`):**
+   - Eliminado `orientation_helper.dart` y el botón manual de orientación, manteniendo las 4 orientaciones desbloqueadas de forma natural en `main.dart` y `AndroidManifest.xml`.
+   - En Landscape, todas las pantallas principales usan `SliverAppBar(floating: true, snap: true)` compacto (`40–42px`) o barras integradas de una sola fila; en `screen_viewer_screen.dart`, el modo horizontal activa `SystemUiMode.immersiveSticky` y reemplaza la barra fija por una píldora flotante semitransparente colapsable para aprovechar prácticamente el 100% de la pantalla.
+2. **Fix Spotify / Microsoft Store / UWP en Descubrimiento y Favoritos (`app_scanner.py`, `commands.py`, `favorite_apps_service.dart`, `apps_screen.dart`):**
+   - `app_scanner.py` ahora complementa el Menú Inicio con `scan_uwp_start_apps()` (`Get-StartApps` en PowerShell sin `shell=True`) descubriendo apps Store/UWP como **Spotify** (`shell:AppsFolder\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify`) y **WhatsApp**.
+   - `launch_system_app()`, `AppLaunchPayload` y `FavoriteApp.isTargetPathSafe()` validan y soportan `shell:AppsFolder\<AUMID>`, `.lnk`, `.exe` y `.appref-ms`, bloqueando estrictamente `..`, rutas UNC `\\`, `$`, `;`, `&`, `|`, `` ` `` y caracteres de control.
+3. **Soporte de Páginas Web en "Mis Aplicaciones • Acceso Rápido" (`favorite_apps_service.dart`, `apps_screen.dart`, `commands.py`):**
+   - Extendido `FavoriteApp` para admitir `type: 'app'` y `type: 'web'` (`url`, autocompletado `https://`, icono web distintivo y despacho mediante `OPEN_URL`).
+   - El modal `+ Añadir` ofrece dos pestañas dedicadas: **Aplicación del PC** y **Página Web** (con validación estricta `http`/`https` y bloqueo de `file://`, `javascript:`, `cmd:`, `ms-msdt:`).
+4. **Nueva Pantalla — Mezclador de Volumen por Aplicación (`host/engine/handlers/audio_mixer.py` + `mobile/lib/ui/screens/audio_mixer_screen.dart`):**
+   - Implementados `AUDIO_SESSIONS_LIST` y `AUDIO_SESSION_SET_VOLUME` usando `pycaw` + `comtypes` envueltos en `CoInitialize()`/`CoUninitialize()` para ejecución segura en `asyncio.to_thread` (con dependencias añadidas en `requirements.txt` y fallback seguro si no estuvieran instaladas).
+   - Interfaz ergonómica a una mano con **Volumen Maestro** fijo en la zona inferior del pulgar, botones Mute ≥ 48dp, sliders gruesos con debounce ligero y cuadrícula de 2 columnas en horizontal.
+5. **Nueva Pantalla — Trackpad y Teclado Remoto (`host/engine/handlers/input_remote.py` + `mobile/lib/ui/screens/input_pad_screen.dart`):**
+   - Implementados `MOUSE_MOVE_RELATIVE` (`dx`/`dy` acotados `[-500, 500]` + clic opcional en posición actual), `MOUSE_SCROLL` (`MOUSEEVENTF_WHEEL`/`HWHEEL`), `KEYBOARD_TYPE` (`KEYEVENTF_UNICODE` soportando `ñ`, acentos y símbolos, máx 256 chars) y `KEYBOARD_KEY` con lista blanca cerrada (`ALLOWED_SPECIAL_KEYS`).
+   - Trackpad ergonómico con barra lateral derecha de scroll para 1 solo pulgar, botones grandes Clic Izquierdo/Derecho, fila de teclas rápidas y teclado nativo; en horizontal distribuye el trackpad a la izquierda y controles a la derecha.
+6. **Nueva Pantalla — Monitor de Rendimiento en Vivo (`host/core/discovery/system_monitor.py` + `mobile/lib/ui/screens/system_monitor_screen.dart`):**
+   - Implementado `SYSTEM_STATS` (CPU, RAM, GPU multi-fabricante con fallback `null` seguro sin `shell=True`, Disco principal, velocidad de Red por delta y Uptime).
+   - Polling ligero cada `1.8s` con pausa/cancelación automática en `dispose()` y cambio de ciclo de vida, gráfica sparkline en vivo de CPU/RAM, cuadrícula de 2–3 columnas en horizontal y botón inferior directo a la pestaña de **Procesos** (`AppsScreen(initialTabIndex: 1)`).
+
+### 9.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
+- **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
+  - Verificación de eliminación de `orientation_helper` y auditoría AST de `0` llamadas con `shell=True` en `host/`: **OK**.
+  - `py_compile`: **63/63 módulos Python compilados sin errores**.
+  - `pytest tests`: **132/132 tests en verde** (incluyendo `tests/test_ux_and_new_screens.py`).
+  - Parseo AST Dart (`dart format --output=none` en 33 archivos), `dart analyze` (**0 issues**) y **8 suites en `mobile/test/`** (`crypto_test.dart`, `favorite_apps_test.dart`, `pairing_test.dart`, `remote_models_test.dart`, `saved_hosts_test.dart`, `touch_coordinate_mapper_test.dart`, `updater_test.dart`, `zero_trust_test.dart`): **40/40 tests en verde**.
+  - Modificaciones realizadas durante la Vuelta 1: **0 líneas**.
+- **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
+  - Re-ejecución íntegra de auditoría AST/seguridad (**OK**), `py_compile` (**63/63 OK**), `pytest tests` (**132/132 passed**), parseo AST Dart (**33/33 OK**), `dart analyze` (**0 issues**) y 8 suites de `mobile/test/` (**40/40 passed**).
+  - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
+
+
 
 

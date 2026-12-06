@@ -168,9 +168,11 @@ class RemoteControlClient {
         return;
       }
 
-      // Los paquetes de streaming (como chunks de audio) no deben resolver completers de otros comandos
+      // Los paquetes de streaming/entrada continua no deben resolver completers de otros comandos
       final cmdId = jsonMap['command_id'] as String?;
-      if (cmdId == 'MIC_AUDIO_CHUNK') {
+      if (cmdId == 'MIC_AUDIO_CHUNK' ||
+          cmdId == 'MOUSE_MOVE_RELATIVE' ||
+          cmdId == 'MOUSE_SCROLL') {
         return;
       }
 
@@ -343,6 +345,89 @@ class RemoteControlClient {
   /// Envía la instrucción multimedia de reproducir o pausar (MEDIA / PLAY_PAUSE).
   Future<void> mediaPlayPause() async =>
       await sendCommand(commandId: 'MEDIA', payload: {'action': 'PLAY_PAUSE'});
+
+  /// Abre una URL validada (http/https) en el navegador del PC.
+  Future<Map<String, dynamic>> openUrl(String url) async =>
+      await sendCommand(commandId: 'OPEN_URL', payload: {'url': url});
+
+  /// Obtiene el volumen maestro y las sesiones activas de audio del PC.
+  Future<Map<String, dynamic>> getAudioSessions() async => await sendCommand(
+        commandId: 'AUDIO_SESSIONS_LIST',
+        payload: {},
+        timeout: const Duration(seconds: 8),
+      );
+
+  /// Ajusta volumen [0.0..1.0] y/o silencio (mute) de una app o del volumen maestro.
+  Future<Map<String, dynamic>> setAudioSessionVolume({
+    int? pid,
+    String? name,
+    bool isMaster = false,
+    double? volume,
+    bool? mute,
+  }) async {
+    return await sendCommand(
+      commandId: 'AUDIO_SESSION_SET_VOLUME',
+      payload: {
+        if (pid != null) 'pid': pid,
+        if (name != null && name.isNotEmpty) 'name': name,
+        'is_master': isMaster,
+        if (volume != null) 'volume': volume.clamp(0.0, 1.0),
+        if (mute != null) 'mute': mute,
+      },
+      timeout: const Duration(seconds: 4),
+    );
+  }
+
+  /// Envía desplazamiento relativo del ratón (Trackpad) y clic opcional en la posición actual.
+  Future<void> sendMouseMoveRelative({
+    int dx = 0,
+    int dy = 0,
+    String? button,
+  }) async {
+    await sendStreamPacket(
+      commandId: 'MOUSE_MOVE_RELATIVE',
+      payload: {
+        'dx': dx.clamp(-500, 500),
+        'dy': dy.clamp(-500, 500),
+        if (button != null && button.isNotEmpty) 'button': button,
+      },
+    );
+  }
+
+  /// Envía desplazamiento de rueda de ratón (Trackpad) en modo fluido sin bloquear.
+  Future<void> sendMouseScroll({
+    int deltaY = 0,
+    int deltaX = 0,
+  }) async {
+    await sendStreamPacket(
+      commandId: 'MOUSE_SCROLL',
+      payload: {
+        'delta_y': deltaY.clamp(-2400, 2400),
+        'delta_x': deltaX.clamp(-2400, 2400),
+      },
+    );
+  }
+
+  /// Escribe texto Unicode remoto en el PC (hasta 256 caracteres).
+  Future<Map<String, dynamic>> sendKeyboardType(String text) async =>
+      await sendCommand(
+        commandId: 'KEYBOARD_TYPE',
+        payload: {'text': text},
+      );
+
+  /// Envía una tecla especial o atajo permitido de la lista blanca.
+  Future<Map<String, dynamic>> sendKeyboardKey(String key) async =>
+      await sendCommand(
+        commandId: 'KEYBOARD_KEY',
+        payload: {'key': key},
+      );
+
+  /// Obtiene instantánea de métricas del PC (CPU, RAM, GPU, Disco, Red, Uptime).
+  Future<Map<String, dynamic>> getSystemStats() async => await sendCommand(
+        commandId: 'SYSTEM_STATS',
+        payload: {},
+        timeout: const Duration(seconds: 6),
+      );
 
   /// Transmite paquetes de streaming continuo (ej. fragmentos de audio de micrófono PCM)
   /// en modo 'fire-and-forget' sin bloquear _activeCommandCompleter ni requerir confirmación síncrona.

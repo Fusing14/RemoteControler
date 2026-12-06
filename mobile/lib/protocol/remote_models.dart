@@ -1,0 +1,234 @@
+/// Modelos de datos puros en Dart para Mezclador de Audio, Trackpad/Teclado y Monitor de Sistema.
+/// Sin dependencias de Flutter para permitir pruebas unitarias rápidas en Dart puro.
+library;
+
+/// Sesión individual de audio en Windows (ej. Spotify, Chrome, Discord).
+class AudioSessionInfo {
+  final int pid;
+  final String name;
+  final String displayName;
+  final double volume;
+  final bool muted;
+
+  const AudioSessionInfo({
+    required this.pid,
+    required this.name,
+    required this.displayName,
+    required this.volume,
+    required this.muted,
+  });
+
+  AudioSessionInfo copyWith({
+    double? volume,
+    bool? muted,
+  }) {
+    return AudioSessionInfo(
+      pid: pid,
+      name: name,
+      displayName: displayName,
+      volume: (volume ?? this.volume).clamp(0.0, 1.0),
+      muted: muted ?? this.muted,
+    );
+  }
+
+  factory AudioSessionInfo.fromMap(Map<String, dynamic> map) {
+    final rawVol = (map['volume'] as num?)?.toDouble() ?? 1.0;
+    final exeName = (map['name'] as String? ?? 'app.exe').trim();
+    return AudioSessionInfo(
+      pid: (map['pid'] as num?)?.toInt() ?? 0,
+      name: exeName,
+      displayName: (map['display_name'] as String? ?? exeName).trim(),
+      volume: rawVol.clamp(0.0, 1.0),
+      muted: map['muted'] == true,
+    );
+  }
+}
+
+/// Estado completo del mezclador de audio devuelto por `AUDIO_SESSIONS_LIST`.
+class AudioMixerState {
+  final bool available;
+  final String? message;
+  final double masterVolume;
+  final bool masterMuted;
+  final List<AudioSessionInfo> sessions;
+
+  const AudioMixerState({
+    required this.available,
+    this.message,
+    required this.masterVolume,
+    required this.masterMuted,
+    required this.sessions,
+  });
+
+  factory AudioMixerState.fromMap(Map<String, dynamic> data) {
+    final rawSessions = data['sessions'] as List<dynamic>? ?? const [];
+    return AudioMixerState(
+      available: data['available'] != false,
+      message: data['message'] as String?,
+      masterVolume:
+          ((data['master_volume'] as num?)?.toDouble() ?? 1.0).clamp(0.0, 1.0),
+      masterMuted: data['master_muted'] == true,
+      sessions: rawSessions
+          .whereType<Map<String, dynamic>>()
+          .map(AudioSessionInfo.fromMap)
+          .toList(),
+    );
+  }
+}
+
+/// Validadores y constantes Zero-Trust para Trackpad y Teclado Remoto.
+class InputPadHelper {
+  static const Set<String> allowedSpecialKeys = {
+    'enter',
+    'backspace',
+    'tab',
+    'escape',
+    'space',
+    'up',
+    'down',
+    'left',
+    'right',
+    'delete',
+    'copy',
+    'paste',
+    'undo',
+    'select_all',
+    'win_d',
+    'alt_tab',
+  };
+
+  static int clampMoveDelta(num delta) => delta.round().clamp(-500, 500);
+  static int clampScrollDelta(num delta) => delta.round().clamp(-2400, 2400);
+
+  static bool isAllowedSpecialKey(String key) =>
+      allowedSpecialKeys.contains(key.trim().toLowerCase());
+
+  static Map<String, dynamic> buildMovePayload(num dx, num dy) => {
+        'dx': clampMoveDelta(dx),
+        'dy': clampMoveDelta(dy),
+      };
+
+  static Map<String, dynamic> buildScrollPayload(
+          {num deltaY = 0, num deltaX = 0}) =>
+      {
+        'delta_y': clampScrollDelta(deltaY),
+        'delta_x': clampScrollDelta(deltaX),
+      };
+
+  static Map<String, dynamic> buildKeyboardKeyPayload(String key) {
+    final clean = key.trim().toLowerCase();
+    if (!isAllowedSpecialKey(clean)) {
+      throw ArgumentError('Tecla especial no autorizada: $key');
+    }
+    return {'key': clean};
+  }
+}
+
+/// Instantánea de métricas del sistema devuelta por `SYSTEM_STATS`.
+class SystemStatsSnapshot {
+  final double cpuPercent;
+  final double? cpuFreqMhz;
+  final int cpuCoresPhysical;
+  final int cpuCoresLogical;
+  final double? cpuTempC;
+
+  final double ramUsedGb;
+  final double ramTotalGb;
+  final double ramPercent;
+
+  final String? gpuName;
+  final double? gpuUsagePercent;
+  final double? gpuTempC;
+  final double? gpuVramUsedMb;
+  final double? gpuVramTotalMb;
+
+  final String diskDrive;
+  final double diskUsedGb;
+  final double diskFreeGb;
+  final double diskTotalGb;
+  final double diskPercent;
+
+  final double netUploadKbps;
+  final double netDownloadKbps;
+  final int uptimeSeconds;
+
+  const SystemStatsSnapshot({
+    required this.cpuPercent,
+    this.cpuFreqMhz,
+    required this.cpuCoresPhysical,
+    required this.cpuCoresLogical,
+    this.cpuTempC,
+    required this.ramUsedGb,
+    required this.ramTotalGb,
+    required this.ramPercent,
+    this.gpuName,
+    this.gpuUsagePercent,
+    this.gpuTempC,
+    this.gpuVramUsedMb,
+    this.gpuVramTotalMb,
+    required this.diskDrive,
+    required this.diskUsedGb,
+    required this.diskFreeGb,
+    required this.diskTotalGb,
+    required this.diskPercent,
+    required this.netUploadKbps,
+    required this.netDownloadKbps,
+    required this.uptimeSeconds,
+  });
+
+  factory SystemStatsSnapshot.fromMap(Map<String, dynamic> data) {
+    final cpu = data['cpu'] as Map<String, dynamic>? ?? const {};
+    final ram = data['ram'] as Map<String, dynamic>? ?? const {};
+    final gpu = data['gpu'] as Map<String, dynamic>? ?? const {};
+    final disk = data['disk'] as Map<String, dynamic>? ?? const {};
+    final net = data['network'] as Map<String, dynamic>? ?? const {};
+
+    return SystemStatsSnapshot(
+      cpuPercent:
+          ((cpu['percent'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 100.0),
+      cpuFreqMhz: (cpu['freq_mhz'] as num?)?.toDouble(),
+      cpuCoresPhysical: (cpu['cores_physical'] as num?)?.toInt() ?? 1,
+      cpuCoresLogical: (cpu['cores_logical'] as num?)?.toInt() ?? 1,
+      cpuTempC: (cpu['temp_c'] as num?)?.toDouble(),
+      ramUsedGb: (ram['used_gb'] as num?)?.toDouble() ?? 0.0,
+      ramTotalGb: (ram['total_gb'] as num?)?.toDouble() ?? 0.0,
+      ramPercent:
+          ((ram['percent'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 100.0),
+      gpuName: gpu['name'] as String?,
+      gpuUsagePercent: (gpu['usage_percent'] as num?)?.toDouble(),
+      gpuTempC: (gpu['temp_c'] as num?)?.toDouble(),
+      gpuVramUsedMb: (gpu['vram_used_mb'] as num?)?.toDouble(),
+      gpuVramTotalMb: (gpu['vram_total_mb'] as num?)?.toDouble(),
+      diskDrive: disk['drive'] as String? ?? r'C:\',
+      diskUsedGb: (disk['used_gb'] as num?)?.toDouble() ?? 0.0,
+      diskFreeGb: (disk['free_gb'] as num?)?.toDouble() ?? 0.0,
+      diskTotalGb: (disk['total_gb'] as num?)?.toDouble() ?? 0.0,
+      diskPercent:
+          ((disk['percent'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 100.0),
+      netUploadKbps:
+          ((net['upload_kbps'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1e9),
+      netDownloadKbps:
+          ((net['download_kbps'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1e9),
+      uptimeSeconds: ((data['uptime_seconds'] as num?)?.toInt() ?? 0)
+          .clamp(0, 1000000000),
+    );
+  }
+
+  /// Formatea el tiempo encendido en texto compacto legible (ej. "2d 4h 15m" o "38m").
+  String get formattedUptime {
+    final days = uptimeSeconds ~/ 86400;
+    final hours = (uptimeSeconds % 86400) ~/ 3600;
+    final minutes = (uptimeSeconds % 3600) ~/ 60;
+    if (days > 0) return '${days}d ${hours}h ${minutes}m';
+    if (hours > 0) return '${hours}h ${minutes}m';
+    return '${minutes}m';
+  }
+
+  /// Formatea velocidades de red en KB/s o MB/s automáticamente.
+  static String formatNetSpeed(double kbps) {
+    if (kbps >= 1024.0) {
+      return '${(kbps / 1024.0).toStringAsFixed(2)} MB/s';
+    }
+    return '${kbps.toStringAsFixed(1)} KB/s';
+  }
+}

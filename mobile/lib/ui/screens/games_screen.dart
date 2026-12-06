@@ -149,86 +149,102 @@ class _GamesScreenState extends State<GamesScreen> {
   Widget build(BuildContext context) {
     final filtered = _filteredGames;
 
-    return Scaffold(
-      backgroundColor: const Color(0xFF090A0F),
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF11141C),
-        elevation: 0,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Juegos Instalados',
-              style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.white),
-            ),
-            if (!_isLoading)
-              Text(
-                '${filtered.length} de ${_games.length} títulos',
-                style: const TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
-              ),
-          ],
-        ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh, color: Colors.white70),
-            tooltip: 'Actualizar biblioteca',
-            onPressed: _loadGames,
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            // Barra de Búsqueda y Filtros
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              color: const Color(0xFF0F1117),
-              child: Column(
-                children: [
-                  TextField(
-                    onChanged: (val) =>
-                        setState(() => _searchQuery = val.trim()),
-                    style: const TextStyle(color: Colors.white, fontSize: 14),
-                    decoration: InputDecoration(
-                      hintText: 'Buscar juego por título...',
-                      hintStyle:
-                          const TextStyle(color: Colors.white38, fontSize: 14),
-                      prefixIcon: const Icon(Icons.search,
-                          color: Colors.white54, size: 20),
-                      filled: true,
-                      fillColor: const Color(0xFF161A23),
-                      contentPadding: const EdgeInsets.symmetric(
-                          vertical: 0, horizontal: 16),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        borderSide: BorderSide.none,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        _buildFilterChip('Todos', 'ALL'),
-                        const SizedBox(width: 8),
-                        _buildFilterChip('Steam', 'STEAM'),
-                        const SizedBox(width: 8),
-                        _buildFilterChip('Epic Games', 'EPIC'),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isLandscape = constraints.maxWidth > constraints.maxHeight;
 
-            // Contenido Principal
-            Expanded(
-              child: _isLoading
-                  ? const Center(
+        return Scaffold(
+          backgroundColor: const Color(0xFF090A0F),
+          body: SafeArea(
+            child: CustomScrollView(
+              slivers: [
+                SliverAppBar(
+                  floating: true,
+                  snap: true,
+                  backgroundColor: const Color(0xFF11141C),
+                  elevation: 0,
+                  toolbarHeight: isLandscape ? 42 : 54,
+                  title: isLandscape
+                      ? Text(
+                          'Juegos (${filtered.length}/${_games.length})',
+                          style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white),
+                        )
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Juegos Instalados',
+                              style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.white),
+                            ),
+                            if (!_isLoading)
+                              Text(
+                                '${filtered.length} de ${_games.length} títulos',
+                                style: const TextStyle(
+                                    fontSize: 11, color: Color(0xFF94A3B8)),
+                              ),
+                          ],
+                        ),
+                  actions: [
+                    IconButton(
+                      icon: const Icon(Icons.refresh, color: Colors.white70),
+                      tooltip: 'Actualizar biblioteca',
+                      onPressed: _loadGames,
+                    ),
+                  ],
+                ),
+
+                // Barra de Búsqueda y Filtros (una sola fila delgada en horizontal)
+                SliverToBoxAdapter(
+                  child: Container(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isLandscape ? 12 : 16,
+                      vertical: isLandscape ? 6 : 10,
+                    ),
+                    color: const Color(0xFF0F1117),
+                    child: isLandscape
+                        ? Row(
+                            children: [
+                              Expanded(child: _buildSearchField()),
+                              const SizedBox(width: 10),
+                              _buildFilterChip('Todos', 'ALL'),
+                              const SizedBox(width: 6),
+                              _buildFilterChip('Steam', 'STEAM'),
+                              const SizedBox(width: 6),
+                              _buildFilterChip('Epic', 'EPIC'),
+                            ],
+                          )
+                        : Column(
+                            children: [
+                              _buildSearchField(),
+                              const SizedBox(height: 10),
+                              SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(
+                                  children: [
+                                    _buildFilterChip('Todos', 'ALL'),
+                                    const SizedBox(width: 8),
+                                    _buildFilterChip('Steam', 'STEAM'),
+                                    const SizedBox(width: 8),
+                                    _buildFilterChip('Epic Games', 'EPIC'),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                  ),
+                ),
+
+                // Contenido Principal
+                if (_isLoading)
+                  const SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Center(
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -238,201 +254,222 @@ class _GamesScreenState extends State<GamesScreen> {
                               style: TextStyle(color: Colors.white70)),
                         ],
                       ),
-                    )
-                  : _errorMessage != null
-                      ? Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(24),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(Icons.error_outline,
-                                    size: 48, color: Color(0xFFEF4444)),
-                                const SizedBox(height: 12),
-                                Text(
-                                  _errorMessage!,
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(color: Colors.white),
-                                ),
-                                const SizedBox(height: 16),
-                                ElevatedButton.icon(
-                                  style: ElevatedButton.styleFrom(
-                                      backgroundColor: const Color(0xFF10B981)),
-                                  icon: const Icon(Icons.refresh,
-                                      color: Colors.white),
-                                  label: const Text('Reintentar',
-                                      style: TextStyle(color: Colors.white)),
-                                  onPressed: _loadGames,
-                                ),
-                              ],
+                    ),
+                  )
+                else if (_errorMessage != null)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.error_outline,
+                                size: 48, color: Color(0xFFEF4444)),
+                            const SizedBox(height: 12),
+                            Text(
+                              _errorMessage!,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(color: Colors.white),
+                            ),
+                            const SizedBox(height: 16),
+                            ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF10B981)),
+                              icon: const Icon(Icons.refresh,
+                                  color: Colors.white),
+                              label: const Text('Reintentar',
+                                  style: TextStyle(color: Colors.white)),
+                              onPressed: _loadGames,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  )
+                else if (filtered.isEmpty)
+                  const SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Center(
+                      child: Text(
+                        'No se encontraron juegos con ese filtro.',
+                        style: TextStyle(color: Colors.white54, fontSize: 14),
+                      ),
+                    ),
+                  )
+                else
+                  SliverPadding(
+                    padding: EdgeInsets.all(isLandscape ? 10 : 16),
+                    sliver: isLandscape
+                        ? SliverGrid(
+                            gridDelegate:
+                                const SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisCount: 2,
+                              mainAxisSpacing: 8,
+                              crossAxisSpacing: 8,
+                              mainAxisExtent: 74,
+                            ),
+                            delegate: SliverChildBuilderDelegate(
+                              (ctx, index) => _buildGameTile(filtered[index]),
+                              childCount: filtered.length,
+                            ),
+                          )
+                        : SliverList(
+                            delegate: SliverChildBuilderDelegate(
+                              (ctx, index) => Padding(
+                                padding: const EdgeInsets.only(bottom: 10),
+                                child: _buildGameTile(filtered[index]),
+                              ),
+                              childCount: filtered.length,
                             ),
                           ),
-                        )
-                      : filtered.isEmpty
-                          ? const Center(
-                              child: Text(
-                                'No se encontraron juegos con ese filtro.',
-                                style: TextStyle(
-                                    color: Colors.white54, fontSize: 14),
-                              ),
-                            )
-                          : ListView.separated(
-                              padding: const EdgeInsets.all(16),
-                              itemCount: filtered.length,
-                              separatorBuilder: (_, __) =>
-                                  const SizedBox(height: 10),
-                              itemBuilder: (ctx, index) {
-                                final game = filtered[index];
-                                final isSteam = (game['platform'] as String?)
-                                        ?.toLowerCase() ==
-                                    'steam';
-                                final cardId =
-                                    game['id'] as String? ?? game['game_id'];
-                                final isLaunching = _launchingGameId == cardId;
-
-                                return Container(
-                                  padding: const EdgeInsets.all(12),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFF161A23),
-                                    borderRadius: BorderRadius.circular(12),
-                                    border: Border.all(
-                                        color: const Color(0xFF1E2230)),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Container(
-                                        width: 44,
-                                        height: 44,
-                                        decoration: BoxDecoration(
-                                          color: isSteam
-                                              ? const Color(0xFF171A21)
-                                              : const Color(0xFF2B2B2B),
-                                          borderRadius:
-                                              BorderRadius.circular(10),
-                                        ),
-                                        child: Icon(
-                                          isSteam
-                                              ? Icons.sports_esports_rounded
-                                              : Icons.flash_on_rounded,
-                                          color: isSteam
-                                              ? const Color(0xFF66C0F4)
-                                              : const Color(0xFF0078F2),
-                                          size: 24,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 12),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              game['name'] ?? 'Desconocido',
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: const TextStyle(
-                                                color: Colors.white,
-                                                fontWeight: FontWeight.bold,
-                                                fontSize: 14,
-                                              ),
-                                            ),
-                                            const SizedBox(height: 4),
-                                            Row(
-                                              children: [
-                                                Container(
-                                                  padding: const EdgeInsets
-                                                      .symmetric(
-                                                      horizontal: 6,
-                                                      vertical: 2),
-                                                  decoration: BoxDecoration(
-                                                    color: isSteam
-                                                        ? const Color(
-                                                                0xFF66C0F4)
-                                                            .withOpacity(0.15)
-                                                        : const Color(
-                                                                0xFF0078F2)
-                                                            .withOpacity(0.15),
-                                                    borderRadius:
-                                                        BorderRadius.circular(
-                                                            4),
-                                                  ),
-                                                  child: Text(
-                                                    isSteam
-                                                        ? 'STEAM'
-                                                        : 'EPIC GAMES',
-                                                    style: TextStyle(
-                                                      color: isSteam
-                                                          ? const Color(
-                                                              0xFF66C0F4)
-                                                          : const Color(
-                                                              0xFF3B82F6),
-                                                      fontSize: 10,
-                                                      fontWeight:
-                                                          FontWeight.w700,
-                                                    ),
-                                                  ),
-                                                ),
-                                                const SizedBox(width: 8),
-                                                Text(
-                                                  'ID: ${game['game_id']}',
-                                                  style: const TextStyle(
-                                                      color: Colors.white38,
-                                                      fontSize: 11),
-                                                ),
-                                              ],
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                      const SizedBox(width: 10),
-                                      ElevatedButton(
-                                        style: ElevatedButton.styleFrom(
-                                          backgroundColor:
-                                              const Color(0xFF10B981),
-                                          padding: const EdgeInsets.symmetric(
-                                              horizontal: 14, vertical: 10),
-                                          shape: RoundedRectangleBorder(
-                                              borderRadius:
-                                                  BorderRadius.circular(8)),
-                                        ),
-                                        onPressed: isLaunching
-                                            ? null
-                                            : () => _launchGame(game),
-                                        child: isLaunching
-                                            ? const SizedBox(
-                                                width: 16,
-                                                height: 16,
-                                                child:
-                                                    CircularProgressIndicator(
-                                                        strokeWidth: 2,
-                                                        color: Colors.white),
-                                              )
-                                            : const Row(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  Icon(Icons.play_arrow,
-                                                      size: 16,
-                                                      color: Colors.white),
-                                                  SizedBox(width: 4),
-                                                  Text(
-                                                    'Jugar',
-                                                    style: TextStyle(
-                                                        color: Colors.white,
-                                                        fontWeight:
-                                                            FontWeight.bold,
-                                                        fontSize: 12),
-                                                  ),
-                                                ],
-                                              ),
-                                      ),
-                                    ],
-                                  ),
-                                );
-                              },
-                            ),
+                  ),
+              ],
             ),
-          ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildSearchField() {
+    return TextField(
+      onChanged: (val) => setState(() => _searchQuery = val.trim()),
+      style: const TextStyle(color: Colors.white, fontSize: 14),
+      decoration: InputDecoration(
+        hintText: 'Buscar juego por título...',
+        hintStyle: const TextStyle(color: Colors.white38, fontSize: 13.5),
+        prefixIcon: const Icon(Icons.search, color: Colors.white54, size: 20),
+        filled: true,
+        fillColor: const Color(0xFF161A23),
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(vertical: 10, horizontal: 14),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide.none,
         ),
+      ),
+    );
+  }
+
+  Widget _buildGameTile(Map<String, dynamic> game) {
+    final isSteam = (game['platform'] as String?)?.toLowerCase() == 'steam';
+    final cardId = game['id'] as String? ?? game['game_id'];
+    final isLaunching = _launchingGameId == cardId;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF161A23),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFF1E2230)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color:
+                  isSteam ? const Color(0xFF171A21) : const Color(0xFF2B2B2B),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(
+              isSteam ? Icons.sports_esports_rounded : Icons.flash_on_rounded,
+              color:
+                  isSteam ? const Color(0xFF66C0F4) : const Color(0xFF0078F2),
+              size: 22,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  game['name'] ?? 'Desconocido',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13.5,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: (isSteam
+                                ? const Color(0xFF66C0F4)
+                                : const Color(0xFF0078F2))
+                            .withOpacity(0.15),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        isSteam ? 'STEAM' : 'EPIC',
+                        style: TextStyle(
+                          color: isSteam
+                              ? const Color(0xFF66C0F4)
+                              : const Color(0xFF3B82F6),
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        'ID: ${game['game_id']}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            color: Colors.white38, fontSize: 10.5),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF10B981),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              minimumSize: const Size(64, 40),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8)),
+            ),
+            onPressed: isLaunching ? null : () => _launchGame(game),
+            child: isLaunching
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, color: Colors.white),
+                  )
+                : const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.play_arrow, size: 16, color: Colors.white),
+                      SizedBox(width: 3),
+                      Text(
+                        'Jugar',
+                        style: TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 12),
+                      ),
+                    ],
+                  ),
+          ),
+        ],
       ),
     );
   }

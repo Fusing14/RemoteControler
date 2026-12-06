@@ -12,10 +12,12 @@ import 'screen_viewer_screen.dart';
 import 'camera_viewer_screen.dart';
 import 'games_screen.dart';
 import 'apps_screen.dart';
+import 'audio_mixer_screen.dart';
+import 'input_pad_screen.dart';
+import 'system_monitor_screen.dart';
 import '../../services/updater_service.dart';
 import '../../services/flutter_updater_adapter.dart';
 import '../../services/saved_hosts_service.dart';
-import '../utils/orientation_helper.dart';
 import 'hosts_manager_screen.dart';
 
 /// Pantalla principal estilo Stream Deck con cuadrícula táctil reactiva.
@@ -724,19 +726,6 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _cycleOrientation() async {
-    final next = await OrientationHelper.cycleMode();
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Orientación: ${OrientationHelper.labelFor(next)}'),
-          duration: const Duration(seconds: 1),
-          backgroundColor: const Color(0xFF6366F1),
-        ),
-      );
-    }
-  }
-
   Future<void> _checkForUpdates({bool silent = false}) async {
     try {
       if (!silent && mounted) {
@@ -1137,382 +1126,434 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFF090A0F),
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF11141C),
-        elevation: 0,
-        title: _buildStatusIndicator(),
-        actions: [
-          ValueListenableBuilder<OrientationMode>(
-            valueListenable: OrientationHelper.modeNotifier,
-            builder: (context, mode, _) => IconButton(
-              icon: Icon(
-                OrientationHelper.iconFor(mode),
-                color: mode == OrientationMode.auto
-                    ? Colors.white70
-                    : const Color(0xFF06B6D4),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isLandscape = constraints.maxWidth > constraints.maxHeight;
+        final gridColumns = constraints.maxWidth >= 860
+            ? 4
+            : (isLandscape ? 3 : 2);
+        final gridAspectRatio = isLandscape ? 1.75 : 1.38;
+
+        final playbackControls = Row(
+          children: [
+            Expanded(
+              child: DeckButton(
+                label: 'Anterior',
+                icon: Icons.skip_previous_rounded,
+                accentColor: const Color(0xFF818CF8),
+                onPressed: () => _mediaPrevious(),
               ),
-              tooltip: 'Orientación (${OrientationHelper.labelFor(mode)})',
-              onPressed: _cycleOrientation,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: DeckButton(
+                label: _isPlaying ? 'Pausar' : 'Reanudar',
+                icon: _isPlaying
+                    ? Icons.pause_circle_filled_rounded
+                    : Icons.play_circle_filled_rounded,
+                accentColor: const Color(0xFF6366F1),
+                onPressed: () => _mediaPlayPause(),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: DeckButton(
+                label: 'Siguiente',
+                icon: Icons.skip_next_rounded,
+                accentColor: const Color(0xFF818CF8),
+                onPressed: () => _mediaNext(),
+              ),
+            ),
+          ],
+        );
+
+        final volumeControls = Row(
+          children: [
+            Expanded(
+              child: DeckButton(
+                label: 'Mute',
+                icon: Icons.volume_off_rounded,
+                accentColor: const Color(0xFF8B5CF6),
+                onPressed: () =>
+                    _sendCommand('MEDIA', {'action': 'VOLUME_MUTE'}),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: DeckButton(
+                label: 'Volumen +',
+                icon: Icons.volume_up_rounded,
+                accentColor: const Color(0xFF3B82F6),
+                onPressed: () =>
+                    _sendCommand('MEDIA', {'action': 'VOLUME_UP'}),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: DeckButton(
+                label: 'Volumen -',
+                icon: Icons.volume_down_rounded,
+                accentColor: const Color(0xFF0EA5E9),
+                onPressed: () =>
+                    _sendCommand('MEDIA', {'action': 'VOLUME_DOWN'}),
+              ),
+            ),
+          ],
+        );
+
+        return Scaffold(
+          backgroundColor: const Color(0xFF090A0F),
+          body: SafeArea(
+            child: CustomScrollView(
+              slivers: [
+                SliverAppBar(
+                  floating: true,
+                  snap: true,
+                  backgroundColor: const Color(0xFF11141C),
+                  elevation: 0,
+                  toolbarHeight: isLandscape ? 42 : 52,
+                  title: _buildStatusIndicator(),
+                  actions: [
+                    IconButton(
+                      icon: const Icon(Icons.devices_rounded,
+                          color: Color(0xFF6366F1)),
+                      tooltip: 'Mis Ordenadores',
+                      onPressed: _openHostsManager,
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.system_update,
+                          color: Colors.white70),
+                      tooltip: 'Buscar actualizaciones',
+                      onPressed: () => _checkForUpdates(silent: false),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.refresh, color: Colors.white70),
+                      tooltip: 'Reconectar',
+                      onPressed: () => _controlClient?.connect(),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.link_off,
+                          color: Color(0xFFEF4444)),
+                      tooltip: 'Desvincular Host',
+                      onPressed: () {
+                        _confirmCriticalAction(
+                          title: 'Desvincular Host',
+                          message:
+                              '¿Estás seguro de que deseas desvincular este teléfono del PC?',
+                          onConfirm: () async {
+                            await widget.pairingClient.unpair();
+                            if (mounted) {
+                              Navigator.of(context).pushReplacement(
+                                MaterialPageRoute(
+                                  builder: (_) => ScannerScreen(
+                                      pairingClient: widget.pairingClient),
+                                ),
+                              );
+                            }
+                          },
+                        );
+                      },
+                    ),
+                  ],
+                ),
+                SliverPadding(
+                  padding: EdgeInsets.all(isLandscape ? 10 : 14),
+                  sliver: SliverList(
+                    delegate: SliverChildListDelegate([
+                      // 1. Sección Control Remoto y Herramientas (3 nuevas pantallas + Pantalla/Apps/Juegos)
+                      const Text(
+                        'CONTROL Y HERRAMIENTAS',
+                        style: TextStyle(
+                          color: Color(0xFF64748B),
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 1.2,
+                        ),
+                      ),
+                      SizedBox(height: isLandscape ? 8 : 10),
+                      GridView.count(
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        crossAxisCount: gridColumns,
+                        mainAxisSpacing: isLandscape ? 8 : 10,
+                        crossAxisSpacing: isLandscape ? 8 : 10,
+                        childAspectRatio: gridAspectRatio,
+                        children: [
+                          DeckButton(
+                            label: 'Ver Pantalla',
+                            subtitle: 'Táctil 1:1 en vivo',
+                            icon: Icons.monitor_rounded,
+                            accentColor: const Color(0xFF8B5CF6),
+                            onPressed: () {
+                              if (_controlClient != null) {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => ScreenViewerScreen(
+                                        controlClient: _controlClient!),
+                                  ),
+                                );
+                              }
+                              return Future.value();
+                            },
+                          ),
+                          DeckButton(
+                            label: 'Trackpad y Teclado',
+                            subtitle: 'Ratón y texto remoto',
+                            icon: Icons.touch_app_rounded,
+                            accentColor: const Color(0xFF06B6D4),
+                            onPressed: () {
+                              if (_controlClient != null) {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => InputPadScreen(
+                                        controlClient: _controlClient!),
+                                  ),
+                                );
+                              }
+                              return Future.value();
+                            },
+                          ),
+                          DeckButton(
+                            label: 'Mezclador Audio',
+                            subtitle: 'Volumen por app',
+                            icon: Icons.tune_rounded,
+                            accentColor: const Color(0xFFA855F7),
+                            onPressed: () {
+                              if (_controlClient != null) {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => AudioMixerScreen(
+                                        controlClient: _controlClient!),
+                                  ),
+                                );
+                              }
+                              return Future.value();
+                            },
+                          ),
+                          DeckButton(
+                            label: 'Monitor PC',
+                            subtitle: 'CPU, RAM, GPU, Red',
+                            icon: Icons.monitor_heart_rounded,
+                            accentColor: const Color(0xFF10B981),
+                            onPressed: () {
+                              if (_controlClient != null) {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => SystemMonitorScreen(
+                                      controlClient: _controlClient!,
+                                      storage: widget.pairingClient.storage,
+                                      hostId: _currentHostId.isNotEmpty
+                                          ? _currentHostId
+                                          : _currentEndpoint,
+                                    ),
+                                  ),
+                                );
+                              }
+                              return Future.value();
+                            },
+                          ),
+                          DeckButton(
+                            label: 'Aplicaciones',
+                            subtitle: 'Favoritas, Webs y PC',
+                            icon: Icons.apps_rounded,
+                            accentColor: const Color(0xFF6366F1),
+                            onPressed: () {
+                              if (_controlClient != null) {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => AppsScreen(
+                                      controlClient: _controlClient!,
+                                      storage: widget.pairingClient.storage,
+                                      hostId: _currentHostId.isNotEmpty
+                                          ? _currentHostId
+                                          : _currentEndpoint,
+                                    ),
+                                  ),
+                                );
+                              }
+                              return Future.value();
+                            },
+                          ),
+                          DeckButton(
+                            label: 'Juegos Instalados',
+                            subtitle: 'Steam y Epic Games',
+                            icon: Icons.sports_esports_rounded,
+                            accentColor: const Color(0xFF22C55E),
+                            onPressed: () {
+                              if (_controlClient != null) {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => GamesScreen(
+                                        controlClient: _controlClient!),
+                                  ),
+                                );
+                              }
+                              return Future.value();
+                            },
+                          ),
+                          DeckButton(
+                            label: 'Ver Cámara',
+                            subtitle: 'Webcam en vivo',
+                            icon: Icons.videocam_rounded,
+                            accentColor: const Color(0xFF14B8A6),
+                            onPressed: () {
+                              if (_controlClient != null) {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => CameraViewerScreen(
+                                        controlClient: _controlClient!),
+                                  ),
+                                );
+                              }
+                              return Future.value();
+                            },
+                          ),
+                          DeckButton(
+                            label: _isMicStreaming
+                                ? 'Micrófono (ON)'
+                                : 'Micrófono al PC',
+                            subtitle: _isMicStreaming
+                                ? 'Transmitiendo en vivo'
+                                : 'Intercom / Walkie-Talkie',
+                            icon: _isMicStreaming
+                                ? Icons.mic_rounded
+                                : Icons.mic_none_rounded,
+                            accentColor: _isMicStreaming
+                                ? const Color(0xFFEF4444)
+                                : const Color(0xFFEC4899),
+                            onPressed: () {
+                              _toggleMic();
+                              return Future.value();
+                            },
+                          ),
+                          DeckButton(
+                            label: 'Abrir URL',
+                            subtitle: 'Navegador del PC',
+                            icon: Icons.open_in_browser_rounded,
+                            accentColor: const Color(0xFF0EA5E9),
+                            onPressed: () {
+                              _showOpenUrlDialog();
+                              return Future.value();
+                            },
+                          ),
+                        ],
+                      ),
+
+                      SizedBox(height: isLandscape ? 14 : 20),
+
+                      // 2. Sección Multimedia (lado a lado en Landscape)
+                      const Text(
+                        'MULTIMEDIA',
+                        style: TextStyle(
+                          color: Color(0xFF64748B),
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 1.2,
+                        ),
+                      ),
+                      SizedBox(height: isLandscape ? 8 : 10),
+                      if (isLandscape)
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(child: playbackControls),
+                            const SizedBox(width: 10),
+                            Expanded(child: volumeControls),
+                          ],
+                        )
+                      else ...[
+                        playbackControls,
+                        const SizedBox(height: 10),
+                        volumeControls,
+                      ],
+
+                      SizedBox(height: isLandscape ? 14 : 20),
+
+                      // 3. Sección Energía & Sistema
+                      const Text(
+                        'ENERGÍA & SISTEMA',
+                        style: TextStyle(
+                          color: Color(0xFF64748B),
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 1.2,
+                        ),
+                      ),
+                      SizedBox(height: isLandscape ? 8 : 10),
+                      GridView.count(
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        crossAxisCount: gridColumns,
+                        mainAxisSpacing: isLandscape ? 8 : 10,
+                        crossAxisSpacing: isLandscape ? 8 : 10,
+                        childAspectRatio: gridAspectRatio,
+                        children: [
+                          DeckButton(
+                            label: 'Bloquear PC',
+                            subtitle: 'LockWorkStation',
+                            icon: Icons.lock_rounded,
+                            accentColor: const Color(0xFFF59E0B),
+                            onPressed: () =>
+                                _sendCommand('SYS_POWER', {'action': 'LOCK'}),
+                          ),
+                          DeckButton(
+                            label: 'Desbloquear PC',
+                            subtitle: 'PIN o Contraseña',
+                            icon: Icons.lock_open_rounded,
+                            accentColor: const Color(0xFF06B6D4),
+                            onPressed: () {
+                              _showUnlockPcDialog();
+                              return Future.value();
+                            },
+                          ),
+                          DeckButton(
+                            label: 'Suspender',
+                            subtitle: 'SetSuspendState',
+                            icon: Icons.bedtime_rounded,
+                            accentColor: const Color(0xFF06B6D4),
+                            onPressed: () => _sendCommand('SYS_POWER',
+                                {'action': 'SLEEP', 'force': false}),
+                          ),
+                          DeckButton(
+                            label: 'Reiniciar',
+                            icon: Icons.restart_alt_rounded,
+                            accentColor: const Color(0xFFF97316),
+                            onPressed: () {
+                              _confirmCriticalAction(
+                                title: 'Reiniciar PC',
+                                message:
+                                    '¿Confirmas reiniciar el equipo de inmediato?',
+                                onConfirm: () => _sendCommand('SYS_POWER',
+                                    {'action': 'REBOOT', 'force': true}),
+                              );
+                              return Future.value();
+                            },
+                          ),
+                          DeckButton(
+                            label: 'Apagar PC',
+                            icon: Icons.power_settings_new_rounded,
+                            accentColor: const Color(0xFFEF4444),
+                            onPressed: () {
+                              _confirmCriticalAction(
+                                title: 'Apagar PC',
+                                message: '¿Confirmas el apagado del PC?',
+                                onConfirm: () => _sendCommand('SYS_POWER',
+                                    {'action': 'SHUTDOWN', 'force': true}),
+                              );
+                              return Future.value();
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 18),
+                    ]),
+                  ),
+                ),
+              ],
             ),
           ),
-          IconButton(
-            icon: const Icon(Icons.devices_rounded, color: Color(0xFF6366F1)),
-            tooltip: 'Mis Ordenadores',
-            onPressed: _openHostsManager,
-          ),
-          IconButton(
-            icon: const Icon(Icons.system_update, color: Colors.white70),
-            tooltip: 'Buscar actualizaciones',
-            onPressed: () => _checkForUpdates(silent: false),
-          ),
-          IconButton(
-            icon: const Icon(Icons.refresh, color: Colors.white70),
-            tooltip: 'Reconectar',
-            onPressed: () => _controlClient?.connect(),
-          ),
-          IconButton(
-            icon: const Icon(Icons.link_off, color: Color(0xFFEF4444)),
-            tooltip: 'Desvincular Host',
-            onPressed: () {
-              _confirmCriticalAction(
-                title: 'Desvincular Host',
-                message:
-                    '¿Estás seguro de que deseas desvincular este teléfono del PC?',
-                onConfirm: () async {
-                  await widget.pairingClient.unpair();
-                  if (mounted) {
-                    Navigator.of(context).pushReplacement(
-                      MaterialPageRoute(
-                        builder: (_) =>
-                            ScannerScreen(pairingClient: widget.pairingClient),
-                      ),
-                    );
-                  }
-                },
-              );
-            },
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final isLandscape = constraints.maxWidth >= 600;
-            final gridColumns = constraints.maxWidth >= 900
-                ? 4
-                : (isLandscape ? 3 : 2);
-            final gridAspectRatio = isLandscape ? 1.6 : 1.35;
-
-            final playbackControls = Row(
-              children: [
-                Expanded(
-                  child: DeckButton(
-                    label: 'Anterior',
-                    icon: Icons.skip_previous_rounded,
-                    accentColor: const Color(0xFF818CF8),
-                    onPressed: () => _mediaPrevious(),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: DeckButton(
-                    label: _isPlaying ? 'Pausar' : 'Reanudar',
-                    icon: _isPlaying
-                        ? Icons.pause_circle_filled_rounded
-                        : Icons.play_circle_filled_rounded,
-                    accentColor: const Color(0xFF6366F1),
-                    onPressed: () => _mediaPlayPause(),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: DeckButton(
-                    label: 'Siguiente',
-                    icon: Icons.skip_next_rounded,
-                    accentColor: const Color(0xFF818CF8),
-                    onPressed: () => _mediaNext(),
-                  ),
-                ),
-              ],
-            );
-
-            final volumeControls = Row(
-              children: [
-                Expanded(
-                  child: DeckButton(
-                    label: 'Mute',
-                    icon: Icons.volume_off_rounded,
-                    accentColor: const Color(0xFF8B5CF6),
-                    onPressed: () =>
-                        _sendCommand('MEDIA', {'action': 'VOLUME_MUTE'}),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: DeckButton(
-                    label: 'Volumen +',
-                    icon: Icons.volume_up_rounded,
-                    accentColor: const Color(0xFF3B82F6),
-                    onPressed: () =>
-                        _sendCommand('MEDIA', {'action': 'VOLUME_UP'}),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: DeckButton(
-                    label: 'Volumen -',
-                    icon: Icons.volume_down_rounded,
-                    accentColor: const Color(0xFF0EA5E9),
-                    onPressed: () =>
-                        _sendCommand('MEDIA', {'action': 'VOLUME_DOWN'}),
-                  ),
-                ),
-              ],
-            );
-
-            return SingleChildScrollView(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Sección Multimedia (lado a lado en Landscape, apilada en Portrait)
-                  const Text(
-                    'MULTIMEDIA',
-                    style: TextStyle(
-                      color: Color(0xFF64748B),
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.2,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  if (isLandscape)
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(child: playbackControls),
-                        const SizedBox(width: 12),
-                        Expanded(child: volumeControls),
-                      ],
-                    )
-                  else ...[
-                    playbackControls,
-                    const SizedBox(height: 12),
-                    volumeControls,
-                  ],
-
-                  const SizedBox(height: 24),
-
-                  // Sección Sistema & Energía
-                  const Text(
-                    'ENERGÍA & SISTEMA',
-                    style: TextStyle(
-                      color: Color(0xFF64748B),
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.2,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  GridView.count(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    crossAxisCount: gridColumns,
-                    mainAxisSpacing: 12,
-                    crossAxisSpacing: 12,
-                    childAspectRatio: gridAspectRatio,
-                    children: [
-                      DeckButton(
-                        label: 'Bloquear PC',
-                        subtitle: 'LockWorkStation',
-                        icon: Icons.lock_rounded,
-                        accentColor: const Color(0xFFF59E0B), // Ámbar
-                        onPressed: () =>
-                            _sendCommand('SYS_POWER', {'action': 'LOCK'}),
-                      ),
-                      DeckButton(
-                        label: 'Desbloquear PC',
-                        subtitle: 'PIN o Contraseña',
-                        icon: Icons.lock_open_rounded,
-                        accentColor: const Color(0xFF06B6D4), // Cyan
-                        onPressed: () {
-                          _showUnlockPcDialog();
-                          return Future.value();
-                        },
-                      ),
-                      DeckButton(
-                        label: 'Suspender',
-                        subtitle: 'SetSuspendState',
-                        icon: Icons.bedtime_rounded,
-                        accentColor: const Color(0xFF06B6D4), // Cyan
-                        onPressed: () => _sendCommand(
-                            'SYS_POWER', {'action': 'SLEEP', 'force': false}),
-                      ),
-                      DeckButton(
-                        label: 'Reiniciar',
-                        icon: Icons.restart_alt_rounded,
-                        accentColor: const Color(0xFFF97316), // Naranja
-                        onPressed: () {
-                          _confirmCriticalAction(
-                            title: 'Reiniciar PC',
-                            message:
-                                '¿Confirmas reiniciar el equipo de inmediato?',
-                            onConfirm: () => _sendCommand('SYS_POWER',
-                                {'action': 'REBOOT', 'force': true}),
-                          );
-                          return Future.value();
-                        },
-                      ),
-                      DeckButton(
-                        label: 'Apagar PC',
-                        icon: Icons.power_settings_new_rounded,
-                        accentColor: const Color(0xFFEF4444), // Rojo
-                        onPressed: () {
-                          _confirmCriticalAction(
-                            title: 'Apagar PC',
-                            message: '¿Confirmas el apagado del PC?',
-                            onConfirm: () => _sendCommand('SYS_POWER',
-                                {'action': 'SHUTDOWN', 'force': true}),
-                          );
-                          return Future.value();
-                        },
-                      ),
-                    ],
-                  ),
-
-                  const SizedBox(height: 24),
-
-                  // Sección Pantalla en Vivo y Aplicaciones
-                  const Text(
-                    'PANTALLA Y BIBLIOTECA',
-                    style: TextStyle(
-                      color: Color(0xFF64748B),
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.2,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  GridView.count(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    crossAxisCount: gridColumns,
-                    mainAxisSpacing: 12,
-                    crossAxisSpacing: 12,
-                    childAspectRatio: gridAspectRatio,
-                    children: [
-                      DeckButton(
-                        label: 'Ver Pantalla',
-                        subtitle: 'Transmisión en vivo',
-                        icon: Icons.monitor_rounded,
-                        accentColor: const Color(0xFF8B5CF6), // Púrpura
-                        onPressed: () {
-                          if (_controlClient != null) {
-                            Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) => ScreenViewerScreen(
-                                    controlClient: _controlClient!),
-                              ),
-                            );
-                          }
-                          return Future.value();
-                        },
-                      ),
-                      DeckButton(
-                        label: 'Ver Cámara',
-                        subtitle: 'Webcam en vivo',
-                        icon: Icons.videocam_rounded,
-                        accentColor: const Color(0xFF14B8A6), // Teal
-                        onPressed: () {
-                          if (_controlClient != null) {
-                            Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) => CameraViewerScreen(
-                                    controlClient: _controlClient!),
-                              ),
-                            );
-                          }
-                          return Future.value();
-                        },
-                      ),
-                      DeckButton(
-                        label: _isMicStreaming
-                            ? 'Micrófono (ON)'
-                            : 'Micrófono al PC',
-                        subtitle: _isMicStreaming
-                            ? 'Transmitiendo en vivo'
-                            : 'Intercom / Walkie-Talkie',
-                        icon: _isMicStreaming
-                            ? Icons.mic_rounded
-                            : Icons.mic_none_rounded,
-                        accentColor: _isMicStreaming
-                            ? const Color(0xFFEF4444)
-                            : const Color(0xFFEC4899),
-                        onPressed: () {
-                          _toggleMic();
-                          return Future.value();
-                        },
-                      ),
-                      DeckButton(
-                        label: 'Juegos Instalados',
-                        subtitle: 'Steam y Epic Games',
-                        icon: Icons.sports_esports_rounded,
-                        accentColor: const Color(0xFF10B981), // Esmeralda
-                        onPressed: () {
-                          if (_controlClient != null) {
-                            Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) =>
-                                    GamesScreen(controlClient: _controlClient!),
-                              ),
-                            );
-                          }
-                          return Future.value();
-                        },
-                      ),
-                      DeckButton(
-                        label: 'Aplicaciones',
-                        subtitle: 'Favoritas y Windows',
-                        icon: Icons.apps_rounded,
-                        accentColor: const Color(0xFF6366F1), // Indigo
-                        onPressed: () {
-                          if (_controlClient != null) {
-                            Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) => AppsScreen(
-                                  controlClient: _controlClient!,
-                                  storage: widget.pairingClient.storage,
-                                  hostId: _currentHostId.isNotEmpty
-                                      ? _currentHostId
-                                      : _currentEndpoint,
-                                ),
-                              ),
-                            );
-                          }
-                          return Future.value();
-                        },
-                      ),
-                      DeckButton(
-                        label: 'Abrir URL',
-                        subtitle: 'Navegador del PC',
-                        icon: Icons.open_in_browser_rounded,
-                        accentColor: const Color(0xFF0EA5E9), // Sky
-                        onPressed: () {
-                          _showOpenUrlDialog();
-                          return Future.value();
-                        },
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 24),
-                ],
-              ),
-            );
-          },
-        ),
-      ),
+        );
+      },
     );
   }
 }

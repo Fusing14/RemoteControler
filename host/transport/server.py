@@ -86,10 +86,10 @@ def create_app(
 
     device_store.register_revocation_callback(_on_device_revoked)
 
-    # Rate Limiter específico para streaming de audio (hasta 25 pkts/seg para dispositivos autorizados)
+    # Rate Limiter específico para streaming/input continuo (hasta 40 pkts/seg solo para dispositivos autorizados)
     stream_rate_limiter = RateLimiter(
-        max_rate_per_second=25.0,
-        bucket_capacity=30.0,
+        max_rate_per_second=40.0,
+        bucket_capacity=50.0,
         max_failures=rate_limiter.max_failures,
         base_ban_duration_seconds=rate_limiter.base_ban_duration,
     )
@@ -388,15 +388,20 @@ def create_app(
                     }))
                     continue
 
-                # E. Control de Tasa inteligente: exención de streaming solo para dispositivos ya autorizados
-                is_audio_chunk = bool(envelope.command_id == CommandCatalog.MIC_AUDIO_CHUNK)
+                # E. Control de Tasa inteligente: límite fluido de streaming/input solo para dispositivos ya autorizados
+                is_high_freq_cmd = envelope.command_id in (
+                    CommandCatalog.MIC_AUDIO_CHUNK,
+                    CommandCatalog.MOUSE_MOVE_RELATIVE,
+                    CommandCatalog.MOUSE_SCROLL,
+                    CommandCatalog.AUDIO_SESSION_SET_VOLUME,
+                )
                 is_trusted_device = device_store.is_device_trusted(dev_id)
 
-                if is_audio_chunk and is_trusted_device:
+                if is_high_freq_cmd and is_trusted_device:
                     if not stream_rate_limiter.check_rate_limit(dev_id):
                         await websocket.send_text(json.dumps({
                             "status": ExecutionStatus.REJECTED.value,
-                            "message": "Tasa máxima de streaming de audio excedida.",
+                            "message": "Tasa máxima de streaming/entrada excedida.",
                             "error_code": "RATE_LIMITED"
                         }))
                         continue

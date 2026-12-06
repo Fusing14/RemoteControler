@@ -6,20 +6,23 @@ import '../../crypto/key_manager.dart';
 import '../../services/favorite_apps_service.dart';
 import '../../transport/control_client.dart';
 
-/// Pantalla para listar y gestionar aplicaciones en el PC:
-/// Pestaña 1: Instaladas (PRIMER APARTADO: "Mis Aplicaciones / Acceso Rápido" personalizable + catálogo completo).
+/// Pantalla para listar y gestionar aplicaciones y webs en el PC:
+/// Pestaña 1: Instaladas (PRIMER APARTADO: "Mis Aplicaciones • Acceso Rápido" con Apps Win32/UWP y Páginas Web + catálogo completo).
 /// Pestaña 2: Abiertas (Task Manager para ver ventanas activas y cerrar/forzar cierre).
-/// Totalmente responsiva para orientación vertical y horizontal (Landscape).
+/// En orientación horizontal (Landscape), integra las pestañas en una sola fila compacta superior
+/// para dejar prácticamente el 100% de la pantalla útil.
 class AppsScreen extends StatefulWidget {
   final RemoteControlClient controlClient;
   final SecureStorageAdapter? storage;
   final String hostId;
+  final int initialTabIndex;
 
   const AppsScreen({
     super.key,
     required this.controlClient,
     this.storage,
     this.hostId = 'default_host',
+    this.initialTabIndex = 0,
   });
 
   @override
@@ -31,7 +34,7 @@ class _AppsScreenState extends State<AppsScreen> {
     storage: widget.storage ?? MemorySecureStorageAdapter(),
   );
 
-  // Estado Apartado 1: Mis Aplicaciones / Acceso Rápido
+  // Estado Apartado 1: Mis Aplicaciones / Acceso Rápido (Apps + Webs)
   List<FavoriteApp> _favoriteApps = [];
   bool _isLoadingFavorites = true;
 
@@ -40,7 +43,7 @@ class _AppsScreenState extends State<AppsScreen> {
   bool _isLoadingApps = true;
   String? _appsErrorMessage;
   String _searchQuery = '';
-  String? _launchingAppId;
+  String? _launchingKey;
 
   // Estado Pestaña 2: Abiertas en ejecución
   List<Map<String, dynamic>> _runningApps = [];
@@ -81,6 +84,7 @@ class _AppsScreenState extends State<AppsScreen> {
         (app['target_path'] as String? ?? '').trim().toLowerCase();
     final name = (app['name'] as String? ?? '').trim().toLowerCase();
     return _favoriteApps.any((fav) {
+      if (fav.isWeb) return false;
       if (appId.isNotEmpty && fav.appId.trim().toLowerCase() == appId) {
         return true;
       }
@@ -97,6 +101,7 @@ class _AppsScreenState extends State<AppsScreen> {
 
   Future<void> _togglePinInstalledApp(Map<String, dynamic> app) async {
     final fav = FavoriteApp(
+      type: 'app',
       appId: (app['app_id'] as String? ?? '').trim(),
       name: (app['name'] as String? ?? 'Aplicación').trim(),
       targetPath: (app['target_path'] as String? ?? '').trim(),
@@ -117,7 +122,7 @@ class _AppsScreenState extends State<AppsScreen> {
             content: Text(
               wasPinned
                   ? '"${fav.name}" eliminada de Mis Aplicaciones'
-                  : '"${fav.name}" añadida a Mis Aplicaciones (Acceso Rápido)',
+                  : '"${fav.name}" añadida a Acceso Rápido',
               style: const TextStyle(
                   color: Colors.white, fontWeight: FontWeight.w600),
             ),
@@ -146,6 +151,7 @@ class _AppsScreenState extends State<AppsScreen> {
       appId: fav.appId,
       name: fav.name,
       targetPath: fav.targetPath,
+      url: fav.url,
     );
     HapticFeedback.lightImpact();
     if (mounted) {
@@ -170,7 +176,7 @@ class _AppsScreenState extends State<AppsScreen> {
         backgroundColor: const Color(0xFF161A23),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: const Text(
-          'Quitar de Mis Aplicaciones',
+          'Quitar de Acceso Rápido',
           style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
         ),
         content: Text(
@@ -199,9 +205,9 @@ class _AppsScreenState extends State<AppsScreen> {
 
   Future<void> _showAddFavoriteModal() async {
     String pickerSearch = '';
-    final manualNameCtrl = TextEditingController();
-    final manualPathCtrl = TextEditingController();
-    String? manualError;
+    final webNameCtrl = TextEditingController();
+    final webUrlCtrl = TextEditingController();
+    String? webError;
 
     await showModalBottomSheet<void>(
       context: context,
@@ -227,10 +233,10 @@ class _AppsScreenState extends State<AppsScreen> {
                     bottom: MediaQuery.of(ctx).viewInsets.bottom,
                   ),
                   child: SizedBox(
-                    height: MediaQuery.of(ctx).size.height * 0.72,
+                    height: MediaQuery.of(ctx).size.height * 0.78,
                     child: Column(
                       children: [
-                        const SizedBox(height: 10),
+                        const SizedBox(height: 8),
                         Container(
                           width: 40,
                           height: 4,
@@ -239,7 +245,7 @@ class _AppsScreenState extends State<AppsScreen> {
                             borderRadius: BorderRadius.circular(2),
                           ),
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 10),
                         const Padding(
                           padding: EdgeInsets.symmetric(horizontal: 16),
                           child: Row(
@@ -249,7 +255,7 @@ class _AppsScreenState extends State<AppsScreen> {
                               SizedBox(width: 8),
                               Expanded(
                                 child: Text(
-                                  'Añadir a Mis Aplicaciones',
+                                  'Añadir a Acceso Rápido',
                                   style: TextStyle(
                                     color: Colors.white,
                                     fontSize: 16,
@@ -260,20 +266,26 @@ class _AppsScreenState extends State<AppsScreen> {
                             ],
                           ),
                         ),
-                        const SizedBox(height: 8),
+                        const SizedBox(height: 6),
                         const TabBar(
                           indicatorColor: Color(0xFFF59E0B),
                           labelColor: Colors.white,
                           unselectedLabelColor: Color(0xFF94A3B8),
                           tabs: [
-                            Tab(text: 'Elegir del PC'),
-                            Tab(text: 'Registrar App'),
+                            Tab(
+                              icon: Icon(Icons.apps_rounded, size: 18),
+                              text: 'Aplicación del PC',
+                            ),
+                            Tab(
+                              icon: Icon(Icons.public_rounded, size: 18),
+                              text: 'Página Web',
+                            ),
                           ],
                         ),
                         Expanded(
                           child: TabBarView(
                             children: [
-                              // Sub-pestaña A: Elegir con 1 toque desde el catálogo escaneado
+                              // Pestaña 1: Elegir cualquier app del PC (incluyendo Spotify/UWP) con 1 toque
                               Column(
                                 children: [
                                   Padding(
@@ -284,13 +296,15 @@ class _AppsScreenState extends State<AppsScreen> {
                                       style: const TextStyle(
                                           color: Colors.white, fontSize: 14),
                                       decoration: InputDecoration(
-                                        hintText: 'Filtrar apps del PC...',
+                                        hintText:
+                                            'Buscar app (Spotify, Chrome, Discord...)',
                                         hintStyle: const TextStyle(
                                             color: Colors.white38),
                                         prefixIcon: const Icon(Icons.search,
                                             color: Colors.white54, size: 20),
                                         filled: true,
                                         fillColor: const Color(0xFF161A23),
+                                        isDense: true,
                                         border: OutlineInputBorder(
                                           borderRadius:
                                               BorderRadius.circular(10),
@@ -338,7 +352,7 @@ class _AppsScreenState extends State<AppsScreen> {
                                                             ? const Color(
                                                                     0xFFF59E0B)
                                                                 .withOpacity(
-                                                                    0.5)
+                                                                    0.55)
                                                             : const Color(
                                                                 0xFF1E2230),
                                                       ),
@@ -390,29 +404,45 @@ class _AppsScreenState extends State<AppsScreen> {
                                 ],
                               ),
 
-                              // Sub-pestaña B: Registrar manualmente una app instalada
+                              // Pestaña 2: Añadir Página Web (autocompleta https://, validación Zero-Trust)
                               SingleChildScrollView(
                                 padding: const EdgeInsets.all(16),
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     const Text(
-                                      'Registra una aplicación instalada en el PC por su nombre o acceso directo (.lnk / .exe) para lanzarla con 1 toque:',
+                                      'Fija cualquier página web para abrirla directamente en el navegador del PC con un solo toque:',
                                       style: TextStyle(
                                           color: Color(0xFF94A3B8),
                                           fontSize: 12.5),
                                     ),
+                                    const SizedBox(height: 12),
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 6,
+                                      children: [
+                                        _webPresetChip('YouTube', 'youtube.com',
+                                            webNameCtrl, webUrlCtrl),
+                                        _webPresetChip('Twitch', 'twitch.tv',
+                                            webNameCtrl, webUrlCtrl),
+                                        _webPresetChip('ChatGPT', 'chatgpt.com',
+                                            webNameCtrl, webUrlCtrl),
+                                        _webPresetChip('GitHub', 'github.com',
+                                            webNameCtrl, webUrlCtrl),
+                                        _webPresetChip('Gmail',
+                                            'mail.google.com', webNameCtrl, webUrlCtrl),
+                                      ],
+                                    ),
                                     const SizedBox(height: 14),
                                     TextField(
-                                      controller: manualNameCtrl,
+                                      controller: webNameCtrl,
                                       style: const TextStyle(
                                           color: Colors.white, fontSize: 14),
                                       decoration: InputDecoration(
-                                        labelText: 'Nombre de la aplicación *',
+                                        labelText: 'Nombre del acceso directo *',
                                         labelStyle: const TextStyle(
                                             color: Color(0xFF94A3B8)),
-                                        hintText:
-                                            'Ej: Google Chrome, Spotify, Discord',
+                                        hintText: 'Ej: YouTube, Mi Correo...',
                                         hintStyle: const TextStyle(
                                             color: Colors.white24),
                                         filled: true,
@@ -426,18 +456,21 @@ class _AppsScreenState extends State<AppsScreen> {
                                     ),
                                     const SizedBox(height: 12),
                                     TextField(
-                                      controller: manualPathCtrl,
+                                      controller: webUrlCtrl,
+                                      keyboardType: TextInputType.url,
                                       style: const TextStyle(
-                                          color: Colors.white, fontSize: 13),
+                                          color: Colors.white, fontSize: 14),
                                       decoration: InputDecoration(
-                                        labelText:
-                                            'Ruta local (.lnk o .exe) — Opcional',
+                                        labelText: 'Dirección Web (URL) *',
                                         labelStyle: const TextStyle(
                                             color: Color(0xFF94A3B8)),
-                                        hintText:
-                                            r'Ej: C:\ProgramData\...\Chrome.lnk',
+                                        hintText: 'youtube.com o https://...',
                                         hintStyle: const TextStyle(
                                             color: Colors.white24),
+                                        prefixIcon: const Icon(
+                                            Icons.public_rounded,
+                                            color: Color(0xFF0EA5E9),
+                                            size: 20),
                                         filled: true,
                                         fillColor: const Color(0xFF161A23),
                                         border: OutlineInputBorder(
@@ -447,10 +480,10 @@ class _AppsScreenState extends State<AppsScreen> {
                                         ),
                                       ),
                                     ),
-                                    if (manualError != null) ...[
+                                    if (webError != null) ...[
                                       const SizedBox(height: 10),
                                       Text(
-                                        manualError!,
+                                        webError!,
                                         style: const TextStyle(
                                             color: Color(0xFFEF4444),
                                             fontSize: 12),
@@ -459,66 +492,47 @@ class _AppsScreenState extends State<AppsScreen> {
                                     const SizedBox(height: 16),
                                     SizedBox(
                                       width: double.infinity,
+                                      height: 48,
                                       child: ElevatedButton.icon(
                                         style: ElevatedButton.styleFrom(
                                           backgroundColor:
-                                              const Color(0xFFF59E0B),
-                                          padding: const EdgeInsets.symmetric(
-                                              vertical: 12),
+                                              const Color(0xFF0EA5E9),
                                           shape: RoundedRectangleBorder(
                                             borderRadius:
-                                                BorderRadius.circular(10),
+                                                BorderRadius.circular(12),
                                           ),
                                         ),
-                                        icon: const Icon(Icons.push_pin_rounded,
-                                            color: Colors.black87, size: 18),
+                                        icon: const Icon(Icons.public_rounded,
+                                            color: Colors.white, size: 18),
                                         label: const Text(
-                                          'Fijar en Acceso Rápido',
+                                          'Guardar Página Web en Acceso Rápido',
                                           style: TextStyle(
-                                            color: Colors.black87,
+                                            color: Colors.white,
                                             fontWeight: FontWeight.bold,
                                           ),
                                         ),
                                         onPressed: () async {
-                                          final name =
-                                              manualNameCtrl.text.trim();
-                                          var path = manualPathCtrl.text.trim();
-                                          if (name.isEmpty) {
-                                            setSheetState(() => manualError =
-                                                'Introduce el nombre de la aplicación.');
+                                          final rawUrl = webUrlCtrl.text.trim();
+                                          var name = webNameCtrl.text.trim();
+                                          if (rawUrl.isEmpty) {
+                                            setSheetState(() => webError =
+                                                'Introduce la dirección web.');
                                             return;
                                           }
-
-                                          // Autocompletar desde el catálogo si coincide por nombre
-                                          var resolvedId = name.toLowerCase();
-                                          final match = _apps.where((a) {
-                                            final n =
-                                                (a['name'] as String? ?? '')
-                                                    .toLowerCase();
-                                            return n == name.toLowerCase();
-                                          }).firstOrNull;
-                                          if (match != null) {
-                                            resolvedId =
-                                                match['app_id'] as String? ??
-                                                    resolvedId;
-                                            if (path.isEmpty) {
-                                              path = match['target_path']
-                                                      as String? ??
-                                                  '';
-                                            }
+                                          if (name.isEmpty) {
+                                            name = rawUrl
+                                                .replaceFirst(
+                                                    RegExp(r'^https?://'), '')
+                                                .split('/')
+                                                .first;
                                           }
-
                                           try {
                                             final updated =
                                                 await _favoritesService
-                                                    .addFavorite(
+                                                    .addFavoriteWeb(
                                               widget.hostId,
-                                              FavoriteApp(
-                                                appId: resolvedId,
-                                                name: name,
-                                                targetPath: path,
-                                                platform: 'SYSTEM',
-                                              ),
+                                              name: name,
+                                              url: rawUrl,
                                             );
                                             if (mounted) {
                                               setState(() =>
@@ -528,7 +542,7 @@ class _AppsScreenState extends State<AppsScreen> {
                                               Navigator.pop(sheetCtx);
                                             }
                                           } catch (e) {
-                                            setSheetState(() => manualError = e
+                                            setSheetState(() => webError = e
                                                 .toString()
                                                 .replaceAll(
                                                     'Invalid argument(s): ',
@@ -555,6 +569,26 @@ class _AppsScreenState extends State<AppsScreen> {
     );
   }
 
+  Widget _webPresetChip(
+    String label,
+    String domain,
+    TextEditingController nameCtrl,
+    TextEditingController urlCtrl,
+  ) {
+    return ActionChip(
+      backgroundColor: const Color(0xFF161A23),
+      side: const BorderSide(color: Color(0xFF1E2230)),
+      avatar: const Icon(Icons.public_rounded,
+          size: 14, color: Color(0xFF0EA5E9)),
+      label: Text(label,
+          style: const TextStyle(color: Colors.white, fontSize: 12)),
+      onPressed: () {
+        nameCtrl.text = label;
+        urlCtrl.text = domain;
+      },
+    );
+  }
+
   Future<void> _loadInstalledApps() async {
     setState(() {
       _isLoadingApps = true;
@@ -565,7 +599,7 @@ class _AppsScreenState extends State<AppsScreen> {
       final res = await widget.controlClient.sendCommand(
         commandId: 'APPS_LIST',
         payload: {},
-        timeout: const Duration(seconds: 10),
+        timeout: const Duration(seconds: 12),
       );
 
       final status = res['status'] as String?;
@@ -657,7 +691,7 @@ class _AppsScreenState extends State<AppsScreen> {
     final targetPath = (app['target_path'] as String? ?? '').trim();
     final launchKey = appId.isNotEmpty ? appId : appName;
 
-    setState(() => _launchingAppId = launchKey);
+    setState(() => _launchingKey = launchKey);
 
     try {
       final payload = <String, dynamic>{
@@ -706,18 +740,18 @@ class _AppsScreenState extends State<AppsScreen> {
       }
     } finally {
       if (mounted) {
-        setState(() => _launchingAppId = null);
+        setState(() => _launchingKey = null);
       }
     }
   }
 
-  Future<void> _launchFavoriteApp(FavoriteApp fav) async {
-    final launchKey = fav.appId.isNotEmpty ? fav.appId : fav.name;
-    setState(() => _launchingAppId = launchKey);
+  Future<void> _launchFavoriteItem(FavoriteApp fav) async {
+    final launchKey = fav.uniqueKey;
+    setState(() => _launchingKey = launchKey);
 
     try {
       final res = await widget.controlClient.sendCommand(
-        commandId: 'APP_LAUNCH',
+        commandId: fav.commandId,
         payload: fav.toLaunchPayload(),
       );
 
@@ -727,9 +761,13 @@ class _AppsScreenState extends State<AppsScreen> {
           HapticFeedback.lightImpact();
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              backgroundColor: const Color(0xFF10B981),
+              backgroundColor: fav.isWeb
+                  ? const Color(0xFF0EA5E9)
+                  : const Color(0xFF10B981),
               content: Text(
-                'Abriendo ${fav.name} en el PC...',
+                fav.isWeb
+                    ? 'Abriendo ${fav.name} en el navegador del PC...'
+                    : 'Abriendo ${fav.name} en el PC...',
                 style: const TextStyle(
                     color: Colors.white, fontWeight: FontWeight.bold),
               ),
@@ -737,8 +775,7 @@ class _AppsScreenState extends State<AppsScreen> {
             ),
           );
         } else {
-          throw Exception(
-              res['message'] ?? 'Fallo al iniciar la aplicación en el PC.');
+          throw Exception(res['message'] ?? 'Fallo al abrir en el PC.');
         }
       }
     } catch (e) {
@@ -757,7 +794,7 @@ class _AppsScreenState extends State<AppsScreen> {
       }
     } finally {
       if (mounted) {
-        setState(() => _launchingAppId = null);
+        setState(() => _launchingKey = null);
       }
     }
   }
@@ -884,59 +921,103 @@ class _AppsScreenState extends State<AppsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return DefaultTabController(
-      length: 2,
-      child: Scaffold(
-        backgroundColor: const Color(0xFF090A0F),
-        appBar: AppBar(
-          backgroundColor: const Color(0xFF11141C),
-          elevation: 0,
-          title: const Text(
-            'Gestor de Aplicaciones',
-            style: TextStyle(
-                fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
-          ),
-          bottom: const TabBar(
-            indicatorColor: Color(0xFF6366F1),
-            indicatorWeight: 3,
-            labelColor: Colors.white,
-            unselectedLabelColor: Color(0xFF94A3B8),
-            labelStyle: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-            tabs: [
-              Tab(
-                icon: Icon(Icons.apps_rounded, size: 20),
-                text: 'Instaladas (Abrir)',
+    final safeInitialIndex = widget.initialTabIndex.clamp(0, 1);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isLandscape = constraints.maxWidth > constraints.maxHeight;
+
+        return DefaultTabController(
+          length: 2,
+          initialIndex: safeInitialIndex,
+          child: Scaffold(
+            backgroundColor: const Color(0xFF090A0F),
+            appBar: isLandscape
+                // EN HORIZONTAL: Una única barra ultrafina (42px) integrando pestañas + recarga
+                ? AppBar(
+                    backgroundColor: const Color(0xFF11141C),
+                    elevation: 0,
+                    toolbarHeight: 42,
+                    titleSpacing: 0,
+                    title: const TabBar(
+                      indicatorColor: Color(0xFF6366F1),
+                      indicatorWeight: 2.5,
+                      labelColor: Colors.white,
+                      unselectedLabelColor: Color(0xFF94A3B8),
+                      labelStyle:
+                          TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                      tabs: [
+                        Tab(height: 38, text: 'Instaladas y Webs'),
+                        Tab(height: 38, text: 'Abiertas (Procesos)'),
+                      ],
+                    ),
+                    actions: [
+                      IconButton(
+                        icon: const Icon(Icons.refresh,
+                            color: Colors.white70, size: 20),
+                        tooltip: 'Recargar',
+                        onPressed: () {
+                          _loadInstalledApps();
+                          _loadRunningApps();
+                        },
+                      ),
+                    ],
+                  )
+                // EN VERTICAL: Barra estándar con pestañas claras
+                : AppBar(
+                    backgroundColor: const Color(0xFF11141C),
+                    elevation: 0,
+                    title: const Text(
+                      'Aplicaciones y Webs',
+                      style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white),
+                    ),
+                    bottom: const TabBar(
+                      indicatorColor: Color(0xFF6366F1),
+                      indicatorWeight: 3,
+                      labelColor: Colors.white,
+                      unselectedLabelColor: Color(0xFF94A3B8),
+                      labelStyle:
+                          TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                      tabs: [
+                        Tab(
+                          icon: Icon(Icons.apps_rounded, size: 20),
+                          text: 'Instaladas (Abrir)',
+                        ),
+                        Tab(
+                          icon: Icon(Icons.view_carousel_rounded, size: 20),
+                          text: 'Abiertas (Cerrar)',
+                        ),
+                      ],
+                    ),
+                    actions: [
+                      IconButton(
+                        icon: const Icon(Icons.refresh, color: Colors.white70),
+                        tooltip: 'Recargar aplicaciones y procesos',
+                        onPressed: () {
+                          _loadInstalledApps();
+                          _loadRunningApps();
+                        },
+                      ),
+                    ],
+                  ),
+            body: SafeArea(
+              child: TabBarView(
+                children: [
+                  _buildInstalledTab(isLandscape: isLandscape),
+                  _buildRunningTab(isLandscape: isLandscape),
+                ],
               ),
-              Tab(
-                icon: Icon(Icons.view_carousel_rounded, size: 20),
-                text: 'Abiertas (Cerrar)',
-              ),
-            ],
-          ),
-          actions: [
-            IconButton(
-              icon: const Icon(Icons.refresh, color: Colors.white70),
-              tooltip: 'Recargar aplicaciones y procesos',
-              onPressed: () {
-                _loadInstalledApps();
-                _loadRunningApps();
-              },
             ),
-          ],
-        ),
-        body: SafeArea(
-          child: TabBarView(
-            children: [
-              _buildInstalledTab(),
-              _buildRunningTab(),
-            ],
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
-  Widget _buildInstalledTab() {
+  Widget _buildInstalledTab({required bool isLandscape}) {
     final filtered = _filteredInstalledApps;
 
     return LayoutBuilder(
@@ -948,11 +1029,12 @@ class _AppsScreenState extends State<AppsScreen> {
         return CustomScrollView(
           slivers: [
             // =================================================================
-            // PRIMER APARTADO: MIS APLICACIONES / ACCESO RÁPIDO (1 SOLO TOQUE)
+            // PRIMER APARTADO: MIS APLICACIONES • ACCESO RÁPIDO (APPS + WEBS)
             // =================================================================
             SliverToBoxAdapter(
               child: Container(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+                padding: EdgeInsets.fromLTRB(
+                    14, isLandscape ? 8 : 12, 14, isLandscape ? 8 : 12),
                 decoration: const BoxDecoration(
                   color: Color(0xFF0E111A),
                   border: Border(
@@ -965,7 +1047,7 @@ class _AppsScreenState extends State<AppsScreen> {
                     Row(
                       children: [
                         const Icon(Icons.star_rounded,
-                            color: Color(0xFFF59E0B), size: 18),
+                            color: Color(0xFFF59E0B), size: 17),
                         const SizedBox(width: 6),
                         const Expanded(
                           child: Text(
@@ -974,7 +1056,7 @@ class _AppsScreenState extends State<AppsScreen> {
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: Color(0xFFF8FAFC),
-                              fontSize: 11.5,
+                              fontSize: 11,
                               fontWeight: FontWeight.w800,
                               letterSpacing: 1.0,
                             ),
@@ -988,13 +1070,14 @@ class _AppsScreenState extends State<AppsScreen> {
                             foregroundColor: const Color(0xFFF59E0B),
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 10, vertical: 6),
+                            minimumSize: const Size(48, 36),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(8),
                             ),
                           ),
                           icon: const Icon(Icons.add_rounded, size: 16),
                           label: const Text(
-                            '+ Añadir aplicación',
+                            '+ Añadir',
                             style: TextStyle(
                                 fontSize: 12, fontWeight: FontWeight.bold),
                           ),
@@ -1002,10 +1085,10 @@ class _AppsScreenState extends State<AppsScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 8),
                     if (_isLoadingFavorites)
                       const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 12),
+                        padding: EdgeInsets.symmetric(vertical: 10),
                         child: Center(
                           child: SizedBox(
                             width: 20,
@@ -1024,7 +1107,7 @@ class _AppsScreenState extends State<AppsScreen> {
                         child: Container(
                           width: double.infinity,
                           padding: const EdgeInsets.symmetric(
-                              horizontal: 14, vertical: 12),
+                              horizontal: 12, vertical: 10),
                           decoration: BoxDecoration(
                             color: const Color(0xFF161A23),
                             borderRadius: BorderRadius.circular(12),
@@ -1035,11 +1118,11 @@ class _AppsScreenState extends State<AppsScreen> {
                           child: const Row(
                             children: [
                               Icon(Icons.bolt_rounded,
-                                  color: Color(0xFFF59E0B), size: 22),
+                                  color: Color(0xFFF59E0B), size: 20),
                               SizedBox(width: 10),
                               Expanded(
                                 child: Text(
-                                  'Fija tus apps favoritas para abrirlas en 1 toque. Pulsa "+ Añadir aplicación" o la estrella ⭐ en cualquier programa de la lista.',
+                                  'Fija tus apps (Spotify, Discord, Chrome...) o páginas web favoritas para abrirlas en 1 toque.',
                                   style: TextStyle(
                                       color: Color(0xFF94A3B8), fontSize: 12),
                                 ),
@@ -1057,13 +1140,14 @@ class _AppsScreenState extends State<AppsScreen> {
                           crossAxisCount: favCrossAxisCount,
                           mainAxisSpacing: 8,
                           crossAxisSpacing: 8,
-                          childAspectRatio: isWide ? 3.2 : 2.6,
+                          childAspectRatio: isWide ? 3.2 : 2.55,
                         ),
                         itemBuilder: (_, idx) {
                           final fav = _favoriteApps[idx];
-                          final key =
-                              fav.appId.isNotEmpty ? fav.appId : fav.name;
-                          final isLaunching = _launchingAppId == key;
+                          final isLaunching = _launchingKey == fav.uniqueKey;
+                          final accent = fav.isWeb
+                              ? const Color(0xFF0EA5E9)
+                              : const Color(0xFFF59E0B);
 
                           return Material(
                             color: const Color(0xFF161A23),
@@ -1072,7 +1156,7 @@ class _AppsScreenState extends State<AppsScreen> {
                               borderRadius: BorderRadius.circular(12),
                               onTap: isLaunching
                                   ? null
-                                  : () => _launchFavoriteApp(fav),
+                                  : () => _launchFavoriteItem(fav),
                               onLongPress: () => _confirmRemoveFavorite(fav),
                               child: Container(
                                 padding: const EdgeInsets.symmetric(
@@ -1080,8 +1164,7 @@ class _AppsScreenState extends State<AppsScreen> {
                                 decoration: BoxDecoration(
                                   borderRadius: BorderRadius.circular(12),
                                   border: Border.all(
-                                    color: const Color(0xFFF59E0B)
-                                        .withOpacity(0.35),
+                                    color: accent.withOpacity(0.38),
                                   ),
                                 ),
                                 child: Row(
@@ -1090,33 +1173,55 @@ class _AppsScreenState extends State<AppsScreen> {
                                       width: 32,
                                       height: 32,
                                       decoration: BoxDecoration(
-                                        color: const Color(0xFFF59E0B)
-                                            .withOpacity(0.15),
+                                        color: accent.withOpacity(0.15),
                                         borderRadius: BorderRadius.circular(8),
                                       ),
                                       child: isLaunching
-                                          ? const Padding(
-                                              padding: EdgeInsets.all(7),
+                                          ? Padding(
+                                              padding: const EdgeInsets.all(7),
                                               child: CircularProgressIndicator(
                                                 strokeWidth: 2,
-                                                color: Color(0xFFF59E0B),
+                                                color: accent,
                                               ),
                                             )
-                                          : const Icon(Icons.rocket_launch_rounded,
-                                              color: Color(0xFFF59E0B),
-                                              size: 18),
+                                          : Icon(
+                                              fav.isWeb
+                                                  ? Icons.public_rounded
+                                                  : Icons.rocket_launch_rounded,
+                                              color: accent,
+                                              size: 18,
+                                            ),
                                     ),
                                     const SizedBox(width: 8),
                                     Expanded(
-                                      child: Text(
-                                        fav.name,
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 12.5,
-                                        ),
+                                      child: Column(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            fav.name,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 12.5,
+                                            ),
+                                          ),
+                                          if (fav.isWeb)
+                                            Text(
+                                              fav.url.replaceFirst(
+                                                  RegExp(r'^https?://'), ''),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                color: Color(0xFF7DD3FC),
+                                                fontSize: 9.5,
+                                              ),
+                                            ),
+                                        ],
                                       ),
                                     ),
                                     InkWell(
@@ -1141,46 +1246,34 @@ class _AppsScreenState extends State<AppsScreen> {
             ),
 
             // =================================================================
-            // BUSCADOR DEL CATÁLOGO COMPLETO DE APLICACIONES DETECTADAS
+            // BUSCADOR COMPACTO DEL CATÁLOGO COMPLETO
             // =================================================================
             SliverToBoxAdapter(
               child: Container(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+                padding: EdgeInsets.fromLTRB(
+                    14, isLandscape ? 6 : 10, 14, isLandscape ? 6 : 10),
                 color: const Color(0xFF0F1117),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'TODAS LAS APLICACIONES DEL PC (${filtered.length})',
-                      style: const TextStyle(
-                        color: Color(0xFF64748B),
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1.1,
-                      ),
+                child: TextField(
+                  onChanged: (val) =>
+                      setState(() => _searchQuery = val.trim()),
+                  style: const TextStyle(color: Colors.white, fontSize: 14),
+                  decoration: InputDecoration(
+                    hintText:
+                        'Buscar en ${filtered.length} aplicaciones del PC...',
+                    hintStyle:
+                        const TextStyle(color: Colors.white38, fontSize: 13.5),
+                    prefixIcon: const Icon(Icons.search,
+                        color: Colors.white54, size: 20),
+                    filled: true,
+                    fillColor: const Color(0xFF161A23),
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                        vertical: 10, horizontal: 14),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide.none,
                     ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      onChanged: (val) =>
-                          setState(() => _searchQuery = val.trim()),
-                      style: const TextStyle(color: Colors.white, fontSize: 14),
-                      decoration: InputDecoration(
-                        hintText: 'Buscar aplicación instalada...',
-                        hintStyle: const TextStyle(
-                            color: Colors.white38, fontSize: 14),
-                        prefixIcon: const Icon(Icons.search,
-                            color: Colors.white54, size: 20),
-                        filled: true,
-                        fillColor: const Color(0xFF161A23),
-                        contentPadding: const EdgeInsets.symmetric(
-                            vertical: 0, horizontal: 16),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(10),
-                          borderSide: BorderSide.none,
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ),
@@ -1196,8 +1289,8 @@ class _AppsScreenState extends State<AppsScreen> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       CircularProgressIndicator(color: Color(0xFF6366F1)),
-                      SizedBox(height: 16),
-                      Text('Explorando programas en el PC...',
+                      SizedBox(height: 14),
+                      Text('Explorando programas y apps Store en el PC...',
                           style: TextStyle(color: Colors.white70)),
                     ],
                   ),
@@ -1247,18 +1340,19 @@ class _AppsScreenState extends State<AppsScreen> {
               )
             else
               SliverPadding(
-                padding: const EdgeInsets.all(16),
+                padding: EdgeInsets.all(isLandscape ? 10 : 14),
                 sliver: isWide
                     ? SliverGrid(
                         gridDelegate:
                             const SliverGridDelegateWithFixedCrossAxisCount(
                           crossAxisCount: 2,
-                          mainAxisSpacing: 10,
-                          crossAxisSpacing: 10,
-                          mainAxisExtent: 76,
+                          mainAxisSpacing: 8,
+                          crossAxisSpacing: 8,
+                          mainAxisExtent: 72,
                         ),
                         delegate: SliverChildBuilderDelegate(
-                          (ctx, index) => _buildInstalledAppTile(filtered[index]),
+                          (ctx, index) =>
+                              _buildInstalledAppTile(filtered[index]),
                           childCount: filtered.length,
                         ),
                       )
@@ -1282,8 +1376,10 @@ class _AppsScreenState extends State<AppsScreen> {
     final appId = (app['app_id'] as String? ?? '').trim();
     final appName = (app['name'] as String? ?? 'Aplicación').trim();
     final launchKey = appId.isNotEmpty ? appId : appName;
-    final isLaunching = _launchingAppId == launchKey;
+    final isLaunching = _launchingKey == launchKey;
     final isPinned = _isAppPinned(app);
+    final rawTarget = (app['target_path'] as String? ?? '').trim();
+    final isStoreApp = rawTarget.toLowerCase().startsWith('shell:appsfolder\\');
 
     return Container(
       decoration: BoxDecoration(
@@ -1296,16 +1392,23 @@ class _AppsScreenState extends State<AppsScreen> {
         ),
       ),
       child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
         leading: Container(
-          width: 40,
-          height: 40,
+          width: 38,
+          height: 38,
           decoration: BoxDecoration(
-            color: const Color(0xFF6366F1).withOpacity(0.12),
+            color: (isStoreApp
+                    ? const Color(0xFF10B981)
+                    : const Color(0xFF6366F1))
+                .withOpacity(0.14),
             borderRadius: BorderRadius.circular(10),
           ),
-          child: const Icon(Icons.launch_rounded,
-              color: Color(0xFF6366F1), size: 20),
+          child: Icon(
+            isStoreApp ? Icons.storefront_rounded : Icons.launch_rounded,
+            color:
+                isStoreApp ? const Color(0xFF10B981) : const Color(0xFF6366F1),
+            size: 19,
+          ),
         ),
         title: Text(
           appName,
@@ -1315,10 +1418,14 @@ class _AppsScreenState extends State<AppsScreen> {
               color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13.5),
         ),
         subtitle: Text(
-          app['target_path'] as String? ?? 'Acceso directo de Windows',
+          isStoreApp
+              ? 'Microsoft Store / UWP'
+              : (rawTarget.isNotEmpty
+                  ? rawTarget
+                  : 'Acceso directo de Windows'),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+          style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 10.5),
         ),
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
@@ -1330,8 +1437,8 @@ class _AppsScreenState extends State<AppsScreen> {
                 size: 22,
               ),
               tooltip: isPinned
-                  ? 'Quitar de Mis Aplicaciones'
-                  : 'Añadir a Mis Aplicaciones',
+                  ? 'Quitar de Acceso Rápido'
+                  : 'Añadir a Acceso Rápido',
               onPressed: () => _togglePinInstalledApp(app),
             ),
             ElevatedButton(
@@ -1339,7 +1446,7 @@ class _AppsScreenState extends State<AppsScreen> {
                 backgroundColor: const Color(0xFF6366F1),
                 padding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                minimumSize: const Size(56, 34),
+                minimumSize: const Size(56, 36),
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(8)),
               ),
@@ -1365,7 +1472,7 @@ class _AppsScreenState extends State<AppsScreen> {
     );
   }
 
-  Widget _buildRunningTab() {
+  Widget _buildRunningTab({required bool isLandscape}) {
     final filtered = _filteredRunningApps;
     final primaryApps =
         filtered.where((a) => a['category'] == 'primary').toList();
@@ -1374,108 +1481,60 @@ class _AppsScreenState extends State<AppsScreen> {
 
     return Column(
       children: [
-        // Campo de búsqueda en vivo para aplicaciones abiertas
+        // En horizontal, una sola barra delgada con buscador + contador + toggle secundarios
         Container(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+          padding: EdgeInsets.symmetric(
+            horizontal: 14,
+            vertical: isLandscape ? 6 : 10,
+          ),
           color: const Color(0xFF0F1117),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  onChanged: (val) =>
-                      setState(() => _runningSearchQuery = val.trim()),
-                  style: const TextStyle(color: Colors.white, fontSize: 14),
-                  decoration: InputDecoration(
-                    hintText: 'Buscar en apps activas o ventanas...',
-                    hintStyle:
-                        const TextStyle(color: Colors.white38, fontSize: 14),
-                    prefixIcon: const Icon(Icons.search,
-                        color: Colors.white54, size: 20),
-                    filled: true,
-                    fillColor: const Color(0xFF161A23),
-                    contentPadding:
-                        const EdgeInsets.symmetric(vertical: 0, horizontal: 16),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide.none,
+          child: isLandscape
+              ? Row(
+                  children: [
+                    Expanded(child: _buildRunningSearchField()),
+                    const SizedBox(width: 8),
+                    _buildPrimaryCountBadge(primaryApps.length),
+                    const SizedBox(width: 8),
+                    _buildBackgroundFilterChip(backgroundApps.length),
+                  ],
+                )
+              : Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(child: _buildRunningSearchField()),
+                        const SizedBox(width: 8),
+                        IconButton(
+                          style: IconButton.styleFrom(
+                            backgroundColor: const Color(0xFF161A23),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          icon: const Icon(Icons.refresh_rounded,
+                              color: Color(0xFF10B981), size: 20),
+                          tooltip: 'Recargar procesos',
+                          onPressed:
+                              _isLoadingRunning ? null : _loadRunningApps,
+                        ),
+                      ],
                     ),
-                  ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          _buildPrimaryCountBadge(primaryApps.length),
+                          _buildBackgroundFilterChip(backgroundApps.length),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-              const SizedBox(width: 8),
-              IconButton(
-                style: IconButton.styleFrom(
-                  backgroundColor: const Color(0xFF161A23),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-                icon: const Icon(Icons.refresh_rounded,
-                    color: Color(0xFF10B981), size: 20),
-                tooltip: 'Recargar procesos',
-                onPressed: _isLoadingRunning ? null : _loadRunningApps,
-              ),
-            ],
-          ),
-        ),
-
-        // Barra de estado y filtro de procesos secundarios (Wrap para evitar overflow)
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-          color: const Color(0xFF0F1117),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF10B981).withOpacity(0.15),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  'Apps en Primer Plano: ${primaryApps.length}',
-                  style: const TextStyle(
-                    color: Color(0xFF10B981),
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-              FilterChip(
-                label: Text(
-                  'Procesos Secundarios (${backgroundApps.length})',
-                  style: TextStyle(
-                    color: _showBackgroundProcesses
-                        ? Colors.white
-                        : const Color(0xFF94A3B8),
-                    fontSize: 12,
-                    fontWeight: _showBackgroundProcesses
-                        ? FontWeight.bold
-                        : FontWeight.normal,
-                  ),
-                ),
-                selected: _showBackgroundProcesses,
-                onSelected: (val) =>
-                    setState(() => _showBackgroundProcesses = val),
-                backgroundColor: const Color(0xFF161A23),
-                selectedColor: const Color(0xFF6366F1),
-                checkmarkColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                  side: BorderSide(
-                    color: _showBackgroundProcesses
-                        ? const Color(0xFF6366F1)
-                        : const Color(0xFF1E2230),
-                  ),
-                ),
-              ),
-            ],
-          ),
         ),
 
         // Contenido principal
@@ -1486,7 +1545,7 @@ class _AppsScreenState extends State<AppsScreen> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       CircularProgressIndicator(color: Color(0xFF10B981)),
-                      SizedBox(height: 16),
+                      SizedBox(height: 14),
                       Text('Consultando ventanas y tareas en el PC...',
                           style: TextStyle(color: Colors.white70)),
                     ],
@@ -1546,15 +1605,14 @@ class _AppsScreenState extends State<AppsScreen> {
                         )
                       : LayoutBuilder(
                           builder: (context, constraints) {
-                            final isWide = constraints.maxWidth >= 680;
+                            final isWide = constraints.maxWidth >= 640;
                             final cardWidth = isWide
-                                ? (constraints.maxWidth - 42) / 2
-                                : constraints.maxWidth - 32;
+                                ? (constraints.maxWidth - 38) / 2
+                                : constraints.maxWidth - 28;
 
                             return ListView(
-                              padding: const EdgeInsets.all(16),
+                              padding: EdgeInsets.all(isLandscape ? 10 : 14),
                               children: [
-                                // Encabezado Ventanas Principales
                                 Row(
                                   children: [
                                     const Icon(Icons.desktop_windows_rounded,
@@ -1604,8 +1662,6 @@ class _AppsScreenState extends State<AppsScreen> {
                                             const EdgeInsets.only(bottom: 10),
                                         child: _buildProcessCard(app),
                                       )),
-
-                                // Sección Procesos Secundarios (si está activada)
                                 if (_showBackgroundProcesses) ...[
                                   const SizedBox(height: 16),
                                   Row(
@@ -1665,6 +1721,74 @@ class _AppsScreenState extends State<AppsScreen> {
                         ),
         ),
       ],
+    );
+  }
+
+  Widget _buildRunningSearchField() {
+    return TextField(
+      onChanged: (val) => setState(() => _runningSearchQuery = val.trim()),
+      style: const TextStyle(color: Colors.white, fontSize: 14),
+      decoration: InputDecoration(
+        hintText: 'Buscar apps activas o ventanas...',
+        hintStyle: const TextStyle(color: Colors.white38, fontSize: 13.5),
+        prefixIcon: const Icon(Icons.search, color: Colors.white54, size: 20),
+        filled: true,
+        fillColor: const Color(0xFF161A23),
+        isDense: true,
+        contentPadding:
+            const EdgeInsets.symmetric(vertical: 10, horizontal: 14),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide.none,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPrimaryCountBadge(int count) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: const Color(0xFF10B981).withOpacity(0.15),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        'Activas: $count',
+        style: const TextStyle(
+          color: Color(0xFF10B981),
+          fontSize: 12,
+          fontWeight: FontWeight.bold,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBackgroundFilterChip(int count) {
+    return FilterChip(
+      label: Text(
+        '2º Plano ($count)',
+        style: TextStyle(
+          color: _showBackgroundProcesses
+              ? Colors.white
+              : const Color(0xFF94A3B8),
+          fontSize: 12,
+          fontWeight:
+              _showBackgroundProcesses ? FontWeight.bold : FontWeight.normal,
+        ),
+      ),
+      selected: _showBackgroundProcesses,
+      onSelected: (val) => setState(() => _showBackgroundProcesses = val),
+      backgroundColor: const Color(0xFF161A23),
+      selectedColor: const Color(0xFF6366F1),
+      checkmarkColor: Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(8),
+        side: BorderSide(
+          color: _showBackgroundProcesses
+              ? const Color(0xFF6366F1)
+              : const Color(0xFF1E2230),
+        ),
+      ),
     );
   }
 
@@ -1796,7 +1920,7 @@ class _AppsScreenState extends State<AppsScreen> {
                     shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(8)),
                     padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   ),
                   icon: isClosing
                       ? const SizedBox(
@@ -1818,7 +1942,7 @@ class _AppsScreenState extends State<AppsScreen> {
                     shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(8)),
                     padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   ),
                   icon: const Icon(Icons.dangerous_rounded,
                       size: 16, color: Colors.white),

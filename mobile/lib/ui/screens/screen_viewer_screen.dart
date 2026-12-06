@@ -5,11 +5,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../transport/control_client.dart';
-import '../utils/orientation_helper.dart';
 import '../utils/touch_coordinate_mapper.dart';
 
-/// Pantalla para visualización del escritorio del PC en tiempo real con zoom interactivo
-/// y soporte dinámico para múltiples monitores (Pantalla 1, Pantalla 2, Todas).
+/// Pantalla para visualización del escritorio del PC en tiempo real con zoom interactivo,
+/// soporte multimonitor y mapeo táctil 1:1.
+/// En horizontal (Landscape) activa modo inmersivo (immersiveSticky) y reemplaza la barra
+/// superior fija por una píldora flotante colapsable para aprovechar casi el 100% de pantalla.
 class ScreenViewerScreen extends StatefulWidget {
   final RemoteControlClient controlClient;
 
@@ -52,6 +53,10 @@ class _ScreenViewerScreenState extends State<ScreenViewerScreen>
   Timer? _rippleTimer;
   Size? _lastContainerSize;
 
+  // Estado de modo inmersivo y píldora flotante en Landscape
+  bool _isImmersiveActive = false;
+  bool _landscapePillExpanded = false;
+
   @override
   void initState() {
     super.initState();
@@ -65,9 +70,22 @@ class _ScreenViewerScreenState extends State<ScreenViewerScreen>
     _rippleTimer?.cancel();
     _rippleTimer = null;
     _ripples.clear();
+    if (_isImmersiveActive) {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
     WidgetsBinding.instance.removeObserver(this);
     _transformationController.dispose();
     super.dispose();
+  }
+
+  void _syncImmersiveMode(bool wantImmersive) {
+    if (_isImmersiveActive == wantImmersive) return;
+    _isImmersiveActive = wantImmersive;
+    if (wantImmersive) {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    } else {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
   }
 
   @override
@@ -160,27 +178,12 @@ class _ScreenViewerScreenState extends State<ScreenViewerScreen>
         await Future.delayed(const Duration(milliseconds: 1000));
       }
 
-      // Pequeño descanso entre frames para no saturar la CPU ni el enlace de red
       await Future.delayed(const Duration(milliseconds: 120));
     }
   }
 
   void _resetZoom() {
     _transformationController.value = Matrix4.identity();
-  }
-
-  Future<void> _setOrientationMode(OrientationMode mode) async {
-    await OrientationHelper.applyMode(mode);
-    _resetZoom();
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Orientación: ${OrientationHelper.labelFor(mode)}'),
-          duration: const Duration(seconds: 1),
-          backgroundColor: const Color(0xFF6366F1),
-        ),
-      );
-    }
   }
 
   void _triggerRipple(Offset screenPosition, Color color) {
@@ -222,7 +225,6 @@ class _ScreenViewerScreenState extends State<ScreenViewerScreen>
     required String button,
     required Color feedbackColor,
   }) {
-    // 0. Evitar clics accidentales si el usuario está haciendo o acaba de hacer pinch-to-zoom o pan
     final elapsedSinceZoom =
         DateTime.now().difference(_lastZoomOrPanEndTime).inMilliseconds;
     if (_activePointers > 1 ||
@@ -232,10 +234,8 @@ class _ScreenViewerScreenState extends State<ScreenViewerScreen>
       return;
     }
 
-    // 1. Convertir coordenadas locales a escena (deshaciendo zoom y pan de InteractiveViewer)
     final scenePoint = _transformationController.toScene(localPosition);
 
-    // 2. Mapear a coordenadas normalizadas [0.0, 1.0] compensando letterboxing/pillarboxing
     final normPoint = TouchCoordinateMapper.calculateNormalizedCoordinates(
       touchX: scenePoint.dx,
       touchY: scenePoint.dy,
@@ -245,15 +245,11 @@ class _ScreenViewerScreenState extends State<ScreenViewerScreen>
       imageHeight: _imageHeight.toDouble(),
     );
 
-    // Si el toque cayó en las bandas negras de BoxFit.contain, se ignora
     if (normPoint == null) {
       return;
     }
 
-    // 3. Feedback visual instantáneo exactamente en la posición tocada de la pantalla
     _triggerRipple(localPosition, feedbackColor);
-
-    // 4. Inyección remota de ratón con coordenadas [0.0, 1.0]
     _sendMouseClick(normPoint.x, normPoint.y, button);
   }
 
@@ -291,12 +287,45 @@ class _ScreenViewerScreenState extends State<ScreenViewerScreen>
     );
   }
 
+  void _cycleMonitor() {
+    if (_monitorCount <= 1) return;
+    final next = (_monitorIndex + 1) % (_monitorCount + 1);
+    _selectMonitor(next);
+  }
+
   @override
   Widget build(BuildContext context) {
+    final isLandscape =
+        MediaQuery.of(context).orientation == Orientation.landscape;
+    _syncImmersiveMode(isLandscape);
+
     final titleText = _monitorIndex == 0
         ? 'Todas las Pantallas'
         : 'Pantalla $_monitorIndex${_monitorCount > 1 ? "/$_monitorCount" : ""}';
 
+    final viewerContent = _buildViewerBody();
+
+    // EN HORIZONTAL: Modo inmersivo 100% pantalla completa + píldora flotante colapsable
+    if (isLandscape) {
+      return Scaffold(
+        backgroundColor: Colors.black,
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            viewerContent,
+            Positioned(
+              top: 10,
+              right: 12,
+              child: SafeArea(
+                child: _buildLandscapeFloatingPill(),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    // EN VERTICAL: Barra estándar limpia y chips de monitor abajo
     return Scaffold(
       backgroundColor: const Color(0xFF090A0F),
       appBar: AppBar(
@@ -377,73 +406,6 @@ class _ScreenViewerScreenState extends State<ScreenViewerScreen>
                 return items;
               },
             ),
-          ValueListenableBuilder<OrientationMode>(
-            valueListenable: OrientationHelper.modeNotifier,
-            builder: (context, currentMode, _) {
-              return PopupMenuButton<OrientationMode>(
-                icon: Icon(
-                  OrientationHelper.iconFor(currentMode),
-                  color: currentMode == OrientationMode.auto
-                      ? Colors.white70
-                      : const Color(0xFF06B6D4),
-                ),
-                tooltip:
-                    'Orientación (${OrientationHelper.labelFor(currentMode)})',
-                initialValue: currentMode,
-                onSelected: _setOrientationMode,
-                itemBuilder: (_) => [
-                  PopupMenuItem(
-                    value: OrientationMode.auto,
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.screen_rotation_rounded,
-                          size: 20,
-                          color: currentMode == OrientationMode.auto
-                              ? const Color(0xFF10B981)
-                              : Colors.white70,
-                        ),
-                        const SizedBox(width: 10),
-                        const Text('Automático'),
-                      ],
-                    ),
-                  ),
-                  PopupMenuItem(
-                    value: OrientationMode.landscape,
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.stay_current_landscape_rounded,
-                          size: 20,
-                          color: currentMode == OrientationMode.landscape
-                              ? const Color(0xFF10B981)
-                              : Colors.white70,
-                        ),
-                        const SizedBox(width: 10),
-                        const Text('Horizontal (Landscape)'),
-                      ],
-                    ),
-                  ),
-                  PopupMenuItem(
-                    value: OrientationMode.portrait,
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.stay_current_portrait_rounded,
-                          size: 20,
-                          color: currentMode == OrientationMode.portrait
-                              ? const Color(0xFF10B981)
-                              : Colors.white70,
-                        ),
-                        const SizedBox(width: 10),
-                        const Text('Vertical (Portrait)'),
-                      ],
-                    ),
-                  ),
-                ],
-              );
-            },
-          ),
           IconButton(
             icon: const Icon(Icons.zoom_out_map, color: Colors.white70),
             tooltip: 'Restablecer Zoom',
@@ -521,201 +483,279 @@ class _ScreenViewerScreenState extends State<ScreenViewerScreen>
               ),
             )
           : null,
-      body: SafeArea(
-        child: Center(
-          child: _isLoading && _currentFrame == null
-              ? const Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    CircularProgressIndicator(color: Color(0xFF8B5CF6)),
-                    SizedBox(height: 16),
-                    Text(
-                      'Conectando al monitor del PC...',
-                      style: TextStyle(color: Colors.white70, fontSize: 13),
-                    ),
-                  ],
-                )
-              : _errorMessage != null && _currentFrame == null
-                  ? Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.error_outline,
-                              size: 48, color: Color(0xFFEF4444)),
-                          const SizedBox(height: 12),
-                          Text(
-                            _errorMessage!,
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                                color: Colors.white, fontSize: 14),
-                          ),
-                          const SizedBox(height: 16),
-                          ElevatedButton.icon(
-                            style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFF8B5CF6)),
-                            icon:
-                                const Icon(Icons.refresh, color: Colors.white),
-                            label: const Text('Reintentar',
-                                style: TextStyle(color: Colors.white)),
-                            onPressed: () {
-                              setState(() {
-                                _isLoading = true;
-                                _errorMessage = null;
-                                _isStreaming = true;
-                              });
-                              _startStreamingLoop();
-                            },
-                          ),
-                        ],
+      body: SafeArea(child: viewerContent),
+    );
+  }
+
+  /// Píldora flotante semitransparente y colapsable para control rápido en Landscape inmersivo.
+  Widget _buildLandscapeFloatingPill() {
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 180),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0F131D).withOpacity(0.76),
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: Colors.white.withOpacity(0.14)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (_landscapePillExpanded) ...[
+            IconButton(
+              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+              padding: EdgeInsets.zero,
+              icon: const Icon(Icons.arrow_back_rounded,
+                  color: Colors.white, size: 19),
+              tooltip: 'Salir',
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+            if (!_isLoading && _errorMessage == null)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Text(
+                  '${_fps}fps',
+                  style: const TextStyle(
+                    color: Color(0xFF10B981),
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            if (_monitorCount > 1)
+              IconButton(
+                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                padding: EdgeInsets.zero,
+                icon: const Icon(Icons.screenshot_monitor_rounded,
+                    color: Color(0xFF8B5CF6), size: 19),
+                tooltip: 'Cambiar Pantalla',
+                onPressed: _cycleMonitor,
+              ),
+            IconButton(
+              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+              padding: EdgeInsets.zero,
+              icon: const Icon(Icons.zoom_out_map,
+                  color: Colors.white70, size: 19),
+              tooltip: 'Restablecer Zoom',
+              onPressed: _resetZoom,
+            ),
+            IconButton(
+              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+              padding: EdgeInsets.zero,
+              icon: Icon(
+                _isStreaming
+                    ? Icons.pause_circle_outline
+                    : Icons.play_circle_outline,
+                color: _isStreaming ? const Color(0xFF10B981) : Colors.white70,
+                size: 19,
+              ),
+              tooltip: _isStreaming ? 'Pausar' : 'Reanudar',
+              onPressed: () {
+                setState(() => _isStreaming = !_isStreaming);
+                if (_isStreaming) _startStreamingLoop();
+              },
+            ),
+          ],
+          IconButton(
+            constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+            padding: EdgeInsets.zero,
+            icon: Icon(
+              _landscapePillExpanded
+                  ? Icons.chevron_right_rounded
+                  : Icons.tune_rounded,
+              color: Colors.white70,
+              size: 19,
+            ),
+            tooltip: _landscapePillExpanded ? 'Ocultar barra' : 'Controles',
+            onPressed: () => setState(
+                () => _landscapePillExpanded = !_landscapePillExpanded),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildViewerBody() {
+    return Center(
+      child: _isLoading && _currentFrame == null
+          ? const Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CircularProgressIndicator(color: Color(0xFF8B5CF6)),
+                SizedBox(height: 16),
+                Text(
+                  'Conectando al monitor del PC...',
+                  style: TextStyle(color: Colors.white70, fontSize: 13),
+                ),
+              ],
+            )
+          : _errorMessage != null && _currentFrame == null
+              ? Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.error_outline,
+                          size: 48, color: Color(0xFFEF4444)),
+                      const SizedBox(height: 12),
+                      Text(
+                        _errorMessage!,
+                        textAlign: TextAlign.center,
+                        style:
+                            const TextStyle(color: Colors.white, fontSize: 14),
                       ),
-                    )
-                  : LayoutBuilder(
-                      builder: (context, constraints) {
-                        final containerSize =
-                            Size(constraints.maxWidth, constraints.maxHeight);
-
-                        // Si cambia la orientación o dimensiones del contenedor, restablecer matriz de zoom
-                        // para que TouchCoordinateMapper mantenga precisión milimétrica 1:1 en horizontal/vertical
-                        if (_lastContainerSize != null &&
-                            (_lastContainerSize!.width != containerSize.width ||
-                                _lastContainerSize!.height !=
-                                    containerSize.height)) {
-                          WidgetsBinding.instance.addPostFrameCallback((_) {
-                            if (mounted) {
-                              _transformationController.value =
-                                  Matrix4.identity();
-                            }
+                      const SizedBox(height: 16),
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF8B5CF6)),
+                        icon: const Icon(Icons.refresh, color: Colors.white),
+                        label: const Text('Reintentar',
+                            style: TextStyle(color: Colors.white)),
+                        onPressed: () {
+                          setState(() {
+                            _isLoading = true;
+                            _errorMessage = null;
+                            _isStreaming = true;
                           });
-                        }
-                        _lastContainerSize = containerSize;
+                          _startStreamingLoop();
+                        },
+                      ),
+                    ],
+                  ),
+                )
+              : LayoutBuilder(
+                  builder: (context, constraints) {
+                    final containerSize =
+                        Size(constraints.maxWidth, constraints.maxHeight);
 
-                        return Listener(
-                          onPointerDown: (_) {
-                            _activePointers++;
-                            if (_activePointers > 1) {
-                              _isMultiTouchGesture = true;
-                              _lastZoomOrPanEndTime = DateTime.now();
-                            }
-                          },
-                          onPointerUp: (_) {
-                            _activePointers =
-                                (_activePointers - 1).clamp(0, 10);
-                            if (_activePointers == 0) {
-                              if (_isMultiTouchGesture ||
-                                  _didPanOrZoomInGesture) {
-                                _lastZoomOrPanEndTime = DateTime.now();
-                              }
-                              _isMultiTouchGesture = false;
-                              _didPanOrZoomInGesture = false;
-                            }
-                          },
-                          onPointerCancel: (_) {
-                            _activePointers =
-                                (_activePointers - 1).clamp(0, 10);
-                            if (_activePointers == 0) {
-                              _isMultiTouchGesture = false;
-                              _didPanOrZoomInGesture = false;
-                            }
-                          },
-                          child: GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTapUp: (details) {
-                              _handleTouch(
-                                localPosition: details.localPosition,
-                                containerSize: containerSize,
-                                button: 'left',
-                                feedbackColor:
-                                    const Color(0xFF06B6D4), // Cyan brillante
-                              );
-                            },
-                            onDoubleTapDown: (details) {
-                              _handleTouch(
-                                localPosition: details.localPosition,
-                                containerSize: containerSize,
-                                button: 'double_left',
-                                feedbackColor: const Color(
-                                    0xFF10B981), // Esmeralda brillante
-                              );
-                            },
-                            onLongPressStart: (details) {
-                              if (_activePointers > 1 ||
-                                  _isMultiTouchGesture ||
-                                  _didPanOrZoomInGesture) {
-                                return;
-                              }
-                              HapticFeedback.mediumImpact();
-                              _handleTouch(
-                                localPosition: details.localPosition,
-                                containerSize: containerSize,
-                                button: 'right',
-                                feedbackColor: const Color(
-                                    0xFF8B5CF6), // Violeta brillante
-                              );
-                            },
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                InteractiveViewer(
-                                  transformationController:
-                                      _transformationController,
-                                  minScale: 0.5,
-                                  maxScale: 5.0,
-                                  boundaryMargin: const EdgeInsets.all(32),
-                                  onInteractionStart: (details) {
-                                    _matrixAtInteractionStart =
-                                        _transformationController.value.clone();
-                                    if (details.pointerCount > 1) {
-                                      _isMultiTouchGesture = true;
-                                      _lastZoomOrPanEndTime = DateTime.now();
-                                    }
-                                  },
-                                  onInteractionUpdate: (details) {
-                                    if (details.pointerCount > 1 ||
-                                        (details.scale - 1.0).abs() > 0.02) {
-                                      _isMultiTouchGesture = true;
-                                      _lastZoomOrPanEndTime = DateTime.now();
-                                    }
-                                    if (_hasMatrixChangedSignificantly(
-                                      _matrixAtInteractionStart,
-                                      _transformationController.value,
-                                    )) {
-                                      _didPanOrZoomInGesture = true;
-                                      _lastZoomOrPanEndTime = DateTime.now();
-                                    }
-                                  },
-                                  onInteractionEnd: (_) {
-                                    if (_isMultiTouchGesture ||
-                                        _didPanOrZoomInGesture) {
-                                      _lastZoomOrPanEndTime = DateTime.now();
-                                    }
-                                    _matrixAtInteractionStart = null;
-                                  },
-                                  child: Image.memory(
-                                    _currentFrame!,
-                                    gaplessPlayback: true,
-                                    fit: BoxFit.contain,
-                                    width: containerSize.width,
-                                    height: containerSize.height,
+                    if (_lastContainerSize != null &&
+                        (_lastContainerSize!.width != containerSize.width ||
+                            _lastContainerSize!.height !=
+                                containerSize.height)) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted) {
+                          _transformationController.value = Matrix4.identity();
+                        }
+                      });
+                    }
+                    _lastContainerSize = containerSize;
+
+                    return Listener(
+                      onPointerDown: (_) {
+                        _activePointers++;
+                        if (_activePointers > 1) {
+                          _isMultiTouchGesture = true;
+                          _lastZoomOrPanEndTime = DateTime.now();
+                        }
+                      },
+                      onPointerUp: (_) {
+                        _activePointers = (_activePointers - 1).clamp(0, 10);
+                        if (_activePointers == 0) {
+                          if (_isMultiTouchGesture || _didPanOrZoomInGesture) {
+                            _lastZoomOrPanEndTime = DateTime.now();
+                          }
+                          _isMultiTouchGesture = false;
+                          _didPanOrZoomInGesture = false;
+                        }
+                      },
+                      onPointerCancel: (_) {
+                        _activePointers = (_activePointers - 1).clamp(0, 10);
+                        if (_activePointers == 0) {
+                          _isMultiTouchGesture = false;
+                          _didPanOrZoomInGesture = false;
+                        }
+                      },
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTapUp: (details) {
+                          _handleTouch(
+                            localPosition: details.localPosition,
+                            containerSize: containerSize,
+                            button: 'left',
+                            feedbackColor: const Color(0xFF06B6D4),
+                          );
+                        },
+                        onDoubleTapDown: (details) {
+                          _handleTouch(
+                            localPosition: details.localPosition,
+                            containerSize: containerSize,
+                            button: 'double_left',
+                            feedbackColor: const Color(0xFF10B981),
+                          );
+                        },
+                        onLongPressStart: (details) {
+                          if (_activePointers > 1 ||
+                              _isMultiTouchGesture ||
+                              _didPanOrZoomInGesture) {
+                            return;
+                          }
+                          HapticFeedback.mediumImpact();
+                          _handleTouch(
+                            localPosition: details.localPosition,
+                            containerSize: containerSize,
+                            button: 'right',
+                            feedbackColor: const Color(0xFF8B5CF6),
+                          );
+                        },
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            InteractiveViewer(
+                              transformationController:
+                                  _transformationController,
+                              minScale: 0.5,
+                              maxScale: 5.0,
+                              boundaryMargin: const EdgeInsets.all(32),
+                              onInteractionStart: (details) {
+                                _matrixAtInteractionStart =
+                                    _transformationController.value.clone();
+                                if (details.pointerCount > 1) {
+                                  _isMultiTouchGesture = true;
+                                  _lastZoomOrPanEndTime = DateTime.now();
+                                }
+                              },
+                              onInteractionUpdate: (details) {
+                                if (details.pointerCount > 1 ||
+                                    (details.scale - 1.0).abs() > 0.02) {
+                                  _isMultiTouchGesture = true;
+                                  _lastZoomOrPanEndTime = DateTime.now();
+                                }
+                                if (_hasMatrixChangedSignificantly(
+                                  _matrixAtInteractionStart,
+                                  _transformationController.value,
+                                )) {
+                                  _didPanOrZoomInGesture = true;
+                                  _lastZoomOrPanEndTime = DateTime.now();
+                                }
+                              },
+                              onInteractionEnd: (_) {
+                                if (_isMultiTouchGesture ||
+                                    _didPanOrZoomInGesture) {
+                                  _lastZoomOrPanEndTime = DateTime.now();
+                                }
+                                _matrixAtInteractionStart = null;
+                              },
+                              child: Image.memory(
+                                _currentFrame!,
+                                gaplessPlayback: true,
+                                fit: BoxFit.contain,
+                                width: containerSize.width,
+                                height: containerSize.height,
+                              ),
+                            ),
+                            if (_ripples.isNotEmpty)
+                              Positioned.fill(
+                                child: IgnorePointer(
+                                  child: CustomPaint(
+                                    painter: RipplePainter(ripples: _ripples),
                                   ),
                                 ),
-                                if (_ripples.isNotEmpty)
-                                  Positioned.fill(
-                                    child: IgnorePointer(
-                                      child: CustomPaint(
-                                        painter:
-                                            RipplePainter(ripples: _ripples),
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-        ),
-      ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
     );
   }
 }
@@ -751,20 +791,17 @@ class RipplePainter extends CustomPainter {
       final radius = ripple.maxRadius * (0.2 + 0.8 * progress);
       final opacity = (1.0 - progress).clamp(0.0, 1.0);
 
-      // Aro exterior expansivo
       final strokePaint = Paint()
         ..color = ripple.color.withOpacity(opacity * 0.85)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 3.0 * (1.0 - progress * 0.5);
       canvas.drawCircle(ripple.position, radius, strokePaint);
 
-      // Resplandor interior suave
       final fillPaint = Paint()
         ..color = ripple.color.withOpacity(opacity * 0.3)
         ..style = PaintingStyle.fill;
       canvas.drawCircle(ripple.position, radius * 0.65, fillPaint);
 
-      // Núcleo central blanco brillante
       final corePaint = Paint()
         ..color = Colors.white.withOpacity(opacity * 0.95)
         ..style = PaintingStyle.fill;
