@@ -26,6 +26,7 @@ from host.core.security.rate_limiter import RateLimiter
 from host.core.audit.logger import AuditLogger
 from host.engine.dispatcher import CommandDispatcher
 from host.engine.handlers.discord_rpc import (
+    DISCORD_DEFAULT_REDIRECT_URI,
     authorize_discord_rpc,
     clear_discord_rpc_credentials,
     disconnect_discord_rpc,
@@ -98,8 +99,8 @@ class HostDashboardApp:
 
     def _setup_window(self) -> None:
         self.root.title("RemoteControler - Panel de Control Host")
-        self.root.geometry("680x760")
-        self.root.minsize(620, 680)
+        self.root.geometry("760x780")
+        self.root.minsize(720, 700)
         self.root.configure(bg=BG_COLOR)
 
         # Configurar estilos ttk oscuros
@@ -244,15 +245,15 @@ class HostDashboardApp:
             activeforeground="#FFFFFF",
             font=("Segoe UI", 9, "bold"),
             relief="flat",
-            padx=12,
+            padx=10,
             pady=6,
             cursor="hand2",
         )
-        self.btn_toggle_server.pack(side="left", padx=(0, 8))
+        self.btn_toggle_server.pack(side="left", padx=(0, 6))
 
         btn_qr = tk.Button(
             btn_row,
-            text="Vincular nuevo teléfono (Mostrar QR)",
+            text="Vincular nuevo teléfono (QR)",
             command=self._show_pairing_qr_dialog,
             bg=ACCENT_PRIMARY,
             fg="#FFFFFF",
@@ -260,11 +261,11 @@ class HostDashboardApp:
             activeforeground="#FFFFFF",
             font=("Segoe UI", 9, "bold"),
             relief="flat",
-            padx=12,
+            padx=10,
             pady=6,
             cursor="hand2",
         )
-        btn_qr.pack(side="left", padx=4)
+        btn_qr.pack(side="left", padx=3)
 
         btn_pin = tk.Button(
             btn_row,
@@ -280,7 +281,7 @@ class HostDashboardApp:
             pady=6,
             cursor="hand2",
         )
-        btn_pin.pack(side="left", padx=4)
+        btn_pin.pack(side="left", padx=3)
 
         self.btn_update = tk.Button(
             btn_row,
@@ -296,24 +297,7 @@ class HostDashboardApp:
             pady=6,
             cursor="hand2",
         )
-        self.btn_update.pack(side="left", padx=4)
-
-        if not self.is_admin:
-            self.btn_elevate = tk.Button(
-                btn_row,
-                text="🛡️ Ejecutar como Admin",
-                command=self._relaunch_admin,
-                bg="#D97706",
-                fg="#FFFFFF",
-                activebackground="#B45309",
-                activeforeground="#FFFFFF",
-                font=("Segoe UI", 9, "bold"),
-                relief="flat",
-                padx=10,
-                pady=6,
-                cursor="hand2",
-            )
-            self.btn_elevate.pack(side="left", padx=4)
+        self.btn_update.pack(side="left", padx=3)
 
         btn_row_secondary = ttk.Frame(server_card, style="Card.TFrame")
         btn_row_secondary.pack(fill="x", padx=14, pady=(0, 12))
@@ -328,11 +312,11 @@ class HostDashboardApp:
             activeforeground="#FFFFFF",
             font=("Segoe UI", 9, "bold"),
             relief="flat",
-            padx=12,
+            padx=10,
             pady=5,
             cursor="hand2",
         )
-        btn_discord.pack(side="left", padx=(0, 8))
+        btn_discord.pack(side="left", padx=(0, 6))
 
         btn_discord_check = tk.Button(
             btn_row_secondary,
@@ -348,7 +332,24 @@ class HostDashboardApp:
             pady=5,
             cursor="hand2",
         )
-        btn_discord_check.pack(side="left")
+        btn_discord_check.pack(side="left", padx=(0, 6))
+
+        if not self.is_admin:
+            self.btn_elevate = tk.Button(
+                btn_row_secondary,
+                text="🛡️ Ejecutar como Admin",
+                command=self._relaunch_admin,
+                bg="#D97706",
+                fg="#FFFFFF",
+                activebackground="#B45309",
+                activeforeground="#FFFFFF",
+                font=("Segoe UI", 9, "bold"),
+                relief="flat",
+                padx=10,
+                pady=5,
+                cursor="hand2",
+            )
+            self.btn_elevate.pack(side="left")
 
         # 3. Tarjeta: Preferencias y Persistencia
         prefs_card = self._create_card(main_container, "Preferencias de Sesión y Arranque")
@@ -502,199 +503,355 @@ class HostDashboardApp:
 
         threading.Thread(target=_probe, daemon=True).start()
 
-    def _show_discord_rpc_dialog(self) -> None:
+    def _show_discord_rpc_dialog(self) -> Optional[tk.Toplevel]:
         """Diálogo modal para configurar, cifrar en DPAPI y autorizar Discord Local RPC."""
-        existing = get_discord_rpc_credentials() or {}
-
-        dlg = tk.Toplevel(self.root)
-        dlg.title("Configuración de Discord RPC (DPAPI)")
-        dlg.geometry("460x410")
-        dlg.configure(bg=CARD_BG)
-        dlg.transient(self.root)
-        dlg.grab_set()
-
-        tk.Label(
-            dlg,
-            text="Enlace Discord Local RPC",
-            font=("Segoe UI", 12, "bold"),
-            fg=TEXT_PRIMARY,
-            bg=CARD_BG,
-        ).pack(anchor="w", padx=20, pady=(16, 4))
-
-        tk.Label(
-            dlg,
-            text=(
-                "Crea una app en discord.com/developers/applications -> OAuth2,\n"
-                "añade Redirect URI http://127.0.0.1 y pega tu Client ID y Client Secret.\n"
-                "Todo se cifra localmente con Windows DPAPI y el token se renueva solo."
-            ),
-            font=("Segoe UI", 8.5),
-            fg=TEXT_SECONDARY,
-            bg=CARD_BG,
-            justify="left",
-        ).pack(anchor="w", padx=20, pady=(0, 10))
-
-        tk.Label(dlg, text="Client ID:", font=("Segoe UI", 9, "bold"), fg=TEXT_PRIMARY, bg=CARD_BG).pack(anchor="w", padx=20, pady=(2, 2))
-        entry_id = tk.Entry(dlg, font=("Consolas", 10), bg="#0F1117", fg=TEXT_PRIMARY, insertbackground=TEXT_PRIMARY)
-        entry_id.pack(fill="x", padx=20, pady=(0, 8))
-        if existing.get("client_id"):
-            entry_id.insert(0, str(existing["client_id"]))
-
-        tk.Label(dlg, text="Client Secret (para autorización OAuth2 automática):", font=("Segoe UI", 9, "bold"), fg=TEXT_PRIMARY, bg=CARD_BG).pack(anchor="w", padx=20, pady=(2, 2))
-        entry_secret = tk.Entry(dlg, show="•", font=("Consolas", 10), bg="#0F1117", fg=TEXT_PRIMARY, insertbackground=TEXT_PRIMARY)
-        entry_secret.pack(fill="x", padx=20, pady=(0, 8))
-        if existing.get("client_secret"):
-            entry_secret.insert(0, str(existing["client_secret"]))
-
-        tk.Label(dlg, text="Access Token (opcional si ya tienes uno):", font=("Segoe UI", 9, "bold"), fg=TEXT_PRIMARY, bg=CARD_BG).pack(anchor="w", padx=20, pady=(2, 2))
-        entry_token = tk.Entry(dlg, show="•", font=("Consolas", 10), bg="#0F1117", fg=TEXT_PRIMARY, insertbackground=TEXT_PRIMARY)
-        entry_token.pack(fill="x", padx=20, pady=(0, 8))
-        if existing.get("access_token"):
-            entry_token.insert(0, str(existing["access_token"]))
-
-        lbl_dlg_status = tk.Label(
-            dlg,
-            text="Estado: Enlazado en DPAPI" if has_discord_rpc_credentials() else "Estado: Sin configurar",
-            font=("Segoe UI", 8.5, "bold"),
-            fg=COLOR_SUCCESS if has_discord_rpc_credentials() else TEXT_SECONDARY,
-            bg=CARD_BG,
-            justify="left",
-        )
-        lbl_dlg_status.pack(anchor="w", padx=20, pady=(2, 10))
-
-        btn_box = tk.Frame(dlg, bg=CARD_BG)
-        btn_box.pack(fill="x", padx=20, pady=(0, 14))
-
-        def _save_only():
-            cid = entry_id.get().strip()
-            csec = entry_secret.get().strip() or None
-            ctok = entry_token.get().strip() or None
-            if not cid:
-                messagebox.showerror("Error", "Client ID no puede estar vacío.", parent=dlg)
-                return
+        try:
             try:
-                set_discord_rpc_credentials(client_id=cid, client_secret=csec, access_token=ctok)
-                self._update_discord_status_label()
-                messagebox.showinfo(
-                    "Credenciales Guardadas",
-                    "Credenciales de Discord RPC cifradas y guardadas con Windows DPAPI.",
-                    parent=dlg,
-                )
-                dlg.destroy()
-            except Exception as e:
-                messagebox.showerror("Error", f"No se pudieron guardar las credenciales: {e}", parent=dlg)
+                existing = get_discord_rpc_credentials() or {}
+            except Exception as cred_err:
+                logger.warning("No se pudieron leer credenciales previas de Discord RPC: %s", cred_err)
+                existing = {}
 
-        def _save_and_authorize():
-            cid = entry_id.get().strip()
-            csec = entry_secret.get().strip()
-            if not cid or not csec:
-                messagebox.showerror(
-                    "Campos Requeridos",
-                    "Introduce Client ID y Client Secret para autorizar Discord RPC automáticamente.",
-                    parent=dlg,
-                )
-                return
+            dlg = tk.Toplevel(self.root)
+            dlg.title("Configuración de Discord RPC (DPAPI)")
+            dlg.geometry("540x460")
+            dlg.minsize(510, 440)
+            dlg.configure(bg=CARD_BG)
+            dlg.transient(self.root)
+            dlg.grab_set()
 
-            btn_auth.config(state="disabled", text="Autorizando en Discord...")
-            lbl_dlg_status.config(
-                text="Acepta la ventana emergente de autorización dentro de Discord Desktop...",
-                fg=COLOR_WARNING,
+            content = tk.Frame(dlg, bg=CARD_BG)
+            content.pack(fill="both", expand=True, padx=20, pady=16)
+
+            tk.Label(
+                content,
+                text="Enlace Discord Local RPC",
+                font=("Segoe UI", 12, "bold"),
+                fg=TEXT_PRIMARY,
+                bg=CARD_BG,
+            ).pack(anchor="w", pady=(0, 4))
+
+            tk.Label(
+                content,
+                text=(
+                    "Crea una app en discord.com/developers/applications -> OAuth2,\n"
+                    "añade Redirect URI http://127.0.0.1 y pega tu Client ID y Client Secret.\n"
+                    "Todo se cifra localmente con Windows DPAPI y el token se renueva solo."
+                ),
+                font=("Segoe UI", 9),
+                fg=TEXT_SECONDARY,
+                bg=CARD_BG,
+                justify="left",
+                wraplength=470,
+            ).pack(anchor="w", pady=(0, 12))
+
+            # Campo Client ID
+            tk.Label(
+                content,
+                text="Client ID:",
+                font=("Segoe UI", 9, "bold"),
+                fg=TEXT_PRIMARY,
+                bg=CARD_BG,
+            ).pack(anchor="w", pady=(2, 2))
+            entry_id = tk.Entry(
+                content,
+                font=("Consolas", 10),
+                bg="#0F1117",
+                fg=TEXT_PRIMARY,
+                insertbackground=TEXT_PRIMARY,
+                relief="flat",
+                highlightthickness=1,
+                highlightbackground=CARD_BORDER,
+                highlightcolor=ACCENT_PRIMARY,
             )
+            entry_id.pack(fill="x", ipady=5, pady=(0, 10))
+            if existing.get("client_id"):
+                entry_id.insert(0, str(existing["client_id"]))
 
-            def _run_auth():
+            # Campo Client Secret (oculto con '*' + botón Ver/Ocultar)
+            tk.Label(
+                content,
+                text="Client Secret:",
+                font=("Segoe UI", 9, "bold"),
+                fg=TEXT_PRIMARY,
+                bg=CARD_BG,
+            ).pack(anchor="w", pady=(2, 2))
+            secret_row = tk.Frame(content, bg=CARD_BG)
+            secret_row.pack(fill="x", pady=(0, 10))
+
+            entry_secret = tk.Entry(
+                secret_row,
+                show="*",
+                font=("Consolas", 10),
+                bg="#0F1117",
+                fg=TEXT_PRIMARY,
+                insertbackground=TEXT_PRIMARY,
+                relief="flat",
+                highlightthickness=1,
+                highlightbackground=CARD_BORDER,
+                highlightcolor=ACCENT_PRIMARY,
+            )
+            entry_secret.pack(side="left", fill="x", expand=True, ipady=5)
+            if existing.get("client_secret"):
+                entry_secret.insert(0, str(existing["client_secret"]))
+
+            secret_visible = {"shown": False}
+
+            def _toggle_secret_visibility() -> None:
+                secret_visible["shown"] = not secret_visible["shown"]
+                entry_secret.config(show="" if secret_visible["shown"] else "*")
+                btn_toggle_secret.config(text="Ocultar" if secret_visible["shown"] else "Ver")
+
+            btn_toggle_secret = tk.Button(
+                secret_row,
+                text="Ver",
+                command=_toggle_secret_visibility,
+                bg="#1E2230",
+                fg=TEXT_SECONDARY,
+                activebackground="#2A3144",
+                activeforeground=TEXT_PRIMARY,
+                font=("Segoe UI", 9),
+                relief="flat",
+                padx=10,
+                pady=4,
+                cursor="hand2",
+            )
+            btn_toggle_secret.pack(side="right", padx=(8, 0))
+
+            # Campo Redirect URI (por defecto http://127.0.0.1)
+            tk.Label(
+                content,
+                text="Redirect URI:",
+                font=("Segoe UI", 9, "bold"),
+                fg=TEXT_PRIMARY,
+                bg=CARD_BG,
+            ).pack(anchor="w", pady=(2, 2))
+            entry_redirect = tk.Entry(
+                content,
+                font=("Consolas", 10),
+                bg="#0F1117",
+                fg=TEXT_PRIMARY,
+                insertbackground=TEXT_PRIMARY,
+                relief="flat",
+                highlightthickness=1,
+                highlightbackground=CARD_BORDER,
+                highlightcolor=ACCENT_PRIMARY,
+            )
+            entry_redirect.pack(fill="x", ipady=5, pady=(0, 12))
+            entry_redirect.insert(0, str(existing.get("redirect_uri") or DISCORD_DEFAULT_REDIRECT_URI))
+
+            # Área de estado / error visible dentro del propio modal
+            status_frame = tk.Frame(
+                content,
+                bg="#0F1117",
+                highlightbackground=CARD_BORDER,
+                highlightthickness=1,
+            )
+            status_frame.pack(fill="x", pady=(0, 14))
+
+            has_creds = bool(existing.get("client_id"))
+            initial_status = (
+                "Estado: Credenciales cifradas en Windows DPAPI listas."
+                if has_creds
+                else "Estado: Sin configurar (operando en modo básico de atajos)."
+            )
+            lbl_dlg_status = tk.Label(
+                status_frame,
+                text=initial_status,
+                font=("Segoe UI", 9, "bold"),
+                fg=COLOR_SUCCESS if has_creds else TEXT_SECONDARY,
+                bg="#0F1117",
+                justify="left",
+                wraplength=455,
+                anchor="w",
+            )
+            lbl_dlg_status.pack(fill="x", padx=10, pady=8)
+
+            def _set_modal_status(msg: str, color: str) -> None:
                 try:
-                    res = authorize_discord_rpc(client_id=cid, client_secret=csec, timeout_seconds=45.0)
-                    uname = res.get("username", "Usuario")
+                    if dlg.winfo_exists():
+                        lbl_dlg_status.config(text=msg, fg=color)
+                except Exception:
+                    pass
 
-                    def _on_ok():
-                        self._update_discord_status_label()
-                        if dlg.winfo_exists():
-                            messagebox.showinfo(
-                                "Discord RPC Conectado",
-                                f"Autorización completada correctamente como {uname}.\n"
-                                "Los tokens quedan cifrados en DPAPI y se reutilizarán automáticamente.",
-                                parent=dlg,
-                            )
-                            dlg.destroy()
+            # Fila de botones de acción
+            btn_box = tk.Frame(content, bg=CARD_BG)
+            btn_box.pack(fill="x", pady=(2, 0))
 
-                    self.root.after(0, _on_ok)
+            def _save_only() -> None:
+                try:
+                    cid = entry_id.get().strip()
+                    csec = entry_secret.get().strip() or None
+                    redirect = entry_redirect.get().strip() or DISCORD_DEFAULT_REDIRECT_URI
+                    if not cid:
+                        _set_modal_status("Error: El campo Client ID no puede estar vacío.", COLOR_DANGER)
+                        return
+                    set_discord_rpc_credentials(
+                        client_id=cid,
+                        client_secret=csec,
+                        redirect_uri=redirect,
+                    )
+                    self._update_discord_status_label()
+                    _set_modal_status(
+                        "Credenciales cifradas y guardadas con Windows DPAPI correctamente.",
+                        COLOR_SUCCESS,
+                    )
                 except Exception as exc:
-                    err_txt = str(exc)
+                    logger.error("Error guardando credenciales Discord RPC: %s", exc, exc_info=True)
+                    _set_modal_status(f"Error al guardar: {exc}", COLOR_DANGER)
 
-                    def _on_err():
+            def _save_and_authorize() -> None:
+                try:
+                    cid = entry_id.get().strip()
+                    csec = entry_secret.get().strip()
+                    redirect = entry_redirect.get().strip() or DISCORD_DEFAULT_REDIRECT_URI
+                    if not cid or not csec:
+                        _set_modal_status(
+                            "Introduce Client ID y Client Secret para autorizar con Discord.",
+                            COLOR_WARNING,
+                        )
+                        return
+
+                    btn_auth.config(state="disabled", text="Autorizando...")
+                    btn_save.config(state="disabled")
+                    _set_modal_status(
+                        "Esperando autorización: acepta la ventana emergente dentro de Discord Desktop...",
+                        COLOR_WARNING,
+                    )
+
+                    def _run_auth() -> None:
+                        try:
+                            res = authorize_discord_rpc(
+                                client_id=cid,
+                                client_secret=csec,
+                                redirect_uri=redirect,
+                                timeout_seconds=45.0,
+                            )
+                            uname = res.get("username", "Usuario")
+
+                            def _on_ok() -> None:
+                                self._update_discord_status_label()
+                                if dlg.winfo_exists():
+                                    btn_auth.config(state="normal", text="Autorizar con Discord")
+                                    btn_save.config(state="normal")
+                                    _set_modal_status(
+                                        f"Conectado y autorizado como {uname}. Tokens cifrados en DPAPI.",
+                                        COLOR_SUCCESS,
+                                    )
+
+                            self.root.after(0, _on_ok)
+                        except Exception as exc:
+                            logger.error("Error autorizando Discord RPC: %s", exc, exc_info=True)
+                            err_txt = str(exc)
+
+                            def _on_err() -> None:
+                                self._update_discord_status_label()
+                                if dlg.winfo_exists():
+                                    btn_auth.config(state="normal", text="Autorizar con Discord")
+                                    btn_save.config(state="normal")
+                                    _set_modal_status(f"Error de autorización: {err_txt}", COLOR_DANGER)
+
+                            self.root.after(0, _on_err)
+
+                    threading.Thread(target=_run_auth, daemon=True).start()
+                except Exception as exc:
+                    logger.error("Error iniciando flujo de autorización Discord RPC: %s", exc, exc_info=True)
+                    _set_modal_status(f"Error iniciando autorización: {exc}", COLOR_DANGER)
+
+            def _remove_creds() -> None:
+                try:
+                    if not has_discord_rpc_credentials():
+                        _set_modal_status("No hay credenciales de Discord RPC guardadas para eliminar.", TEXT_SECONDARY)
+                        return
+                    if messagebox.askyesno(
+                        "Eliminar credenciales",
+                        "¿Deseas eliminar las credenciales de Discord RPC cifradas en DPAPI?",
+                        parent=dlg,
+                    ):
+                        clear_discord_rpc_credentials()
+                        entry_id.delete(0, tk.END)
+                        entry_secret.delete(0, tk.END)
+                        entry_redirect.delete(0, tk.END)
+                        entry_redirect.insert(0, DISCORD_DEFAULT_REDIRECT_URI)
                         self._update_discord_status_label()
-                        if dlg.winfo_exists():
-                            btn_auth.config(state="normal", text="Guardar y Autorizar RPC")
-                            lbl_dlg_status.config(text=f"Error: {err_txt[:70]}", fg=COLOR_DANGER)
-                            messagebox.showerror("Error Discord RPC", err_txt, parent=dlg)
+                        _set_modal_status("Credenciales de Discord RPC eliminadas de forma segura.", COLOR_WARNING)
+                except Exception as exc:
+                    logger.error("Error eliminando credenciales Discord RPC: %s", exc, exc_info=True)
+                    _set_modal_status(f"Error al eliminar credenciales: {exc}", COLOR_DANGER)
 
-                    self.root.after(0, _on_err)
+            btn_save = tk.Button(
+                btn_box,
+                text="Guardar",
+                command=_save_only,
+                bg="#2E384D",
+                fg="#FFFFFF",
+                activebackground="#3D4B66",
+                activeforeground="#FFFFFF",
+                font=("Segoe UI", 9, "bold"),
+                relief="flat",
+                padx=12,
+                pady=6,
+                cursor="hand2",
+            )
+            btn_save.pack(side="left", padx=(0, 6))
 
-            threading.Thread(target=_run_auth, daemon=True).start()
+            btn_auth = tk.Button(
+                btn_box,
+                text="Autorizar con Discord",
+                command=_save_and_authorize,
+                bg="#5865F2",
+                fg="#FFFFFF",
+                activebackground="#4752C4",
+                activeforeground="#FFFFFF",
+                font=("Segoe UI", 9, "bold"),
+                relief="flat",
+                padx=12,
+                pady=6,
+                cursor="hand2",
+            )
+            btn_auth.pack(side="left", padx=(0, 6))
 
-        def _remove_creds():
-            if messagebox.askyesno("Eliminar Discord RPC", "¿Deseas eliminar las credenciales de Discord RPC?", parent=dlg):
-                clear_discord_rpc_credentials()
-                self._update_discord_status_label()
-                messagebox.showinfo("Eliminado", "Credenciales de Discord RPC eliminadas.", parent=dlg)
-                dlg.destroy()
-
-        btn_auth = tk.Button(
-            btn_box,
-            text="Guardar y Autorizar RPC",
-            command=_save_and_authorize,
-            bg="#5865F2",
-            fg="#FFFFFF",
-            font=("Segoe UI", 9, "bold"),
-            relief="flat",
-            padx=10,
-            pady=6,
-            cursor="hand2",
-        )
-        btn_auth.pack(side="left")
-
-        btn_save = tk.Button(
-            btn_box,
-            text="Solo Guardar",
-            command=_save_only,
-            bg="#2E384D",
-            fg="#FFFFFF",
-            font=("Segoe UI", 9),
-            relief="flat",
-            padx=10,
-            pady=6,
-            cursor="hand2",
-        )
-        btn_save.pack(side="left", padx=6)
-
-        if has_discord_rpc_credentials():
             btn_del = tk.Button(
                 btn_box,
-                text="Eliminar",
+                text="Eliminar credenciales",
                 command=_remove_creds,
                 bg="#7F1D1D",
                 fg="#FCA5A5",
+                activebackground="#991B1B",
+                activeforeground="#FFFFFF",
                 font=("Segoe UI", 9),
                 relief="flat",
-                padx=8,
+                padx=10,
                 pady=6,
                 cursor="hand2",
             )
             btn_del.pack(side="left")
 
-        btn_cancel = tk.Button(
-            btn_box,
-            text="Cerrar",
-            command=dlg.destroy,
-            bg="#1E2230",
-            fg=TEXT_SECONDARY,
-            font=("Segoe UI", 9),
-            relief="flat",
-            padx=10,
-            pady=6,
-            cursor="hand2",
-        )
-        btn_cancel.pack(side="right")
+            btn_cancel = tk.Button(
+                btn_box,
+                text="Cerrar",
+                command=dlg.destroy,
+                bg="#1E2230",
+                fg=TEXT_SECONDARY,
+                activebackground="#2A3144",
+                activeforeground=TEXT_PRIMARY,
+                font=("Segoe UI", 9),
+                relief="flat",
+                padx=10,
+                pady=6,
+                cursor="hand2",
+            )
+            btn_cancel.pack(side="right")
+
+            return dlg
+        except Exception as exc:
+            logger.error("Error construyendo diálogo de Discord RPC: %s", exc, exc_info=True)
+            messagebox.showerror(
+                "Error en Discord RPC",
+                f"No se pudo abrir la configuración de Discord RPC:\n{exc}",
+                parent=self.root,
+            )
+            return None
 
     def _refresh_device_list(self) -> None:
         for item in self.device_tree.get_children():
