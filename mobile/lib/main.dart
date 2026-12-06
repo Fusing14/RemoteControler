@@ -8,6 +8,7 @@ import 'services/saved_hosts_service.dart';
 import 'ui/screens/scanner_screen.dart';
 import 'ui/screens/deck_screen.dart';
 import 'ui/widgets/app_background.dart';
+import 'ui/widgets/standby_wrapper.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -23,6 +24,7 @@ void main() async {
   // 1. Inicialización de la identidad criptográfica respaldada por Hardware Keystore / Keychain
   final storage = FlutterSecureStorageAdapter();
   await WallpaperController.initialize(storage);
+  await StandbyController.initialize(storage);
   final keyManager = KeyManager(storage: storage);
   await keyManager.ensureInitialized();
 
@@ -78,6 +80,9 @@ class SecureDeckApp extends StatelessWidget {
           backgroundColor: Color(0xFF11141C),
           elevation: 0,
         ),
+      ),
+      builder: (context, child) => StandbyWrapper(
+        child: child ?? const SizedBox.shrink(),
       ),
       home: initialEndpoint != null
           ? DeckScreen(

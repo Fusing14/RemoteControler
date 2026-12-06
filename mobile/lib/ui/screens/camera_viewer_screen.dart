@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../../transport/control_client.dart';
+import '../widgets/standby_wrapper.dart';
 
 /// Pantalla para visualización de la webcam del PC en tiempo real.
 class CameraViewerScreen extends StatefulWidget {
@@ -37,12 +38,14 @@ class _CameraViewerScreenState extends State<CameraViewerScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    StandbyController.acquireSuppression('camera_viewer');
     _startStreamingLoop();
   }
 
   @override
   void dispose() {
     _isStreaming = false;
+    StandbyController.releaseSuppression('camera_viewer');
     WidgetsBinding.instance.removeObserver(this);
     _transformationController.dispose();
     super.dispose();

@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.Base64
+import android.view.WindowManager
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -31,6 +32,7 @@ class MainActivity : FlutterActivity() {
         private const val MIC_METHOD_CHANNEL = "com.remotecontroler.securedeck/mic"
         private const val MIC_EVENT_CHANNEL = "com.remotecontroler.securedeck/mic_stream"
         private const val UPDATER_METHOD_CHANNEL = "com.remotecontroler.securedeck/updater"
+        private const val WAKELOCK_METHOD_CHANNEL = "com.remotecontroler.securedeck/wakelock"
         private const val NOTIFICATION_CHANNEL_ID = "securedeck_updates"
         private const val RECORD_AUDIO_REQ_CODE = 2001
     }
@@ -166,6 +168,25 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        // 5. Canal nativo de Wakelock (FLAG_KEEP_SCREEN_ON) para Modo Reposo seguro en primer plano
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, WAKELOCK_METHOD_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "enable" -> {
+                    runOnUiThread {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                    result.success(true)
+                }
+                "disable" -> {
+                    runOnUiThread {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
     }
 
     private fun showNativeUpdateNotification(title: String, message: String) {
@@ -288,7 +309,13 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onPause() {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         stopRecording()
         super.onDestroy()
     }

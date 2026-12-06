@@ -319,6 +319,34 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
   - Re-ejecución íntegra de `py_compile` (**66/66 OK**), auditoría AST/contratos (**0 violaciones**), `pytest tests -v` (**158/158 passed**), parseo AST Dart (**OK**), `dart analyze` (**0 issues**) y 9 suites de `mobile/test/` (**49/49 passed**).
   - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
 
+---
+
+## 13. Modo Reposo (Standby 30s) con Reloj Analógico Minimalista OLED y Wakelock Seguro en Flutter
+
+### 13.1 Cambios Implementados
+1. **Wakelock Nativo Seguro en Ciclo de Vida (`MainActivity.kt`, `standby_service.dart`, `standby_wrapper.dart`):**
+   - Añadido canal nativo `com.remotecontroler.securedeck/wakelock` en `MainActivity.kt` usando `WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON` (sin dependencias externas ni permisos extra, 100% compatible con Flutter 3.19 / Android Gradle CI), con limpieza defensiva en `onPause()` y `onDestroy()`.
+   - `StandbyWrapper` implementa `WidgetsBindingObserver`: activa el wakelock al estar en primer plano (`resumed`) y lo desactiva junto con el temporizador inmediatamente al pasar a segundo plano (`paused`, `inactive`, `hidden`, `detached`) para permitir el bloqueo normal del teléfono.
+2. **Detector Global de Inactividad de 30 Segundos y Supresión en Streaming (`standby_service.dart`, `standby_wrapper.dart`, `main.dart`, `screen_viewer_screen.dart`, `camera_viewer_screen.dart`, `deck_screen.dart`):**
+   - `StandbyService` (puro Dart, persistido mediante `SecureStorageAdapter` con clave `rc_standby_enabled_v1`, activado por defecto a `30s`) gestiona el temporizador de inactividad, supresiones por referencia (`acquireSuppression`/`releaseSuppression`) y estado reactivo.
+   - `StandbyWrapper` envuelve `MaterialApp.builder` en `main.dart` con `Listener(behavior: HitTestBehavior.translucent)` sobre `onPointerDown`, `onPointerMove` y `onPointerSignal`.
+   - `ScreenViewerScreen` y `CameraViewerScreen` suprimen automáticamente el modo reposo mientras están abiertas y lo reanudan en `dispose()`.
+   - Añadido control discreto **Modo reposo (30s): ON / OFF** dentro del menú **Ajustes** de `DeckScreen`.
+3. **Reloj Analógico Minimalista OLED (`standby_clock_overlay.dart`):**
+   - Overlay a pantalla completa sobre negro puro (`#000000`) con transición suave (`AnimatedOpacity` 350 ms) y modo inmersivo (`SystemUiMode.immersiveSticky`, restaurando `SystemUiMode.edgeToEdge` al despertar o salir).
+   - Pintor vectorial `CustomPainter` (`_MinimalAnalogClockPainter`) con marcas de 60 minutos y 12 horas (12, 3, 6 y 9 destacadas), agujas de hora, minuto y segundero rojo fino actualizadas cada segundo con `Timer.periodic` cancelado en `dispose()`, fecha discreta en gris tenue, diámetro adaptativo (`min(width, height) * 0.65`) para vertical/horizontal y protección anti-burn-in **OLED Pixel Shift** (`±6 px` cada minuto).
+   - Envoltorio `GestureDetector(behavior: HitTestBehavior.opaque)` que despierta la app al primer toque absorbiéndolo por completo para evitar pulsaciones accidentales debajo.
+
+### 13.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
+- **Tests añadidos:** [standby_clock_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/standby_clock_test.dart) (+6 tests cubriendo timeout 30s, reinicio por actividad táctil, supresión en streaming y liberación, ciclo de vida del wakelock + persistencia ON/OFF, cálculo exacto de ángulos de agujas y OLED Pixel Shift).
+- **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
+  - Auditoría estática Flutter 3.19 / `TODO`: **0 hallazgos**.
+  - Parseo AST Dart (`dart format --output=none`), `dart analyze` (**0 issues**) y **10 suites en `mobile/test/`**: **55/55 tests en verde**.
+  - Modificaciones realizadas durante la Vuelta 1: **0 líneas**.
+- **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
+  - Re-ejecución íntegra de auditoría estática (**0 hallazgos**), parseo AST Dart (**OK**), `dart analyze` (**0 issues**) y 10 suites en `mobile/test/` (**55/55 passed**).
+  - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
+
 
 
 

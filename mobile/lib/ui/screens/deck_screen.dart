@@ -9,6 +9,7 @@ import '../../protocol/remote_models.dart';
 import '../../crypto/key_manager.dart';
 import '../widgets/deck_button.dart';
 import '../widgets/app_background.dart';
+import '../widgets/standby_wrapper.dart';
 import '../widgets/wallpaper_settings_sheet.dart';
 import 'scanner_screen.dart';
 import 'screen_viewer_screen.dart';
@@ -1274,9 +1275,31 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                           borderRadius: BorderRadius.circular(14),
                           side: const BorderSide(color: Color(0xFF232A3E)),
                         ),
-                        onSelected: (value) {
+                        onSelected: (value) async {
                           if (value == 'wallpaper') {
                             WallpaperSettingsSheet.show(context);
+                          } else if (value == 'standby') {
+                            final nextEnabled = !StandbyController.isEnabled;
+                            await StandbyController.setEnabled(nextEnabled);
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  backgroundColor: nextEnabled
+                                      ? const Color(0xFF10B981)
+                                      : const Color(0xFF334155),
+                                  content: Text(
+                                    nextEnabled
+                                        ? 'Modo reposo (30s) activado.'
+                                        : 'Modo reposo desactivado.',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  duration: const Duration(milliseconds: 1400),
+                                ),
+                              );
+                            }
                           } else if (value == 'updates') {
                             _checkForUpdates(silent: false);
                           } else if (value == 'unpair') {
@@ -1298,45 +1321,73 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                             );
                           }
                         },
-                        itemBuilder: (_) => const [
-                          PopupMenuItem<String>(
-                            value: 'wallpaper',
-                            child: Row(
-                              children: [
-                                Icon(Icons.wallpaper_rounded,
-                                    color: Color(0xFF6366F1), size: 20),
-                                SizedBox(width: 10),
-                                Text('Fondo de pantalla',
-                                    style: TextStyle(color: Colors.white)),
-                              ],
+                        itemBuilder: (_) {
+                          final standbyOn = StandbyController.isEnabled;
+                          return [
+                            const PopupMenuItem<String>(
+                              value: 'wallpaper',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.wallpaper_rounded,
+                                      color: Color(0xFF6366F1), size: 20),
+                                  SizedBox(width: 10),
+                                  Text('Fondo de pantalla',
+                                      style: TextStyle(color: Colors.white)),
+                                ],
+                              ),
                             ),
-                          ),
-                          PopupMenuItem<String>(
-                            value: 'updates',
-                            child: Row(
-                              children: [
-                                Icon(Icons.system_update_rounded,
-                                    color: Color(0xFF38BDF8), size: 20),
-                                SizedBox(width: 10),
-                                Text('Buscar actualizaciones',
-                                    style: TextStyle(color: Colors.white)),
-                              ],
+                            PopupMenuItem<String>(
+                              value: 'standby',
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.access_time_rounded,
+                                    color: standbyOn
+                                        ? const Color(0xFF10B981)
+                                        : const Color(0xFF64748B),
+                                    size: 20,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      standbyOn
+                                          ? 'Modo reposo (30s): ON'
+                                          : 'Modo reposo (30s): OFF',
+                                      style:
+                                          const TextStyle(color: Colors.white),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                          PopupMenuDivider(),
-                          PopupMenuItem<String>(
-                            value: 'unpair',
-                            child: Row(
-                              children: [
-                                Icon(Icons.link_off_rounded,
-                                    color: Color(0xFFEF4444), size: 20),
-                                SizedBox(width: 10),
-                                Text('Desvincular Host',
-                                    style: TextStyle(color: Color(0xFFEF4444))),
-                              ],
+                            const PopupMenuItem<String>(
+                              value: 'updates',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.system_update_rounded,
+                                      color: Color(0xFF38BDF8), size: 20),
+                                  SizedBox(width: 10),
+                                  Text('Buscar actualizaciones',
+                                      style: TextStyle(color: Colors.white)),
+                                ],
+                              ),
                             ),
-                          ),
-                        ],
+                            const PopupMenuDivider(),
+                            const PopupMenuItem<String>(
+                              value: 'unpair',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.link_off_rounded,
+                                      color: Color(0xFFEF4444), size: 20),
+                                  SizedBox(width: 10),
+                                  Text('Desvincular Host',
+                                      style:
+                                          TextStyle(color: Color(0xFFEF4444))),
+                                ],
+                              ),
+                            ),
+                          ];
+                        },
                       ),
                     ],
                   ),

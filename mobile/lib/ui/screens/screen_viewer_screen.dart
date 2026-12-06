@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../../transport/control_client.dart';
 import '../utils/touch_coordinate_mapper.dart';
+import '../widgets/standby_wrapper.dart';
 
 /// Pantalla para visualización del escritorio del PC en tiempo real con zoom interactivo,
 /// soporte multimonitor y mapeo táctil 1:1.
@@ -68,12 +69,14 @@ class _ScreenViewerScreenState extends State<ScreenViewerScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    StandbyController.acquireSuppression('screen_viewer');
     _startStreamingLoop();
   }
 
   @override
   void dispose() {
     _isStreaming = false;
+    StandbyController.releaseSuppression('screen_viewer');
     _rippleTimer?.cancel();
     _rippleTimer = null;
     _ripples.clear();
