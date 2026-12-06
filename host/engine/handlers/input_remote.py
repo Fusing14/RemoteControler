@@ -11,6 +11,8 @@ import ctypes
 from ctypes import wintypes
 import logging
 import sys
+import threading
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from host.engine.handlers.mouse import (
@@ -23,9 +25,12 @@ from host.engine.handlers.mouse import (
     MOUSEEVENTF_MIDDLEDOWN,
     MOUSEEVENTF_MIDDLEUP,
 )
-import time
 
 logger = logging.getLogger("RemoteControler.InputRemote")
+
+# Evitar 3 syscalls Win32 (OpenInputDesktop/SetThreadDesktop/CloseDesktop) en cada micro-movimiento a 120 Hz
+_thread_desktop_sync = threading.local()
+_DESKTOP_SYNC_INTERVAL_SEC = 1.0
 
 INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
@@ -127,15 +132,25 @@ class _INPUT(ctypes.Structure):
     ]
 
 
-def _dispatch_win32_inputs(inputs: List[_INPUT]) -> int:
-    """Envía un lote atómico de eventos _INPUT mediante user32.SendInput."""
+def _dispatch_win32_inputs(inputs: List[_INPUT], force_desktop_sync: bool = False) -> int:
+    """Envía un lote atómico de eventos _INPUT mediante user32.SendInput con ruta rápida de baja latencia."""
     if not inputs or sys.platform != "win32":
         return len(inputs)
 
-    _sync_input_desktop()
+    now = time.monotonic()
+    last_sync = getattr(_thread_desktop_sync, "last_ts", 0.0)
+    if force_desktop_sync or (now - last_sync) >= _DESKTOP_SYNC_INTERVAL_SEC:
+        _sync_input_desktop()
+        _thread_desktop_sync.last_ts = now
+
     u32 = ctypes.windll.user32
     arr = (_INPUT * len(inputs))(*inputs)
     sent = int(u32.SendInput(len(inputs), ctypes.byref(arr), ctypes.sizeof(_INPUT)))
+    if sent == 0 and not force_desktop_sync:
+        # Si cambió el escritorio activo (ej. UAC/Winlogon), resincronizar inmediatamente y reintentar 1 vez
+        _sync_input_desktop()
+        _thread_desktop_sync.last_ts = time.monotonic()
+        sent = int(u32.SendInput(len(inputs), ctypes.byref(arr), ctypes.sizeof(_INPUT)))
     return sent
 
 

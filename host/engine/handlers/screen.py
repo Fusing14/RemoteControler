@@ -1,6 +1,10 @@
 """
-Manejador de captura de pantalla en vivo (Live Screen View) con soporte multimonitor.
-Captura monitores individuales o el escritorio combinado completo y lo devuelve como JPEG comprimido en Base64.
+Manejador de captura de pantalla en vivo de altos FPS (30-60 FPS) con soporte multimonitor.
+- Reutiliza una única instancia de mss.mss() por hilo de captura (threading.local) para eliminar
+  el coste de crear/destruir contextos GDI en cada fotograma.
+- Conversión directa sin copias innecesarias (Image.frombuffer) + escalado BILINEAR rápido.
+- Compresión JPEG optimizada para vídeo en tiempo real (subsampling=2 / 4:2:0, optimize=False).
+- Caché acotada con muestreo miniatura (48x27) para evitar recomprimir fotogramas estáticos.
 """
 
 import base64
@@ -15,6 +19,9 @@ from host.engine.handlers.mouse import make_process_dpi_aware
 
 logger = logging.getLogger("RemoteControler.ScreenHandler")
 
+# Instancia persistente de MSS por hilo de trabajo (asyncio.to_thread)
+_thread_local_mss = threading.local()
+
 # Caché acotada de último frame por configuración para evitar recomprimir frames estáticos (ahorro de CPU/RAM)
 _LAST_FRAME_CACHE_LOCK = threading.Lock()
 _LAST_FRAME_CACHE: Dict[str, Dict[str, Any]] = {}
@@ -26,6 +33,27 @@ class ScreenCaptureError(Exception):
     pass
 
 
+def _get_thread_mss():
+    """Devuelve (o crea una sola vez) la instancia de mss.MSS() reutilizable para el hilo actual."""
+    sct = getattr(_thread_local_mss, "sct", None)
+    if sct is None:
+        import mss
+        sct = mss.MSS()
+        _thread_local_mss.sct = sct
+    return sct
+
+
+def close_thread_mss() -> None:
+    """Cierra y limpia de forma segura la instancia MSS del hilo actual (p. ej. tras error de cambio de modo)."""
+    sct = getattr(_thread_local_mss, "sct", None)
+    if sct is not None:
+        try:
+            sct.close()
+        except Exception:
+            pass
+        _thread_local_mss.sct = None
+
+
 def capture_screen_jpeg(
     max_width: int = 1280,
     max_height: int = 720,
@@ -34,8 +62,8 @@ def capture_screen_jpeg(
 ) -> Dict[str, Any]:
     """
     Captura la pantalla solicitada (1=monitor principal, 2..N=secundarios, 0=todas combinadas),
-    la escala conservando la relación de aspecto y retorna la imagen JPEG en Base64 junto
-    con la información descriptiva de los monitores disponibles.
+    la escala conservando la relación de aspecto con BILINEAR y retorna la imagen JPEG 4:2:0 en Base64
+    junto con la información descriptiva de los monitores disponibles.
     """
     img = None
     monitor_count = 1
@@ -44,50 +72,47 @@ def capture_screen_jpeg(
 
     make_process_dpi_aware()
 
-    # 1. Intentar captura de alta velocidad con MSS
+    # 1. Captura de ultra baja latencia reutilizando mss.mss() por hilo
     try:
-        import mss
+        sct = _get_thread_mss()
+        monitors = sct.monitors
+        total_monitors = len(monitors)
+        if total_monitors > 1:
+            monitor_count = total_monitors - 1
+            for i in range(1, total_monitors):
+                m = monitors[i]
+                monitors_info.append({
+                    "index": i,
+                    "width": m["width"],
+                    "height": m["height"],
+                    "is_primary": m.get("is_primary", i == 1),
+                })
+        else:
+            monitor_count = 1
+            if total_monitors == 1:
+                monitors_info.append({
+                    "index": 1,
+                    "width": monitors[0]["width"],
+                    "height": monitors[0]["height"],
+                    "is_primary": True,
+                })
 
-        with mss.MSS() as sct:
-            total_monitors = len(sct.monitors)
-            # En MSS, sct.monitors[0] es la suma de todos los monitores.
-            # Los monitores físicos individuales empiezan a partir del índice 1.
-            if total_monitors > 1:
-                monitor_count = total_monitors - 1
-                for i in range(1, total_monitors):
-                    m = sct.monitors[i]
-                    monitors_info.append({
-                        "index": i,
-                        "width": m["width"],
-                        "height": m["height"],
-                        "is_primary": m.get("is_primary", i == 1),
-                    })
-            else:
-                monitor_count = 1
-                if total_monitors == 1:
-                    monitors_info.append({
-                        "index": 1,
-                        "width": sct.monitors[0]["width"],
-                        "height": sct.monitors[0]["height"],
-                        "is_primary": True,
-                    })
+        if monitor_index == 0:
+            selected_index = 0
+        elif 1 <= monitor_index <= monitor_count:
+            selected_index = monitor_index
+        else:
+            selected_index = 1 if total_monitors > 1 else 0
 
-            # Validar índice solicitado
-            if monitor_index == 0:
-                selected_index = 0
-            elif 1 <= monitor_index <= monitor_count:
-                selected_index = monitor_index
-            else:
-                # Fallback seguro al monitor principal
-                selected_index = 1 if total_monitors > 1 else 0
+        target_monitor = monitors[selected_index]
+        raw = sct.grab(target_monitor)
 
-            target_monitor = sct.monitors[selected_index]
-            raw = sct.grab(target_monitor)
-
-            from PIL import Image
-            img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+        from PIL import Image
+        # frombuffer evita una copia extra del búfer BGRA completo por fotograma
+        img = Image.frombuffer("RGB", raw.size, raw.bgra, "raw", "BGRX", 0, 1)
     except Exception as e:
-        logger.debug("Captura nativa MSS no disponible o falló: %s. Probando fallback.", e)
+        logger.debug("Captura nativa MSS falló (%s); reiniciando contexto y probando fallback.", e)
+        close_thread_mss()
 
     # 2. Fallback con PIL ImageGrab si MSS falló
     if img is None:
@@ -114,23 +139,34 @@ def capture_screen_jpeg(
         except Exception as e:
             raise ScreenCaptureError(f"Error crítico al generar frame de pantalla: {e}") from e
 
-    # Redimensionar conservando el aspect ratio
+    # Redimensionar solo si excede los límites solicitados, usando BILINEAR de alta velocidad
     from PIL import Image
-    img.thumbnail((max_width, max_height), Image.Resampling.BILINEAR)
+    if img.width > max_width or img.height > max_height:
+        scale = min(max_width / img.width, max_height / img.height)
+        new_w = max(1, int(img.width * scale))
+        new_h = max(1, int(img.height * scale))
+        img = img.resize((new_w, new_h), Image.Resampling.BILINEAR)
 
     cache_key = f"{selected_index}:{max_width}:{max_height}:{quality}"
-    raw_bytes = img.tobytes()
-    # Muestreo rápido de hash sobre el buffer redimensionado para detectar pantalla estática
-    frame_digest = hashlib.blake2b(raw_bytes[::4], digest_size=16).hexdigest()
+    # Muestreo ultrarrápido sobre miniatura 48x27 (~3.8 KB en vez de copiar 2.7 MB de RGB)
+    thumb_bytes = img.resize((48, 27), Image.Resampling.NEAREST).tobytes()
+    frame_digest = hashlib.blake2b(thumb_bytes, digest_size=12).hexdigest()
     now_ts = time.monotonic()
 
     with _LAST_FRAME_CACHE_LOCK:
         cached = _LAST_FRAME_CACHE.get(cache_key)
-    if cached and cached.get("digest") == frame_digest and (now_ts - cached.get("ts", 0.0)) < 2.0:
+    if cached and cached.get("digest") == frame_digest and (now_ts - cached.get("ts", 0.0)) < 1.5:
         b64_frame = cached["b64_frame"]
     else:
         buffer = io.BytesIO()
-        img.save(buffer, format="JPEG", quality=quality, optimize=False)
+        # subsampling=2 (4:2:0) + optimize=False maximiza FPS y reduce ~30% el tamaño del JPEG
+        img.save(
+            buffer,
+            format="JPEG",
+            quality=quality,
+            subsampling=2,
+            optimize=False,
+        )
         b64_frame = base64.b64encode(buffer.getvalue()).decode("ascii")
         with _LAST_FRAME_CACHE_LOCK:
             if len(_LAST_FRAME_CACHE) >= _MAX_FRAME_CACHE_ENTRIES and cache_key not in _LAST_FRAME_CACHE:

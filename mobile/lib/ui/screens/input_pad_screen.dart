@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../protocol/remote_models.dart';
 import '../../transport/control_client.dart';
 import '../widgets/app_background.dart';
 
@@ -22,20 +24,16 @@ class InputPadScreen extends StatefulWidget {
   State<InputPadScreen> createState() => _InputPadScreenState();
 }
 
-class _InputPadScreenState extends State<InputPadScreen> {
+class _InputPadScreenState extends State<InputPadScreen>
+    with WidgetsBindingObserver {
   double _sensitivity = 1.6;
   bool _showKeyboardBar = false;
   final TextEditingController _textController = TextEditingController();
   final FocusNode _textFocusNode = FocusNode();
 
-  // Acumulador de deltas para envío suave (~55Hz) sin saturar la red
-  double _accumDx = 0.0;
-  double _accumDy = 0.0;
-  DateTime _lastMoveSent = DateTime.fromMillisecondsSinceEpoch(0);
-
-  // Acumulador de scroll
-  double _accumScrollY = 0.0;
-  DateTime _lastScrollSent = DateTime.fromMillisecondsSinceEpoch(0);
+  // Acumulador de deltas con curva de aceleración y ticker de alta frecuencia (10ms -> ~100 Hz)
+  final TouchpadDeltaCoalescer _coalescer = TouchpadDeltaCoalescer();
+  Timer? _dispatchTicker;
 
   // Seguimiento multi-touch en el trackpad
   int _activePointers = 0;
@@ -44,10 +42,59 @@ class _InputPadScreenState extends State<InputPadScreen> {
   bool _movedDuringGesture = false;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
   void dispose() {
+    _stopDispatchTicker(flushRemaining: false);
+    WidgetsBinding.instance.removeObserver(this);
     _textController.dispose();
     _textFocusNode.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden) {
+      _stopDispatchTicker(flushRemaining: false);
+    }
+  }
+
+  void _ensureDispatchTicker() {
+    if (_dispatchTicker != null) return;
+    _dispatchTicker = Timer.periodic(
+      const Duration(milliseconds: 10),
+      (_) => _flushCoalescedInput(),
+    );
+  }
+
+  void _stopDispatchTicker({bool flushRemaining = true}) {
+    if (flushRemaining) {
+      _flushCoalescedInput();
+    } else {
+      _coalescer.clear();
+    }
+    _dispatchTicker?.cancel();
+    _dispatchTicker = null;
+  }
+
+  void _flushCoalescedInput() {
+    final move = _coalescer.takePendingMove();
+    if (move != null) {
+      widget.controlClient.sendMouseMoveRelative(dx: move.dx, dy: move.dy);
+    }
+    final scroll = _coalescer.takePendingScroll();
+    if (scroll != null) {
+      widget.controlClient.sendMouseScroll(
+        deltaY: scroll.deltaY,
+        deltaX: scroll.deltaX,
+      );
+    }
   }
 
   void _cycleSensitivity() {
@@ -75,36 +122,9 @@ class _InputPadScreenState extends State<InputPadScreen> {
     }
   }
 
-  void _flushMove({bool force = false}) {
-    final now = DateTime.now();
-    if (!force && now.difference(_lastMoveSent).inMilliseconds < 18) {
-      return;
-    }
-    final dx = _accumDx.round();
-    final dy = _accumDy.round();
-    if (dx == 0 && dy == 0) return;
-
-    _accumDx -= dx;
-    _accumDy -= dy;
-    _lastMoveSent = now;
-    widget.controlClient.sendMouseMoveRelative(dx: dx, dy: dy);
-  }
-
-  void _flushScroll({bool force = false}) {
-    final now = DateTime.now();
-    if (!force && now.difference(_lastScrollSent).inMilliseconds < 28) {
-      return;
-    }
-    final step = _accumScrollY.round();
-    if (step == 0) return;
-
-    _accumScrollY -= step;
-    _lastScrollSent = now;
-    widget.controlClient.sendMouseScroll(deltaY: step);
-  }
-
   void _sendClick(String button) {
     HapticFeedback.lightImpact();
+    _flushCoalescedInput();
     widget.controlClient.sendMouseMoveRelative(dx: 0, dy: 0, button: button);
   }
 
@@ -384,6 +404,7 @@ class _InputPadScreenState extends State<InputPadScreen> {
               onScaleStart: (details) {
                 _lastFocalPoint = details.localFocalPoint;
                 _movedDuringGesture = false;
+                _ensureDispatchTicker();
               },
               onScaleUpdate: (details) {
                 final prev = _lastFocalPoint;
@@ -396,20 +417,24 @@ class _InputPadScreenState extends State<InputPadScreen> {
                   _movedDuringGesture = true;
                 }
 
+                _ensureDispatchTicker();
                 if (details.pointerCount >= 2 || _activePointers >= 2) {
-                  // Scroll suave con 2 dedos
-                  _accumScrollY += delta.dy * 4.0;
-                  _flushScroll();
+                  // Scroll continuo con 2 dedos (vertical y horizontal)
+                  _coalescer.addScroll(
+                    deltaY: delta.dy * 4.2,
+                    deltaX: delta.dx * 3.0,
+                  );
                 } else {
-                  // Movimiento relativo con 1 dedo
-                  _accumDx += delta.dx * _sensitivity;
-                  _accumDy += delta.dy * _sensitivity;
-                  _flushMove();
+                  // Movimiento relativo con 1 dedo y curva de aceleración suave
+                  _coalescer.addMove(
+                    delta.dx,
+                    delta.dy,
+                    sensitivity: _sensitivity,
+                  );
                 }
               },
               onScaleEnd: (_) {
-                _flushMove(force: true);
-                _flushScroll(force: true);
+                _stopDispatchTicker(flushRemaining: true);
               },
               child: Container(
                 decoration: BoxDecoration(
@@ -461,11 +486,13 @@ class _InputPadScreenState extends State<InputPadScreen> {
         // Barra lateral táctil derecha dedicada para SCROLL CON UN SOLO PULGAR
         GestureDetector(
           behavior: HitTestBehavior.opaque,
+          onVerticalDragStart: (_) => _ensureDispatchTicker(),
           onVerticalDragUpdate: (details) {
-            _accumScrollY -= details.delta.dy * 5.5;
-            _flushScroll();
+            _ensureDispatchTicker();
+            _coalescer.addScroll(deltaY: -details.delta.dy * 5.8);
           },
-          onVerticalDragEnd: (_) => _flushScroll(force: true),
+          onVerticalDragEnd: (_) => _stopDispatchTicker(flushRemaining: true),
+          onVerticalDragCancel: () => _stopDispatchTicker(flushRemaining: true),
           child: Container(
             width: 46,
             decoration: BoxDecoration(

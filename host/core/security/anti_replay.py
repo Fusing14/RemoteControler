@@ -47,21 +47,33 @@ class AntiReplayValidator:
         self.nonce_ttl_seconds = nonce_ttl_seconds
         self.max_cache_size = max_cache_size
         self._lock = threading.Lock()
-        # Mapeo: nonce -> timestamp de expiración (float Unix Epoch)
+        # Mapeo ordenado por inserción: nonce -> timestamp de expiración (float Unix Epoch)
         self._seen_nonces: Dict[str, float] = {}
+        self._last_cleanup_ts: float = 0.0
 
     def _cleanup_expired(self, current_time: float) -> None:
-        """Purga nonces cuya fecha de expiración haya pasado para evitar consumo de memoria."""
-        expired = [nonce for nonce, exp in self._seen_nonces.items() if exp <= current_time]
-        for nonce in expired:
-            del self._seen_nonces[nonce]
+        """
+        Purga nonces cuya fecha de expiración haya pasado en O(1) amortizado
+        aprovechando el orden de inserción monotónico de Python dict.
+        """
+        if current_time < self._last_cleanup_ts:
+            # Ruta defensiva si un test retrocede el reloj artificialmente
+            expired = [nonce for nonce, exp in self._seen_nonces.items() if exp <= current_time]
+            for nonce in expired:
+                del self._seen_nonces[nonce]
+        else:
+            self._last_cleanup_ts = current_time
+            while self._seen_nonces:
+                oldest_nonce = next(iter(self._seen_nonces))
+                if self._seen_nonces[oldest_nonce] <= current_time:
+                    del self._seen_nonces[oldest_nonce]
+                else:
+                    break
 
-        # Si aún supera max_cache_size, expulsar los nonces más próximos a expirar
-        if len(self._seen_nonces) >= self.max_cache_size:
-            sorted_nonces = sorted(self._seen_nonces.items(), key=lambda kv: kv[1])
-            to_evict = len(self._seen_nonces) - self.max_cache_size + 1
-            for k, _ in sorted_nonces[:to_evict]:
-                del self._seen_nonces[k]
+        # Si aún supera max_cache_size, expulsar los nonces más antiguos en O(1)
+        while len(self._seen_nonces) >= self.max_cache_size:
+            oldest_nonce = next(iter(self._seen_nonces))
+            del self._seen_nonces[oldest_nonce]
 
     def validate_timestamp(self, timestamp_utc: int, current_time: Optional[float] = None) -> None:
         """

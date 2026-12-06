@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import '../../transport/control_client.dart';
 import '../../services/pairing_client.dart';
 import '../../protocol/envelope_builder.dart';
+import '../../protocol/remote_models.dart';
 import '../../crypto/key_manager.dart';
 import '../widgets/deck_button.dart';
 import '../widgets/app_background.dart';
@@ -57,9 +58,15 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
   bool _isPlaying = true;
   bool _hasHostStoredPin = false;
 
-  // Estado del micrófono (Intercom en tiempo real)
+  // Estado del micrófono (Intercom de baja latencia con jitter buffer acotado)
   bool _isMicStreaming = false;
+  int _micSampleRate = 48000;
   StreamSubscription? _micStreamSub;
+  Timer? _micPumpTimer;
+  final AudioJitterBuffer<String> _micJitterBuffer = AudioJitterBuffer<String>(
+    maxBufferedChunks: 4,
+    maxChunkAgeMs: 140,
+  );
   static const MethodChannel _micMethodChannel =
       MethodChannel('com.remotecontroler.securedeck/mic');
   static const EventChannel _micEventChannel =
@@ -196,20 +203,13 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
       }
 
       await _micStreamSub?.cancel();
+      _micPumpTimer?.cancel();
+      _micJitterBuffer.clear();
+
       _micStreamSub = _micEventChannel.receiveBroadcastStream().listen(
         (chunk) {
-          if (_isMicStreaming &&
-              _controlClient != null &&
-              chunk is String &&
-              chunk.isNotEmpty) {
-            _controlClient?.sendStreamPacket(
-              commandId: 'MIC_AUDIO_CHUNK',
-              payload: {
-                'audio_b64': chunk,
-                'sample_rate': 16000,
-                'channels': 1,
-              },
-            );
+          if (_isMicStreaming && chunk is String && chunk.isNotEmpty) {
+            _micJitterBuffer.push(chunk);
           }
         },
         onError: (err) {
@@ -219,6 +219,35 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
       );
 
       await _micMethodChannel.invokeMethod('startMic');
+      try {
+        final rate =
+            await _micMethodChannel.invokeMethod<int>('getMicSampleRate');
+        if (rate != null && rate >= 8000 && rate <= 48000) {
+          _micSampleRate = rate;
+        }
+      } catch (_) {
+        _micSampleRate = 48000;
+      }
+
+      // Bomba de envío constante cada 20 ms drenando el jitter buffer sin acumular retraso
+      _micPumpTimer = Timer.periodic(
+        const Duration(milliseconds: 20),
+        (_) {
+          if (!_isMicStreaming || _controlClient == null) return;
+          final nextChunk = _micJitterBuffer.pop();
+          if (nextChunk != null) {
+            _controlClient?.sendStreamPacket(
+              commandId: 'MIC_AUDIO_CHUNK',
+              payload: {
+                'audio_b64': nextChunk,
+                'sample_rate': _micSampleRate,
+                'channels': 1,
+              },
+            );
+          }
+        },
+      );
+
       if (mounted) {
         setState(() {
           _isMicStreaming = true;
@@ -246,6 +275,9 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _stopMic() async {
+    _micPumpTimer?.cancel();
+    _micPumpTimer = null;
+    _micJitterBuffer.clear();
     await _micStreamSub?.cancel();
     _micStreamSub = null;
     try {

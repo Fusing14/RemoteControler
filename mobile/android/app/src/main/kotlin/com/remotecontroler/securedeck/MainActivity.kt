@@ -37,6 +37,8 @@ class MainActivity : FlutterActivity() {
 
     @Volatile
     private var isRecording = false
+    @Volatile
+    private var activeSampleRate = 48000
     private var audioRecord: AudioRecord? = null
     private var recordingThread: Thread? = null
     private var micEventSink: EventChannel.EventSink? = null
@@ -126,6 +128,9 @@ class MainActivity : FlutterActivity() {
                     startRecording()
                     result.success(isRecording)
                 }
+                "getMicSampleRate" -> {
+                    result.success(activeSampleRate)
+                }
                 "stopMic" -> {
                     stopRecording()
                     result.success(true)
@@ -206,33 +211,50 @@ class MainActivity : FlutterActivity() {
             return
         }
 
-        val sampleRate = 16000
         val channelConfig = AudioFormat.CHANNEL_IN_MONO
         val audioFormat = AudioFormat.ENCODING_PCM_16BIT
-        val minBufferSize = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat)
-        val bufferSize = maxOf(minBufferSize, 3200)
+        // Preferir 48 kHz (960 frames = 20 ms) con fallback limpio a 44.1 kHz (1024 frames) o 16 kHz (320 frames)
+        val candidateConfigs = listOf(
+            Pair(48000, 960),
+            Pair(44100, 1024),
+            Pair(16000, 320)
+        )
 
-        try {
-            val record = AudioRecord(
-                MediaRecorder.AudioSource.MIC,
-                sampleRate,
-                channelConfig,
-                audioFormat,
-                bufferSize
-            )
+        var selectedRecord: AudioRecord? = null
+        var selectedRate = 48000
+        var selectedChunkBytes = 1920
 
-            if (record.state != AudioRecord.STATE_INITIALIZED) {
-                record.release()
-                return
+        for ((rate, framesPerChunk) in candidateConfigs) {
+            val minBuf = AudioRecord.getMinBufferSize(rate, channelConfig, audioFormat)
+            if (minBuf <= 0) continue
+            val chunkBytes = framesPerChunk * 2
+            val bufferSize = maxOf(minBuf, chunkBytes * 2)
+            for (source in listOf(MediaRecorder.AudioSource.VOICE_COMMUNICATION, MediaRecorder.AudioSource.MIC)) {
+                try {
+                    val rec = AudioRecord(source, rate, channelConfig, audioFormat, bufferSize)
+                    if (rec.state == AudioRecord.STATE_INITIALIZED) {
+                        selectedRecord = rec
+                        selectedRate = rate
+                        selectedChunkBytes = chunkBytes
+                        break
+                    }
+                    rec.release()
+                } catch (_: Exception) {
+                }
             }
+            if (selectedRecord != null) break
+        }
 
+        val record = selectedRecord ?: return
+        try {
+            activeSampleRate = selectedRate
             audioRecord = record
             isRecording = true
             record.startRecording()
 
             recordingThread = Thread {
-                // Fragmentos de ~100ms (1600 muestras * 2 bytes = 3200 bytes)
-                val buffer = ByteArray(3200)
+                // Bloques compactos de 20 ms (ej. 960 frames * 2 bytes = 1920 bytes @ 48 kHz)
+                val buffer = ByteArray(selectedChunkBytes)
                 while (isRecording) {
                     val read = record.read(buffer, 0, buffer.size)
                     if (read > 0) {
@@ -244,6 +266,7 @@ class MainActivity : FlutterActivity() {
                 }
             }.apply {
                 name = "SecureDeck-MicThread"
+                priority = Thread.MAX_PRIORITY - 1
                 isDaemon = true
                 start()
             }

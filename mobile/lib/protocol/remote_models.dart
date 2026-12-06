@@ -124,6 +124,137 @@ class InputPadHelper {
   }
 }
 
+/// Acumulador de deltas de alta frecuencia (90–120 Hz) con curva suave de aceleración
+/// para Trackpad y Scroll: preserva restos sub-píxel en movimientos lentos y acelera
+/// suavemente en desplazamientos rápidos sin enviar paquetes redundantes.
+class TouchpadDeltaCoalescer {
+  double _pendingDx = 0.0;
+  double _pendingDy = 0.0;
+  double _pendingScrollY = 0.0;
+  double _pendingScrollX = 0.0;
+
+  bool get hasPendingMove =>
+      _pendingDx.round() != 0 || _pendingDy.round() != 0;
+
+  bool get hasPendingScroll =>
+      _pendingScrollY.round() != 0 || _pendingScrollX.round() != 0;
+
+  /// Curva progresiva de aceleración:
+  /// - Movimientos finos (<2.5 px): precisión 1:1 (~0.85x–1.0x)
+  /// - Movimientos rápidos: aceleración suave acotada hasta 2.55x
+  static double computeAccelerationGain(double speedPx) {
+    final s = speedPx.abs();
+    if (s <= 1.5) return 0.85;
+    if (s <= 3.5) {
+      return 0.85 + ((s - 1.5) / 2.0) * 0.15;
+    }
+    final boost = 1.0 + ((s - 3.5) * 0.095);
+    return boost.clamp(1.0, 2.55);
+  }
+
+  /// Acumula desplazamiento relativo del puntero aplicando sensibilidad y curva de aceleración.
+  void addMove(double dx, double dy, {double sensitivity = 1.6}) {
+    if (dx == 0.0 && dy == 0.0) return;
+    final speed = dx.abs() > dy.abs()
+        ? dx.abs() + 0.4 * dy.abs()
+        : dy.abs() + 0.4 * dx.abs();
+    final gain = computeAccelerationGain(speed) * sensitivity;
+    _pendingDx += dx * gain;
+    _pendingDy += dy * gain;
+  }
+
+  /// Acumula desplazamiento de scroll continuo (vertical / horizontal).
+  void addScroll({double deltaY = 0.0, double deltaX = 0.0}) {
+    _pendingScrollY += deltaY;
+    _pendingScrollX += deltaX;
+  }
+
+  /// Extrae y reinicia los píxeles enteros acumulados (conservando el residuo fraccional)
+  /// acotados al contrato Zero-Trust [-500, 500]. Retorna null si no hay movimiento real.
+  ({int dx, int dy})? takePendingMove() {
+    final rawDx = _pendingDx.round();
+    final rawDy = _pendingDy.round();
+    if (rawDx == 0 && rawDy == 0) return null;
+
+    final clampedDx = InputPadHelper.clampMoveDelta(rawDx);
+    final clampedDy = InputPadHelper.clampMoveDelta(rawDy);
+    _pendingDx -= clampedDx;
+    _pendingDy -= clampedDy;
+    return (dx: clampedDx, dy: clampedDy);
+  }
+
+  /// Extrae y reinicia el scroll acumulado acotado a [-2400, 2400].
+  /// Retorna null si no hay delta real.
+  ({int deltaY, int deltaX})? takePendingScroll() {
+    final rawY = _pendingScrollY.round();
+    final rawX = _pendingScrollX.round();
+    if (rawY == 0 && rawX == 0) return null;
+
+    final clampedY = InputPadHelper.clampScrollDelta(rawY);
+    final clampedX = InputPadHelper.clampScrollDelta(rawX);
+    _pendingScrollY -= clampedY;
+    _pendingScrollX -= clampedX;
+    return (deltaY: clampedY, deltaX: clampedX);
+  }
+
+  void clear() {
+    _pendingDx = 0.0;
+    _pendingDy = 0.0;
+    _pendingScrollY = 0.0;
+    _pendingScrollX = 0.0;
+  }
+}
+
+/// Jitter buffer ligero acotado para audio en tiempo real (Intercom / Streaming).
+/// Absorbe micro-variaciones de red sin cortes y descarta bloques antiguos cuando
+/// la red sufre picos de latencia para evitar acumulación de desfase.
+class AudioJitterBuffer<T> {
+  final int maxBufferedChunks;
+  final int maxChunkAgeMs;
+  final List<({T payload, int timestampMs})> _queue = [];
+  int _droppedCount = 0;
+
+  AudioJitterBuffer({
+    this.maxBufferedChunks = 4,
+    this.maxChunkAgeMs = 140,
+  });
+
+  int get length => _queue.length;
+  int get droppedCount => _droppedCount;
+  bool get isEmpty => _queue.isEmpty;
+
+  /// Encola un fragmento de audio descartando primero fragmentos expirados o excedentes.
+  void push(T payload, {int? nowMs}) {
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    _evictStale(now);
+    while (_queue.length >= maxBufferedChunks && _queue.isNotEmpty) {
+      _queue.removeAt(0);
+      _droppedCount++;
+    }
+    _queue.add((payload: payload, timestampMs: now));
+  }
+
+  /// Extrae el siguiente fragmento fresco listo para enviar/reproducir (o null si vacío).
+  T? pop({int? nowMs}) {
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    _evictStale(now);
+    if (_queue.isEmpty) return null;
+    return _queue.removeAt(0).payload;
+  }
+
+  void _evictStale(int nowMs) {
+    while (_queue.isNotEmpty && (nowMs - _queue.first.timestampMs) > maxChunkAgeMs) {
+      _queue.removeAt(0);
+      _droppedCount++;
+    }
+  }
+
+  /// Libera inmediatamente todos los buffers en memoria (al pausar o salir).
+  void clear() {
+    _queue.clear();
+  }
+}
+
 /// Instantánea de métricas del sistema devuelta por `SYSTEM_STATS`.
 class SystemStatsSnapshot {
   final double cpuPercent;

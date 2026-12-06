@@ -28,11 +28,17 @@ class _ScreenViewerScreenState extends State<ScreenViewerScreen>
   bool _isStreaming = true;
   bool _isLoopRunning = false;
   bool _pausedByLifecycle = false;
-  Uint8List? _currentFrame;
-  int _fps = 0;
+  bool _highQualityMode = false; // false = Fluido (Máx. FPS), true = Alta Calidad (Nitidez)
+
+  // Notificadores aislados para evitar reconstruir todo el árbol de widgets en cada frame (30-60 FPS)
+  final ValueNotifier<Uint8List?> _frameNotifier =
+      ValueNotifier<Uint8List?>(null);
+  final ValueNotifier<({int fps, int latencyMs})> _metricsNotifier =
+      ValueNotifier<({int fps, int latencyMs})>((fps: 0, latencyMs: 0));
+
+  int _inFlightRequests = 0;
   int _frameCount = 0;
   DateTime _lastFpsCheck = DateTime.now();
-  int _latencyMs = 0;
   bool _isLoading = true;
   String? _errorMessage;
   int _monitorIndex = 1;
@@ -76,7 +82,28 @@ class _ScreenViewerScreenState extends State<ScreenViewerScreen>
     }
     WidgetsBinding.instance.removeObserver(this);
     _transformationController.dispose();
+    _frameNotifier.dispose();
+    _metricsNotifier.dispose();
     super.dispose();
+  }
+
+  void _toggleQualityMode() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _highQualityMode = !_highQualityMode;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          _highQualityMode
+              ? 'Modo Alta Calidad (1080p • Nitidez)'
+              : 'Modo Fluido (Máx. FPS • Baja Latencia)',
+        ),
+        duration: const Duration(milliseconds: 1200),
+        backgroundColor:
+            _highQualityMode ? const Color(0xFF8B5CF6) : const Color(0xFF10B981),
+      ),
+    );
   }
 
   void _syncImmersiveMode(bool wantImmersive) {
@@ -109,81 +136,128 @@ class _ScreenViewerScreenState extends State<ScreenViewerScreen>
     }
   }
 
+  Future<void> _fetchSingleFrame() async {
+    _inFlightRequests++;
+    final stopwatch = Stopwatch()..start();
+    try {
+      final res = await widget.controlClient.sendCommand(
+        commandId: 'SCREEN_FRAME',
+        payload: _highQualityMode
+            ? {
+                'max_width': 1920,
+                'max_height': 1080,
+                'quality': 82,
+                'monitor_index': _monitorIndex,
+              }
+            : {
+                'max_width': 1024,
+                'max_height': 576,
+                'quality': 54,
+                'monitor_index': _monitorIndex,
+              },
+        timeout: const Duration(seconds: 3),
+      );
+      stopwatch.stop();
+      if (!mounted) return;
+
+      final status = res['status'] as String?;
+      if (status == 'SUCCESS') {
+        final data = res['data'] as Map<String, dynamic>?;
+        final frameB64 = data?['frame'] as String?;
+        final detectedCount = data?['monitor_count'] as int? ?? 1;
+        final w = data?['width'] as int?;
+        final h = data?['height'] as int?;
+
+        if (frameB64 != null) {
+          final bytes = base64Decode(frameB64);
+          if (w != null && h != null && w > 0 && h > 0) {
+            _imageWidth = w;
+            _imageHeight = h;
+          } else {
+            final jpegDims = TouchCoordinateMapper.extractJpegDimensions(bytes);
+            if (jpegDims != null) {
+              _imageWidth = jpegDims.width;
+              _imageHeight = jpegDims.height;
+            }
+          }
+
+          final needStructuralRebuild = _isLoading ||
+              _errorMessage != null ||
+              _monitorCount != detectedCount;
+          _frameNotifier.value = bytes;
+
+          if (needStructuralRebuild) {
+            setState(() {
+              _monitorCount = detectedCount;
+              _isLoading = false;
+              _errorMessage = null;
+            });
+          }
+
+          _frameCount++;
+          final now = DateTime.now();
+          final elapsedMs = now.difference(_lastFpsCheck).inMilliseconds;
+          if (elapsedMs >= 500) {
+            final computedFps = ((_frameCount * 1000) / elapsedMs).round();
+            _metricsNotifier.value = (
+              fps: computedFps,
+              latencyMs: stopwatch.elapsedMilliseconds,
+            );
+            _frameCount = 0;
+            _lastFpsCheck = now;
+          }
+        }
+      } else {
+        setState(() {
+          _errorMessage =
+              res['message'] as String? ?? 'Error al capturar pantalla.';
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _errorMessage = e
+              .toString()
+              .replaceAll('NetworkConnectionException: ', '')
+              .replaceAll('Exception: ', '');
+          _isLoading = false;
+        });
+      }
+      await Future.delayed(const Duration(milliseconds: 500));
+    } finally {
+      _inFlightRequests = (_inFlightRequests - 1).clamp(0, 10);
+    }
+  }
+
+  /// Pipeline adaptativo de 30–60 FPS con backpressure estricto (máx. 1–2 frames en vuelo)
+  /// para aprovechar el ancho de banda sin acumular jamás latencia ni retraso.
   Future<void> _startStreamingLoop() async {
     if (_isLoopRunning) return;
     _isLoopRunning = true;
     try {
       while (mounted && _isStreaming) {
-        final stopwatch = Stopwatch()..start();
-        try {
-          final res = await widget.controlClient.sendCommand(
-            commandId: 'SCREEN_FRAME',
-            payload: {
-              'max_width': 1280,
-              'max_height': 720,
-              'quality': 65,
-              'monitor_index': _monitorIndex,
-            },
-          );
-          stopwatch.stop();
+        final tickStart = DateTime.now();
+        final currentLatency = _metricsNotifier.value.latencyMs;
+        // Permitir 2 frames en vuelo solo en modo Fluido con red rápida (<45ms) para máxima cadencia
+        final maxInFlight = (!_highQualityMode && currentLatency < 45) ? 2 : 1;
 
-          final status = res['status'] as String?;
-          if (status == 'SUCCESS') {
-            final data = res['data'] as Map<String, dynamic>?;
-            final frameB64 = data?['frame'] as String?;
-            final detectedCount = data?['monitor_count'] as int? ?? 1;
-            final w = data?['width'] as int?;
-            final h = data?['height'] as int?;
-
-            if (frameB64 != null && mounted) {
-              final bytes = base64Decode(frameB64);
-              final jpegDims =
-                  TouchCoordinateMapper.extractJpegDimensions(bytes);
-              setState(() {
-                _currentFrame = bytes;
-                _monitorCount = detectedCount;
-                if (w != null && h != null && w > 0 && h > 0) {
-                  _imageWidth = w;
-                  _imageHeight = h;
-                } else if (jpegDims != null) {
-                  _imageWidth = jpegDims.width;
-                  _imageHeight = jpegDims.height;
-                }
-                _latencyMs = stopwatch.elapsedMilliseconds;
-                _isLoading = false;
-                _errorMessage = null;
-              });
-
-              _frameCount++;
-              final now = DateTime.now();
-              if (now.difference(_lastFpsCheck).inMilliseconds >= 1000) {
-                setState(() {
-                  _fps = _frameCount;
-                  _frameCount = 0;
-                  _lastFpsCheck = now;
-                });
-              }
-            }
+        if (_inFlightRequests < maxInFlight) {
+          if (maxInFlight == 1) {
+            await _fetchSingleFrame();
           } else {
-            if (mounted) {
-              setState(() {
-                _errorMessage =
-                    res['message'] as String? ?? 'Error al capturar pantalla.';
-                _isLoading = false;
-              });
-            }
+            unawaited(_fetchSingleFrame());
           }
-        } catch (e) {
-          if (mounted) {
-            setState(() {
-              _errorMessage = e.toString().replaceAll('Exception: ', '');
-              _isLoading = false;
-            });
-          }
-          await Future.delayed(const Duration(milliseconds: 1000));
         }
 
-        await Future.delayed(const Duration(milliseconds: 120));
+        // Ritmo objetivo ~60 FPS (16ms) sin esperas artificiales largas
+        final spentMs = DateTime.now().difference(tickStart).inMilliseconds;
+        final paceWait = 16 - spentMs;
+        if (paceWait > 0) {
+          await Future.delayed(Duration(milliseconds: paceWait));
+        } else {
+          await Future.delayed(Duration.zero);
+        }
       }
     } finally {
       _isLoopRunning = false;
@@ -350,12 +424,17 @@ class _ScreenViewerScreenState extends State<ScreenViewerScreen>
                   color: Colors.white),
             ),
             if (!_isLoading && _errorMessage == null)
-              Text(
-                '$_fps FPS • ${_latencyMs}ms',
-                style: const TextStyle(
-                    fontSize: 11,
-                    color: Color(0xFF10B981),
-                    fontWeight: FontWeight.w600),
+              ValueListenableBuilder<({int fps, int latencyMs})>(
+                valueListenable: _metricsNotifier,
+                builder: (_, metrics, __) {
+                  return Text(
+                    '${metrics.fps} FPS • ${metrics.latencyMs}ms • ${_highQualityMode ? "HD" : "Fluido"}',
+                    style: const TextStyle(
+                        fontSize: 11,
+                        color: Color(0xFF10B981),
+                        fontWeight: FontWeight.w600),
+                  );
+                },
               ),
           ],
         ),
@@ -414,6 +493,18 @@ class _ScreenViewerScreenState extends State<ScreenViewerScreen>
                 return items;
               },
             ),
+          IconButton(
+            icon: Icon(
+              _highQualityMode ? Icons.hd_rounded : Icons.speed_rounded,
+              color: _highQualityMode
+                  ? const Color(0xFF8B5CF6)
+                  : const Color(0xFF10B981),
+            ),
+            tooltip: _highQualityMode
+                ? 'Alta Calidad (pulsa para Máx. FPS)'
+                : 'Fluido Máx. FPS (pulsa para Alta Calidad)',
+            onPressed: _toggleQualityMode,
+          ),
           IconButton(
             icon: const Icon(Icons.zoom_out_map, color: Colors.white70),
             tooltip: 'Restablecer Zoom',
@@ -520,15 +611,33 @@ class _ScreenViewerScreenState extends State<ScreenViewerScreen>
             if (!_isLoading && _errorMessage == null)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4),
-                child: Text(
-                  '${_fps}fps',
-                  style: const TextStyle(
-                    color: Color(0xFF10B981),
-                    fontSize: 11,
-                    fontWeight: FontWeight.bold,
-                  ),
+                child: ValueListenableBuilder<({int fps, int latencyMs})>(
+                  valueListenable: _metricsNotifier,
+                  builder: (_, metrics, __) {
+                    return Text(
+                      '${metrics.fps}fps',
+                      style: const TextStyle(
+                        color: Color(0xFF10B981),
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    );
+                  },
                 ),
               ),
+            IconButton(
+              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+              padding: EdgeInsets.zero,
+              icon: Icon(
+                _highQualityMode ? Icons.hd_rounded : Icons.speed_rounded,
+                color: _highQualityMode
+                    ? const Color(0xFF8B5CF6)
+                    : const Color(0xFF10B981),
+                size: 19,
+              ),
+              tooltip: _highQualityMode ? 'Alta Calidad' : 'Fluido Máx. FPS',
+              onPressed: _toggleQualityMode,
+            ),
             if (_monitorCount > 1)
               IconButton(
                 constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
@@ -583,8 +692,9 @@ class _ScreenViewerScreenState extends State<ScreenViewerScreen>
   }
 
   Widget _buildViewerBody() {
+    final hasFrame = _frameNotifier.value != null;
     return Center(
-      child: _isLoading && _currentFrame == null
+      child: _isLoading && !hasFrame
           ? const Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -596,7 +706,7 @@ class _ScreenViewerScreenState extends State<ScreenViewerScreen>
                 ),
               ],
             )
-          : _errorMessage != null && _currentFrame == null
+          : _errorMessage != null && !hasFrame
               ? Padding(
                   padding: const EdgeInsets.all(24),
                   child: Column(
@@ -742,12 +852,23 @@ class _ScreenViewerScreenState extends State<ScreenViewerScreen>
                                 }
                                 _matrixAtInteractionStart = null;
                               },
-                              child: Image.memory(
-                                _currentFrame!,
-                                gaplessPlayback: true,
-                                fit: BoxFit.contain,
-                                width: containerSize.width,
-                                height: containerSize.height,
+                              child: ValueListenableBuilder<Uint8List?>(
+                                valueListenable: _frameNotifier,
+                                builder: (_, frameBytes, __) {
+                                  if (frameBytes == null) {
+                                    return const SizedBox.shrink();
+                                  }
+                                  return Image.memory(
+                                    frameBytes,
+                                    gaplessPlayback: true,
+                                    filterQuality: _highQualityMode
+                                        ? FilterQuality.medium
+                                        : FilterQuality.low,
+                                    fit: BoxFit.contain,
+                                    width: containerSize.width,
+                                    height: containerSize.height,
+                                  );
+                                },
                               ),
                             ),
                             if (_ripples.isNotEmpty)

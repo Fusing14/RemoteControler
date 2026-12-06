@@ -25,6 +25,7 @@ from host.core.security.anti_replay import AntiReplayValidator
 from host.core.security.rate_limiter import RateLimiter
 from host.core.audit.logger import AuditLogger
 from host.engine.dispatcher import CommandDispatcher
+from host.engine.handlers.audio_stream import release_audio_stream
 from host.engine.handlers.discord_rpc import (
     DISCORD_DEFAULT_REDIRECT_URI,
     authorize_discord_rpc,
@@ -1105,6 +1106,7 @@ class HostDashboardApp:
 
     def _on_close(self) -> None:
         disconnect_discord_rpc()
+        release_audio_stream()
         self._stop_server()
         self.root.destroy()
 

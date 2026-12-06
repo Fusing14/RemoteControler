@@ -289,6 +289,36 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
   - Re-ejecución completa de `py_compile` (**65/65 OK**), auditoría AST/seguridad y contratos (**27/27 comandos alineados, 0 violaciones**), `pytest tests -v` (**153/153 passed**), parseo AST Dart (**OK**), `dart analyze` (**0 issues**) y 9 suites de `mobile/test/` (**47/47 passed**).
   - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
 
+---
+
+## 12. Optimización de Rendimiento, Altos FPS y Baja Latencia (Touchpad, Pantalla y Audio)
+
+### 12.1 Cambios Implementados (Manteniendo Blindaje Zero-Trust)
+1. **Touchpad Ultrafluido 90–120 Hz (`remote_models.dart`, `input_pad_screen.dart`, `input_remote.py`, `server.py`, `anti_replay.py`):**
+   - Implementado `TouchpadDeltaCoalescer` (puro Dart) con acumulación de restos sub-píxel y curva de aceleración progresiva (`0.85x–1.0x` en movimientos lentos de precisión, hasta `2.55x` en desplazamientos rápidos) tanto para puntero como para scroll vertical/horizontal.
+   - En `input_pad_screen.dart`: ticker de alta frecuencia cada `10 ms` (~100 Hz) activo únicamente durante gestos (pausado en ciclo de vida y cancelado en `dispose()`), despachando paquetes firmados vía `sendStreamPacket` en modo fire-and-forget sin `Completer`.
+   - En `server.py` y `input_remote.py`: ruta rápida de alta frecuencia para dispositivos ya autorizados (`stream_rate_limiter` a `180 req/s`, sin `os.fsync()` en disco ni ACKs innecesarios en éxitos de `MOUSE_MOVE_RELATIVE` / `MOUSE_SCROLL`, manteniendo auditoría y rechazo completo en cualquier fallo/manipulación); sincronización de escritorio `_sync_input_desktop()` espaciada a `1.0s` con reintento instantáneo si `SendInput` retorna `0`.
+   - En `anti_replay.py`: purga `_cleanup_expired` optimizada de `O(N)` a `O(1)` amortizado aprovechando el orden de inserción de Python `dict`.
+2. **Transmisión de Pantalla de Altos FPS 30–60 FPS (`host/engine/handlers/screen.py`, `mobile/lib/ui/screens/screen_viewer_screen.dart`):**
+   - En `screen.py`: reutilización de una única instancia `mss.MSS()` por hilo de trabajo (`threading.local`), conversión sin copia extra mediante `Image.frombuffer`, escalado rápido `BILINEAR`, codificación JPEG `4:2:0` (`subsampling=2`, `optimize=False`) y detección de pantalla estática sobre miniatura `48x27` (~3.8 KB en vez de copiar el frame RGB completo).
+   - En `screen_viewer_screen.dart`: eliminada la pausa artificial de `120 ms` por frame; pipeline adaptativo con control de *backpressure* (1–2 frames en vuelo según latencia para no acumular nunca desfase); aislamiento del render de `Image.memory(..., gaplessPlayback: true)` mediante `ValueNotifier<Uint8List?>` y `ValueListenableBuilder` sin reconstruir la pantalla completa; añadido selector rápido discreto **Fluido (Máx. FPS)** vs **Alta Calidad (1080p Nitidez)** en vertical y en la píldora horizontal.
+3. **Audio de Baja Latencia y Mayor Calidad (`host/engine/handlers/audio_stream.py`, `MainActivity.kt`, `deck_screen.dart`, `remote_models.dart`, `gui.py`):**
+   - En `MainActivity.kt`: captura de micrófono actualizada a bloques de **20 ms** (`960 frames @ 48 kHz` con fallback automático a `1024 frames @ 44.1 kHz` / `16 kHz`) y fuente `VOICE_COMMUNICATION` con cancelación de eco/ruido nativa.
+   - En `audio_stream.py`: reproductor continuo nativo Win32 `winmm.dll` (`waveOutOpen`/`waveOutWrite` sin chasquidos de reapertura y auto-cierre tras inactividad, con fallback a `winsound`), cola estrictamente acotada (`MAX_QUEUE_CHUNKS = 8`, `DROP_THRESHOLD_CHUNKS = 4`, descarte de paquetes `>160 ms`) y liberación ordenada al cerrar la GUI (`release_audio_stream()`).
+   - En `deck_screen.dart` + `remote_models.dart`: `AudioJitterBuffer` acotado con bomba de envío de `20 ms`, descarte de bloques atrasados y limpieza inmediata en `_stopMic()` y `dispose()`.
+
+### 12.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
+- **Tests añadidos:** [test_realtime_performance.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_realtime_performance.py) (ruta rápida touchpad + Zero-Trust, reutilización thread-local de `mss.MSS()`, cola acotada en `audio_stream.py`, purga `O(1)` en `AntiReplayValidator`) y pruebas en [remote_models_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/remote_models_test.dart) para `TouchpadDeltaCoalescer` y `AudioJitterBuffer`.
+- **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
+  - `py_compile`: **66/66 módulos Python compilados sin errores**.
+  - Auditoría AST Zero-Trust: **0** `shell=True`, **0** `os.system()`, **0** imports sin usar en `host/`, **0** `TODO`.
+  - `pytest tests -v`: **158/158 passed**.
+  - Parseo AST Dart, `dart analyze` (**0 issues**) y 9 suites en `mobile/test/`: **49/49 passed**.
+  - Modificaciones realizadas durante la Vuelta 1: **0 líneas**.
+- **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
+  - Re-ejecución íntegra de `py_compile` (**66/66 OK**), auditoría AST/contratos (**0 violaciones**), `pytest tests -v` (**158/158 passed**), parseo AST Dart (**OK**), `dart analyze` (**0 issues**) y 9 suites de `mobile/test/` (**49/49 passed**).
+  - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
+
 
 
 

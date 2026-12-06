@@ -86,13 +86,29 @@ def create_app(
 
     device_store.register_revocation_callback(_on_device_revoked)
 
-    # Rate Limiter específico para streaming/input continuo (hasta 40 pkts/seg solo para dispositivos autorizados)
+    # Rate Limiter específico para streaming/input continuo de alta frecuencia
+    # (120 Hz trackpad + 60 FPS pantalla + audio 20ms solo para dispositivos ya autorizados)
     stream_rate_limiter = RateLimiter(
-        max_rate_per_second=40.0,
-        bucket_capacity=50.0,
+        max_rate_per_second=180.0,
+        bucket_capacity=220.0,
         max_failures=rate_limiter.max_failures,
         base_ban_duration_seconds=rate_limiter.base_ban_duration,
     )
+
+    HIGH_FREQ_STREAM_COMMANDS = frozenset({
+        CommandCatalog.MIC_AUDIO_CHUNK,
+        CommandCatalog.MOUSE_MOVE_RELATIVE,
+        CommandCatalog.MOUSE_SCROLL,
+        CommandCatalog.AUDIO_SESSION_SET_VOLUME,
+        CommandCatalog.SCREEN_FRAME,
+        CommandCatalog.CAMERA_FRAME,
+    })
+
+    # Comandos de entrada continua fire-and-forget que no requieren respuesta WS en éxito
+    FIRE_AND_FORGET_COMMANDS = frozenset({
+        CommandCatalog.MOUSE_MOVE_RELATIVE,
+        CommandCatalog.MOUSE_SCROLL,
+    })
 
     @app.middleware("http")
     async def zero_trust_http_middleware(request: Request, call_next):
@@ -389,12 +405,7 @@ def create_app(
                     continue
 
                 # E. Control de Tasa inteligente: límite fluido de streaming/input solo para dispositivos ya autorizados
-                is_high_freq_cmd = envelope.command_id in (
-                    CommandCatalog.MIC_AUDIO_CHUNK,
-                    CommandCatalog.MOUSE_MOVE_RELATIVE,
-                    CommandCatalog.MOUSE_SCROLL,
-                    CommandCatalog.AUDIO_SESSION_SET_VOLUME,
-                )
+                is_high_freq_cmd = envelope.command_id in HIGH_FREQ_STREAM_COMMANDS
                 is_trusted_device = device_store.is_device_trusted(dev_id)
 
                 if is_high_freq_cmd and is_trusted_device:
@@ -418,18 +429,24 @@ def create_app(
                 result: ExecutionResult = await asyncio.to_thread(dispatcher.dispatch_safe, envelope)
 
                 # G. Registrar auditoría y penalizaciones inmediatas
+                # Ruta rápida sin fsync a disco en éxitos de alta frecuencia (trackpad 120Hz, 60FPS, audio 20ms);
+                # todos los rechazos/errores y todos los comandos discretos se auditan siempre en disco.
                 if result.status == ExecutionStatus.SUCCESS:
                     authenticated_device_id = dev_id
                     device_websockets.setdefault(dev_id, set()).add(websocket)
                     rate_limiter.record_success(dev_id)
                     rate_limiter.record_success(client_ip)
-                    audit_logger.log_event(
-                        event_type="COMMAND_EXECUTED",
-                        result_status="SUCCESS",
-                        device_id=dev_id,
-                        command_id=result.command_id,
-                        client_ip=client_ip
-                    )
+                    if not is_high_freq_cmd:
+                        audit_logger.log_event(
+                            event_type="COMMAND_EXECUTED",
+                            result_status="SUCCESS",
+                            device_id=dev_id,
+                            command_id=result.command_id,
+                            client_ip=client_ip
+                        )
+                    # Evitar serializar y devolver ACKs innecesarios para micro-movimientos fire-and-forget
+                    if envelope.command_id in FIRE_AND_FORGET_COMMANDS:
+                        continue
                 else:
                     rate_limiter.record_failure(dev_id)
                     rate_limiter.record_failure(client_ip)
