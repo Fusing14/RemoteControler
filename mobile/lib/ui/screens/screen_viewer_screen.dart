@@ -26,6 +26,7 @@ class ScreenViewerScreen extends StatefulWidget {
 class _ScreenViewerScreenState extends State<ScreenViewerScreen>
     with WidgetsBindingObserver {
   bool _isStreaming = true;
+  bool _isLoopRunning = false;
   bool _pausedByLifecycle = false;
   Uint8List? _currentFrame;
   int _fps = 0;
@@ -109,76 +110,83 @@ class _ScreenViewerScreenState extends State<ScreenViewerScreen>
   }
 
   Future<void> _startStreamingLoop() async {
-    while (mounted && _isStreaming) {
-      final stopwatch = Stopwatch()..start();
-      try {
-        final res = await widget.controlClient.sendCommand(
-          commandId: 'SCREEN_FRAME',
-          payload: {
-            'max_width': 1280,
-            'max_height': 720,
-            'quality': 65,
-            'monitor_index': _monitorIndex,
-          },
-        );
-        stopwatch.stop();
+    if (_isLoopRunning) return;
+    _isLoopRunning = true;
+    try {
+      while (mounted && _isStreaming) {
+        final stopwatch = Stopwatch()..start();
+        try {
+          final res = await widget.controlClient.sendCommand(
+            commandId: 'SCREEN_FRAME',
+            payload: {
+              'max_width': 1280,
+              'max_height': 720,
+              'quality': 65,
+              'monitor_index': _monitorIndex,
+            },
+          );
+          stopwatch.stop();
 
-        final status = res['status'] as String?;
-        if (status == 'SUCCESS') {
-          final data = res['data'] as Map<String, dynamic>?;
-          final frameB64 = data?['frame'] as String?;
-          final detectedCount = data?['monitor_count'] as int? ?? 1;
-          final w = data?['width'] as int?;
-          final h = data?['height'] as int?;
+          final status = res['status'] as String?;
+          if (status == 'SUCCESS') {
+            final data = res['data'] as Map<String, dynamic>?;
+            final frameB64 = data?['frame'] as String?;
+            final detectedCount = data?['monitor_count'] as int? ?? 1;
+            final w = data?['width'] as int?;
+            final h = data?['height'] as int?;
 
-          if (frameB64 != null && mounted) {
-            final bytes = base64Decode(frameB64);
-            final jpegDims = TouchCoordinateMapper.extractJpegDimensions(bytes);
-            setState(() {
-              _currentFrame = bytes;
-              _monitorCount = detectedCount;
-              if (w != null && h != null && w > 0 && h > 0) {
-                _imageWidth = w;
-                _imageHeight = h;
-              } else if (jpegDims != null) {
-                _imageWidth = jpegDims.width;
-                _imageHeight = jpegDims.height;
-              }
-              _latencyMs = stopwatch.elapsedMilliseconds;
-              _isLoading = false;
-              _errorMessage = null;
-            });
-
-            _frameCount++;
-            final now = DateTime.now();
-            if (now.difference(_lastFpsCheck).inMilliseconds >= 1000) {
+            if (frameB64 != null && mounted) {
+              final bytes = base64Decode(frameB64);
+              final jpegDims =
+                  TouchCoordinateMapper.extractJpegDimensions(bytes);
               setState(() {
-                _fps = _frameCount;
-                _frameCount = 0;
-                _lastFpsCheck = now;
+                _currentFrame = bytes;
+                _monitorCount = detectedCount;
+                if (w != null && h != null && w > 0 && h > 0) {
+                  _imageWidth = w;
+                  _imageHeight = h;
+                } else if (jpegDims != null) {
+                  _imageWidth = jpegDims.width;
+                  _imageHeight = jpegDims.height;
+                }
+                _latencyMs = stopwatch.elapsedMilliseconds;
+                _isLoading = false;
+                _errorMessage = null;
+              });
+
+              _frameCount++;
+              final now = DateTime.now();
+              if (now.difference(_lastFpsCheck).inMilliseconds >= 1000) {
+                setState(() {
+                  _fps = _frameCount;
+                  _frameCount = 0;
+                  _lastFpsCheck = now;
+                });
+              }
+            }
+          } else {
+            if (mounted) {
+              setState(() {
+                _errorMessage =
+                    res['message'] as String? ?? 'Error al capturar pantalla.';
+                _isLoading = false;
               });
             }
           }
-        } else {
+        } catch (e) {
           if (mounted) {
             setState(() {
-              _errorMessage =
-                  res['message'] as String? ?? 'Error al capturar pantalla.';
+              _errorMessage = e.toString().replaceAll('Exception: ', '');
               _isLoading = false;
             });
           }
+          await Future.delayed(const Duration(milliseconds: 1000));
         }
-      } catch (e) {
-        if (mounted) {
-          setState(() {
-            _errorMessage = e.toString().replaceAll('Exception: ', '');
-            _isLoading = false;
-          });
-        }
-        await Future.delayed(const Duration(milliseconds: 1000));
-      }
 
-      await Future.delayed(const Duration(milliseconds: 120));
+        await Future.delayed(const Duration(milliseconds: 120));
+      }
+    } finally {
+      _isLoopRunning = false;
     }
   }
 

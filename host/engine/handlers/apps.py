@@ -9,7 +9,6 @@ import ctypes
 import webbrowser
 import urllib.parse
 from ctypes import wintypes
-from typing import Optional
 
 from host.engine.contracts.commands import AppPlatform, AppLaunchPayload
 

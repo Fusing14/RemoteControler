@@ -62,6 +62,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
         final initializedKeyManager =
             widget.keyManager ?? widget.pairingClient.keyManager;
         await initializedKeyManager.ensureInitialized();
+        if (!mounted) return;
 
         Navigator.of(context).pushReplacement(
           MaterialPageRoute(
@@ -144,7 +145,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
           ),
         ],
       ),
-    );
+    ).whenComplete(textController.dispose);
   }
 
   @override

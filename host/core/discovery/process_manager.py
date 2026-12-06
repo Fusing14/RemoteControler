@@ -15,7 +15,7 @@ import os
 import subprocess
 import sys
 import time
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Tuple
 
 from host.core.security.path_security import resolve_system_binary
 

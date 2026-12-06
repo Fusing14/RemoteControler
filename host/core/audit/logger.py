@@ -27,6 +27,9 @@ SENSITIVE_FIELD_NAMES = frozenset({
     "unlock_pin",
     "pairing_token",
     "token",
+    "access_token",
+    "refresh_token",
+    "client_secret",
     "private_key",
     "host_private_key_der_hex",
     "secret",
@@ -36,9 +39,9 @@ SENSITIVE_FIELD_NAMES = frozenset({
 
 # Expresiones regulares para redactar secretos accidentales en cadenas de texto libre
 _SECRET_PATTERNS = [
-    re.compile(r'(?i)("?(?:password|pin|pairing_token|private_key|secret)"?\s*[:=]\s*)"[^"]*"'),
-    re.compile(r"(?i)('?(?:password|pin|pairing_token|private_key|secret)'?\s*[:=]\s*)'[^']*'"),
-    re.compile(r"(?i)(\b(?:password|pin|pairing_token|secret)\s*=\s*)[^\s,;)]+"),
+    re.compile(r'(?i)("?(?:password|pin|pairing_token|access_token|refresh_token|client_secret|private_key|secret)"?\s*[:=]\s*)"[^"]*"'),
+    re.compile(r"(?i)('?(?:password|pin|pairing_token|access_token|refresh_token|client_secret|private_key|secret)'?\s*[:=]\s*)'[^']*'"),
+    re.compile(r"(?i)(\b(?:password|pin|pairing_token|access_token|refresh_token|client_secret|secret)\s*=\s*)[^\s,;)]+"),
 ]
 
 

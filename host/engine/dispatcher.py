@@ -45,7 +45,6 @@ from host.core.storage.device_store import TrustedDeviceStore
 from host.core.security.anti_replay import AntiReplayValidator
 from host.core.crypto.verifier import verify_canonical_signature
 from host.core.crypto.exceptions import (
-    SecurityProtocolError,
     InvalidSignatureError,
     UntrustedDeviceError,
     ClockSkewError,
@@ -68,8 +67,6 @@ from host.engine.handlers.media import (
     execute_media_command,
     MediaExecutionError,
     MediaHandler,
-    media_next,
-    media_previous,
 )
 from host.engine.handlers.power import execute_power_command, PowerExecutionError
 from host.engine.handlers.apps import (
@@ -244,6 +241,7 @@ class CommandDispatcher:
                 )
                 extra_data = unlock_res if isinstance(unlock_res, dict) else {"unlock_status": "UNLOCK_SUCCESS", "locked": False}
             elif envelope.command_id == CommandCatalog.APPS_LIST:
+                assert isinstance(parsed_payload, AppsListPayload)
                 apps = scan_installed_apps()
                 if parsed_payload.query:
                     q = parsed_payload.query.lower().strip()

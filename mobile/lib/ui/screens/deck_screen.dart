@@ -92,6 +92,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
     final km = widget.keyManager ?? widget.pairingClient.keyManager;
     await km.ensureInitialized();
     final pinnedFp = await widget.pairingClient.getPairedCertFingerprint();
+    if (!mounted) return;
 
     final builder = EnvelopeBuilder(keyManager: km);
 
@@ -114,13 +115,15 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
       }
     });
 
-    if (mounted) {
-      setState(() {
-        _controlClient = client;
-      });
-    } else {
-      _controlClient = client;
+    if (!mounted) {
+      await _stateSubscription?.cancel();
+      await client.dispose();
+      return;
     }
+
+    setState(() {
+      _controlClient = client;
+    });
 
     await client.connect();
   }
@@ -192,6 +195,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
         }
       }
 
+      await _micStreamSub?.cancel();
       _micStreamSub = _micEventChannel.receiveBroadcastStream().listen(
         (chunk) {
           if (_isMicStreaming &&
@@ -550,7 +554,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
           );
         },
       ),
-    );
+    ).whenComplete(passwordController.dispose);
   }
 
   void _showOpenUrlDialog() {
@@ -663,7 +667,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
           ),
         ],
       ),
-    );
+    ).whenComplete(urlController.dispose);
   }
 
   Widget _buildUrlShortcutChip(

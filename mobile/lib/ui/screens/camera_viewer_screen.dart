@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -18,8 +17,11 @@ class CameraViewerScreen extends StatefulWidget {
   State<CameraViewerScreen> createState() => _CameraViewerScreenState();
 }
 
-class _CameraViewerScreenState extends State<CameraViewerScreen> {
+class _CameraViewerScreenState extends State<CameraViewerScreen>
+    with WidgetsBindingObserver {
   bool _isStreaming = true;
+  bool _isLoopRunning = false;
+  bool _pausedByLifecycle = false;
   Uint8List? _currentFrame;
   int _fps = 0;
   int _frameCount = 0;
@@ -34,75 +36,103 @@ class _CameraViewerScreenState extends State<CameraViewerScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _startStreamingLoop();
   }
 
   @override
   void dispose() {
     _isStreaming = false;
+    WidgetsBinding.instance.removeObserver(this);
     _transformationController.dispose();
     super.dispose();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden) {
+      if (_isStreaming) {
+        _pausedByLifecycle = true;
+        _isStreaming = false;
+      }
+    } else if (state == AppLifecycleState.resumed) {
+      if (_pausedByLifecycle && mounted) {
+        _pausedByLifecycle = false;
+        setState(() {
+          _isStreaming = true;
+        });
+        _startStreamingLoop();
+      }
+    }
+  }
+
   Future<void> _startStreamingLoop() async {
-    while (mounted && _isStreaming) {
-      final stopwatch = Stopwatch()..start();
-      try {
-        final res = await widget.controlClient.sendCommand(
-          commandId: 'CAMERA_FRAME',
-          payload: {
-            'camera_index': _cameraIndex,
-            'max_width': 854,
-            'max_height': 480,
-            'quality': 65,
-          },
-        );
-        stopwatch.stop();
+    if (_isLoopRunning) return;
+    _isLoopRunning = true;
+    try {
+      while (mounted && _isStreaming) {
+        final stopwatch = Stopwatch()..start();
+        try {
+          final res = await widget.controlClient.sendCommand(
+            commandId: 'CAMERA_FRAME',
+            payload: {
+              'camera_index': _cameraIndex,
+              'max_width': 854,
+              'max_height': 480,
+              'quality': 65,
+            },
+          );
+          stopwatch.stop();
 
-        final status = res['status'] as String?;
-        if (status == 'SUCCESS') {
-          final data = res['data'] as Map<String, dynamic>?;
-          final frameB64 = data?['frame'] as String?;
-          if (frameB64 != null && mounted) {
-            final bytes = base64Decode(frameB64);
-            setState(() {
-              _currentFrame = bytes;
-              _latencyMs = stopwatch.elapsedMilliseconds;
-              _isLoading = false;
-              _errorMessage = null;
-            });
-
-            _frameCount++;
-            final now = DateTime.now();
-            if (now.difference(_lastFpsCheck).inMilliseconds >= 1000) {
+          final status = res['status'] as String?;
+          if (status == 'SUCCESS') {
+            final data = res['data'] as Map<String, dynamic>?;
+            final frameB64 = data?['frame'] as String?;
+            if (frameB64 != null && mounted) {
+              final bytes = base64Decode(frameB64);
               setState(() {
-                _fps = _frameCount;
-                _frameCount = 0;
-                _lastFpsCheck = now;
+                _currentFrame = bytes;
+                _latencyMs = stopwatch.elapsedMilliseconds;
+                _isLoading = false;
+                _errorMessage = null;
+              });
+
+              _frameCount++;
+              final now = DateTime.now();
+              if (now.difference(_lastFpsCheck).inMilliseconds >= 1000) {
+                setState(() {
+                  _fps = _frameCount;
+                  _frameCount = 0;
+                  _lastFpsCheck = now;
+                });
+              }
+            }
+          } else {
+            if (mounted) {
+              setState(() {
+                _errorMessage =
+                    res['message'] as String? ?? 'Error al capturar webcam.';
+                _isLoading = false;
               });
             }
           }
-        } else {
+        } catch (e) {
           if (mounted) {
             setState(() {
-              _errorMessage =
-                  res['message'] as String? ?? 'Error al capturar webcam.';
+              _errorMessage = e.toString().replaceAll('Exception: ', '');
               _isLoading = false;
             });
           }
+          await Future.delayed(const Duration(milliseconds: 1000));
         }
-      } catch (e) {
-        if (mounted) {
-          setState(() {
-            _errorMessage = e.toString().replaceAll('Exception: ', '');
-            _isLoading = false;
-          });
-        }
-        await Future.delayed(const Duration(milliseconds: 1000));
-      }
 
-      // Intervalo entre fotogramas para rendimiento fluido (~12-15 FPS)
-      await Future.delayed(const Duration(milliseconds: 80));
+        // Intervalo entre fotogramas para rendimiento fluido (~12-15 FPS)
+        await Future.delayed(const Duration(milliseconds: 80));
+      }
+    } finally {
+      _isLoopRunning = false;
     }
   }
 

@@ -6,7 +6,7 @@ Principio: Prohibición absoluta de exposición pública y binding a 0.0.0.0.
 import socket
 import ipaddress
 import logging
-from typing import Optional, List
+from typing import Optional
 import psutil
 
 logger = logging.getLogger("RemoteControler.Network")

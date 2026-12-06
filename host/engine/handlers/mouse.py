@@ -188,6 +188,13 @@ def _sync_input_desktop() -> bool:
 
     try:
         u32 = ctypes.windll.user32
+        u32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        u32.OpenInputDesktop.restype = wintypes.HANDLE
+        u32.SetThreadDesktop.argtypes = [wintypes.HANDLE]
+        u32.SetThreadDesktop.restype = wintypes.BOOL
+        u32.CloseDesktop.argtypes = [wintypes.HANDLE]
+        u32.CloseDesktop.restype = wintypes.BOOL
+
         # GENERIC_ALL (0x10000000) o DESKTOP_WRITEOBJECTS | DESKTOP_SWITCHDESKTOP (0x0180)
         h_desk = u32.OpenInputDesktop(0, False, 0x10000000)
         if not h_desk:

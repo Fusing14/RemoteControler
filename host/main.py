@@ -4,7 +4,6 @@ Manejo de subcomandos: 'gui', 'run', 'pair', 'verify-audit', 'set-pin'.
 """
 
 import sys
-import os
 import argparse
 import getpass
 import logging
@@ -29,7 +28,7 @@ from host.core.security.anti_replay import AntiReplayValidator
 from host.core.security.rate_limiter import RateLimiter
 from host.core.audit.logger import AuditLogger, verify_audit_log_integrity, install_log_redaction_filter
 from host.engine.dispatcher import CommandDispatcher
-from host.engine.handlers.unlock import set_unlock_pin, has_unlock_pin
+from host.engine.handlers.unlock import set_unlock_pin
 from host.transport.network_utils import (
     get_tailscale_ip,
     validate_bind_address,

@@ -3,12 +3,16 @@ Pruebas unitarias y de seguridad Zero-Trust para la integración con Discord RPC
 (`DISCORD_STATUS` y `DISCORD_ACTION`).
 """
 
+import json
 import secrets
+import struct
 import time
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+
+from host.core.audit.logger import redact_sensitive_dict, redact_sensitive_text
 
 from host.core.crypto.signer import (
     compute_device_id,
@@ -260,3 +264,244 @@ class TestDiscordDispatcherIntegration:
         env = make_env(CommandCatalog.DISCORD_ACTION, {"action": "unauthorized_op"})
         resp = dispatcher.dispatch_safe(env)
         assert resp.status != ExecutionStatus.SUCCESS
+
+
+class TestDiscordIpcFramingOAuthEventsAndActions:
+    """Cobertura exhaustiva de framing IPC, OAuth2/DPAPI, eventos en vivo y acciones RPC."""
+
+    def test_ipc_binary_frame_pack_and_unpack(self):
+        payload = {"v": 1, "client_id": "123456"}
+        frame = discord_rpc._pack_ipc_frame(discord_rpc.IPC_OP_HANDSHAKE, payload)
+        op, length = discord_rpc._unpack_ipc_header(frame[:8])
+        assert op == discord_rpc.IPC_OP_HANDSHAKE
+        assert length == len(frame) - 8
+        assert json.loads(frame[8:].decode("utf-8")) == payload
+
+        with pytest.raises(discord_rpc.DiscordRpcError):
+            discord_rpc._unpack_ipc_header(b"\x00\x01\x02")
+
+    def test_dpapi_credentials_with_refresh_token_and_log_redaction(self, tmp_path):
+        isolated_file = tmp_path / "discord_rpc_oauth.dat"
+        with patch.object(discord_rpc, "get_discord_config_path", return_value=isolated_file):
+            discord_rpc.set_discord_rpc_credentials(
+                client_id="11223344",
+                client_secret="super_secret_val",
+                access_token="access_tok_123",
+                refresh_token="refresh_tok_456",
+                expires_at=time.time() + 3600,
+            )
+            raw = isolated_file.read_bytes()
+            assert b"super_secret_val" not in raw
+            assert b"access_tok_123" not in raw
+            assert b"refresh_tok_456" not in raw
+
+            creds = discord_rpc.get_discord_rpc_credentials()
+            assert creds is not None
+            assert creds["refresh_token"] == "refresh_tok_456"
+            assert creds["expires_at"] is not None
+
+            # Verificar redacción de secretos Discord en logs
+            redacted = redact_sensitive_dict(creds)
+            assert redacted["client_secret"] == "***REDACTED***"
+            assert redacted["access_token"] == "***REDACTED***"
+            assert redacted["refresh_token"] == "***REDACTED***"
+            assert "***REDACTED***" in redact_sensitive_text("access_token=abc123 refresh_token=def456")
+
+    def test_authorize_discord_rpc_full_oauth2_flow(self, tmp_path):
+        isolated_file = tmp_path / "discord_rpc_auth.dat"
+        sent_frames = []
+
+        def fake_write_all(_handle, data):
+            op, length = struct.unpack("<II", data[:8])
+            sent_frames.append((op, json.loads(data[8:8 + length].decode("utf-8"))))
+            return True
+
+        def fake_write_and_read(_handle, opcode, payload, timeout_seconds=1.5):
+            if opcode == discord_rpc.IPC_OP_HANDSHAKE:
+                return {"cmd": "DISPATCH", "evt": "READY", "data": {"v": 1}}
+            if payload.get("cmd") == "AUTHENTICATE":
+                return {"cmd": "AUTHENTICATE", "data": {"user": {"id": "42", "global_name": "Marco"}}}
+            return None
+
+        def fake_read_frame(_handle, timeout_seconds=1.5):
+            # Responder al AUTHORIZE usando el mismo nonce enviado
+            auth_nonce = next(f[1]["nonce"] for f in sent_frames if f[1].get("cmd") == "AUTHORIZE")
+            return discord_rpc.IPC_OP_FRAME, {
+                "cmd": "AUTHORIZE",
+                "nonce": auth_nonce,
+                "data": {"code": "oauth_code_xyz"},
+            }
+
+        with patch.object(discord_rpc, "get_discord_config_path", return_value=isolated_file), \
+             patch.object(discord_rpc, "is_discord_process_running", return_value=True), \
+             patch.object(discord_rpc, "_open_discord_pipe_win32", return_value=999), \
+             patch.object(discord_rpc, "_close_pipe_win32"), \
+             patch.object(discord_rpc, "_pipe_write_all_win32", side_effect=fake_write_all), \
+             patch.object(discord_rpc, "_pipe_write_and_read_win32", side_effect=fake_write_and_read), \
+             patch.object(discord_rpc, "_pipe_read_frame_win32", side_effect=fake_read_frame), \
+             patch.object(
+                 discord_rpc,
+                 "exchange_oauth2_code",
+                 return_value={
+                     "access_token": "live_acc_tok",
+                     "refresh_token": "live_ref_tok",
+                     "expires_at": time.time() + 7200,
+                 },
+             ) as mock_exchange:
+            res = discord_rpc.authorize_discord_rpc(
+                client_id="555000111",
+                client_secret="my_secret",
+                timeout_seconds=10.0,
+            )
+            assert res["authorized"] is True
+            assert res["username"] == "Marco"
+            mock_exchange.assert_called_once()
+            # Verificar que AUTHORIZE pidió los 3 scopes requeridos
+            auth_frame = next(f[1] for f in sent_frames if f[1].get("cmd") == "AUTHORIZE")
+            assert set(auth_frame["args"]["scopes"]) == {"rpc", "rpc.voice.read", "rpc.voice.write"}
+
+            saved = discord_rpc.get_discord_rpc_credentials()
+            assert saved is not None
+            assert saved["access_token"] == "live_acc_tok"
+            assert saved["refresh_token"] == "live_ref_tok"
+
+    def test_live_events_speaking_voice_states_and_incoming_call_notifications(self):
+        client = discord_rpc.DiscordRpcClient()
+        try:
+            # 1. VOICE_STATE_CREATE + SPEAKING_START -> usuario aparece hablando
+            client._handle_event_locked({
+                "cmd": "DISPATCH",
+                "evt": "VOICE_STATE_CREATE",
+                "data": {
+                    "user": {"id": "u10", "global_name": "Lucía"},
+                    "voice_state": {"self_mute": False, "self_deaf": False},
+                },
+            })
+            client._handle_event_locked({
+                "cmd": "DISPATCH",
+                "evt": "SPEAKING_START",
+                "data": {"user_id": "u10"},
+            })
+            assert "u10" in client.get_speaking_user_ids()
+            parsed = discord_rpc.parse_voice_channel_payload(
+                {
+                    "id": "ch-55",
+                    "name": "Duo",
+                    "voice_states": [
+                        {
+                            "user": {"id": "u10", "global_name": "Lucía"},
+                            "voice_state": {"self_mute": False, "self_deaf": False},
+                        }
+                    ],
+                },
+                speaking_user_ids=client.get_speaking_user_ids(),
+            )
+            assert parsed["participants"][0]["speaking"] is True
+
+            # 2. SPEAKING_STOP -> deja de hablar
+            client._handle_event_locked({
+                "cmd": "DISPATCH",
+                "evt": "SPEAKING_STOP",
+                "data": {"user_id": "u10"},
+            })
+            assert "u10" not in client.get_speaking_user_ids()
+
+            # 3. NOTIFICATION_CREATE normal (mensaje de texto) NO debe activar llamada entrante
+            with discord_rpc._state_lock:
+                discord_rpc._cached_incoming_call = {"active": False, "caller_name": None, "channel_id": None, "updated_at": 0.0}
+            client._handle_event_locked({
+                "cmd": "DISPATCH",
+                "evt": "NOTIFICATION_CREATE",
+                "data": {
+                    "channel_id": "dm-1",
+                    "title": "Pedro",
+                    "body": "Hola, ¿jugamos?",
+                    "message": {"type": 0, "content": "Hola, ¿jugamos?"},
+                },
+            })
+            assert discord_rpc.parse_incoming_call_payload(discord_rpc._cached_incoming_call)["active"] is False
+
+            # 4. NOTIFICATION_CREATE de llamada real (message type 3 / calling) SÍ activa llamada entrante
+            client._handle_event_locked({
+                "cmd": "DISPATCH",
+                "evt": "NOTIFICATION_CREATE",
+                "data": {
+                    "channel_id": "dm-call-77",
+                    "title": "Sofía",
+                    "body": "Incoming call",
+                    "message": {"type": 3},
+                },
+            })
+            inc = discord_rpc.parse_incoming_call_payload(discord_rpc._cached_incoming_call)
+            assert inc["active"] is True
+            assert inc["caller_name"] == "Sofía"
+            assert inc["channel_id"] == "dm-call-77"
+        finally:
+            with discord_rpc._state_lock:
+                discord_rpc._cached_incoming_call = {"active": False, "caller_name": None, "channel_id": None, "updated_at": 0.0}
+
+    def test_rpc_actions_mute_deaf_disconnect_and_strict_call_guards(self):
+        fake_creds = {"client_id": "123", "client_secret": "sec", "access_token": "tok"}
+        captured_cmds = []
+
+        def fake_exchange(_creds, commands, timeout_seconds=1.5):
+            captured_cmds.extend(commands)
+            cmd, args = commands[0]
+            if cmd == "GET_VOICE_SETTINGS":
+                return [{"data": {"mute": True, "deaf": True}}]
+            if cmd == "SET_VOICE_SETTINGS":
+                return [{"data": {"mute": args.get("mute", False), "deaf": args.get("deaf", False)}}]
+            if cmd == "SELECT_VOICE_CHANNEL":
+                return [{"data": {"id": args.get("channel_id")}}]
+            return [None]
+
+        with patch.object(discord_rpc, "is_discord_process_running", return_value=True), \
+             patch.object(discord_rpc, "get_discord_rpc_credentials", return_value=fake_creds), \
+             patch.object(discord_rpc, "_rpc_session_exchange", side_effect=fake_exchange):
+            # Desmutear estando ensordecido envía mute=False y deaf=False (sin re-ensordecer)
+            res_mute = discord_rpc.execute_discord_action("toggle_mute")
+            assert res_mute["mode"] == "rpc"
+            assert res_mute["mute"] is False
+            assert res_mute["deaf"] is False
+
+            # Colgar envía SELECT_VOICE_CHANNEL con channel_id=None
+            res_disc = discord_rpc.execute_discord_action("disconnect")
+            assert res_disc["disconnected"] is True
+            assert ("SELECT_VOICE_CHANNEL", {"channel_id": None}) in captured_cmds
+
+            # accept_call y reject_call SIN llamada entrante activa deben rechazarse estrictamente
+            with discord_rpc._state_lock:
+                discord_rpc._cached_incoming_call = {"active": False, "caller_name": None, "channel_id": None, "updated_at": 0.0}
+            with pytest.raises(discord_rpc.DiscordRpcError):
+                discord_rpc.execute_discord_action("accept_call", channel_id="dm-99")
+            with pytest.raises(discord_rpc.DiscordRpcError):
+                discord_rpc.execute_discord_action("reject_call")
+
+            # Con llamada entrante activa SÍ permite aceptar y limpia el estado
+            with discord_rpc._state_lock:
+                discord_rpc._cached_incoming_call = {
+                    "active": True,
+                    "caller_name": "Elena",
+                    "channel_id": "dm-88",
+                    "updated_at": time.monotonic(),
+                }
+            res_acc = discord_rpc.execute_discord_action("accept_call")
+            assert res_acc["channel_id"] == "dm-88"
+            assert discord_rpc.parse_incoming_call_payload(discord_rpc._cached_incoming_call)["active"] is False
+
+    def test_fallback_toggle_deaf_also_mutes_and_informs_basic_mode(self):
+        with discord_rpc._state_lock:
+            discord_rpc._fallback_muted = False
+            discord_rpc._fallback_deafened = False
+        with patch.object(discord_rpc, "is_discord_process_running", return_value=True), \
+             patch.object(discord_rpc, "get_discord_rpc_credentials", return_value=None), \
+             patch.object(discord_rpc, "_send_discord_fallback_hotkey") as mock_hk:
+            res = discord_rpc.execute_discord_action("toggle_deaf")
+            assert res["mode"] == "fallback_hotkey"
+            assert res["deaf"] is True
+            assert res["mute"] is True
+            assert "Modo básico" in res["message"]
+            mock_hk.assert_called_once()
+        with discord_rpc._state_lock:
+            discord_rpc._fallback_muted = False
+            discord_rpc._fallback_deafened = False

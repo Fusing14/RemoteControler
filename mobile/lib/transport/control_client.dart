@@ -55,7 +55,7 @@ class RemoteControlClient {
 
   final Map<String, List<Completer<Map<String, dynamic>>>>
       _pendingCommandCompleters = {};
-  Completer<Map<String, dynamic>>? _activeCommandCompleter;
+  final List<Completer<Map<String, dynamic>>> _fifoPendingCompleters = [];
 
   int _reconnectAttempts = 0;
   bool _isDisposed = false;
@@ -123,15 +123,23 @@ class RemoteControlClient {
     final wsUrl = Uri.parse('ws://$hostEndpoint/ws/control');
 
     try {
-      _channel = WebSocketChannel.connect(wsUrl);
-      await _channel!.ready;
+      final channel = WebSocketChannel.connect(wsUrl);
+      _channel = channel;
+      await channel.ready;
+
+      if (_isDisposed || _channel != channel) {
+        try {
+          await channel.sink.close();
+        } catch (_) {}
+        return;
+      }
 
       _setState(DeckConnectionState.connected);
       _reconnectAttempts = 0;
       _reconnectTimer?.cancel();
       _reconnectTimer = null;
 
-      _subscription = _channel!.stream.listen(
+      _subscription = channel.stream.listen(
         _onMessageReceived,
         onError: _onConnectionError,
         onDone: _onConnectionClosed,
@@ -140,7 +148,9 @@ class RemoteControlClient {
 
       _startHeartbeat();
     } catch (e) {
-      _scheduleReconnect();
+      if (!_isDisposed) {
+        _scheduleReconnect();
+      }
     }
   }
 
@@ -183,9 +193,7 @@ class RemoteControlClient {
           if (list.isEmpty) {
             _pendingCommandCompleters.remove(cmdId);
           }
-          if (_activeCommandCompleter == completer) {
-            _activeCommandCompleter = null;
-          }
+          _fifoPendingCompleters.remove(completer);
           if (!completer.isCompleted) {
             completer.complete(jsonMap);
           }
@@ -193,10 +201,19 @@ class RemoteControlClient {
         return;
       }
 
-      if (_activeCommandCompleter != null &&
-          !_activeCommandCompleter!.isCompleted) {
-        _activeCommandCompleter!.complete(jsonMap);
-        _activeCommandCompleter = null;
+      // Respuestas sin command_id (ej. RATE_LIMITED / INVALID_ENVELOPE): resolver en orden FIFO
+      while (_fifoPendingCompleters.isNotEmpty) {
+        final completer = _fifoPendingCompleters.removeAt(0);
+        for (final entry in _pendingCommandCompleters.entries.toList()) {
+          entry.value.remove(completer);
+          if (entry.value.isEmpty) {
+            _pendingCommandCompleters.remove(entry.key);
+          }
+        }
+        if (!completer.isCompleted) {
+          completer.complete(jsonMap);
+          break;
+        }
       }
     } catch (_) {
       // Ignorar mensajes no conformes
@@ -215,9 +232,16 @@ class RemoteControlClient {
 
   void _cleanupConnection() {
     _heartbeatTimer?.cancel();
+    _heartbeatTimer = null;
     _subscription?.cancel();
     _subscription = null;
+    final oldChannel = _channel;
     _channel = null;
+    if (oldChannel != null) {
+      try {
+        oldChannel.sink.close();
+      } catch (_) {}
+    }
 
     for (final list in _pendingCommandCompleters.values) {
       for (final completer in list) {
@@ -231,14 +255,15 @@ class RemoteControlClient {
     }
     _pendingCommandCompleters.clear();
 
-    if (_activeCommandCompleter != null &&
-        !_activeCommandCompleter!.isCompleted) {
-      _activeCommandCompleter!.completeError(
-        const NetworkConnectionException(
-            'Conexión cerrada durante la espera de respuesta.'),
-      );
-      _activeCommandCompleter = null;
+    for (final completer in _fifoPendingCompleters) {
+      if (!completer.isCompleted) {
+        completer.completeError(
+          const NetworkConnectionException(
+              'Conexión cerrada durante la espera de respuesta.'),
+        );
+      }
     }
+    _fifoPendingCompleters.clear();
   }
 
   void _scheduleReconnect() {
@@ -287,10 +312,15 @@ class RemoteControlClient {
 
     final completer = Completer<Map<String, dynamic>>();
     _pendingCommandCompleters.putIfAbsent(commandId, () => []).add(completer);
-    _activeCommandCompleter = completer;
+    _fifoPendingCompleters.add(completer);
 
     try {
-      _channel!.sink.add(envelopeJson);
+      final channel = _channel;
+      if (_state != DeckConnectionState.connected || channel == null) {
+        throw const NetworkConnectionException(
+            'No hay conexión activa con el Host.');
+      }
+      channel.sink.add(envelopeJson);
 
       return await completer.future.timeout(
         timeout,
@@ -307,9 +337,7 @@ class RemoteControlClient {
           _pendingCommandCompleters.remove(commandId);
         }
       }
-      if (_activeCommandCompleter == completer) {
-        _activeCommandCompleter = null;
-      }
+      _fifoPendingCompleters.remove(completer);
     }
   }
 

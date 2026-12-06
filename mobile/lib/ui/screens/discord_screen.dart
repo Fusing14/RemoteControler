@@ -31,6 +31,7 @@ class _DiscordScreenState extends State<DiscordScreen>
   bool _isRequestInFlight = false;
   bool _isLoading = true;
   bool _isSendingAction = false;
+  int _stateEpoch = 0;
   String? _errorMessage;
   DiscordStatusSnapshot? _status;
 
@@ -76,23 +77,24 @@ class _DiscordScreenState extends State<DiscordScreen>
     _pollTimer = null;
   }
 
-  Future<void> _fetchStatus() async {
+  Future<void> _fetchStatus({bool force = false}) async {
     if (!mounted || _isRequestInFlight) return;
+    if (_isSendingAction && !force) return;
     _isRequestInFlight = true;
+    final requestEpoch = _stateEpoch;
     try {
       final res = await widget.controlClient.getDiscordStatus();
+      if (!mounted || requestEpoch != _stateEpoch) return;
       final status = res['status'] as String?;
       if (status == 'SUCCESS') {
         final data = res['data'] as Map<String, dynamic>? ?? const {};
         final snap = DiscordStatusSnapshot.fromMap(data);
-        if (mounted) {
-          setState(() {
-            _status = snap;
-            _isLoading = false;
-            _errorMessage = null;
-          });
-        }
-      } else if (mounted) {
+        setState(() {
+          _status = snap;
+          _isLoading = false;
+          _errorMessage = null;
+        });
+      } else {
         setState(() {
           _errorMessage = res['message'] as String? ??
               'No se pudo leer el estado de Discord.';
@@ -100,7 +102,7 @@ class _DiscordScreenState extends State<DiscordScreen>
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && requestEpoch == _stateEpoch) {
         setState(() {
           _errorMessage = e
               .toString()
@@ -114,10 +116,59 @@ class _DiscordScreenState extends State<DiscordScreen>
     }
   }
 
+  DiscordStatusSnapshot? _applyOptimisticAction(
+    DiscordStatusSnapshot? current,
+    String action,
+  ) {
+    if (current == null) return null;
+    switch (action) {
+      case 'toggle_mute':
+        final nextMuted = !current.muted;
+        return current.copyWith(
+          muted: nextMuted,
+          deafened: (!nextMuted && current.deafened) ? false : current.deafened,
+        );
+      case 'toggle_deaf':
+        final nextDeaf = !current.deafened;
+        return current.copyWith(
+          deafened: nextDeaf,
+          muted: nextDeaf ? true : current.muted,
+        );
+      case 'disconnect':
+        return current.copyWith(
+          inVoiceChannel: false,
+          clearChannelName: true,
+          clearChannelId: true,
+          participants: const [],
+          incomingCall: DiscordIncomingCall.inactive,
+        );
+      case 'accept_call':
+      case 'reject_call':
+        return current.copyWith(
+          incomingCall: DiscordIncomingCall.inactive,
+        );
+      default:
+        return current;
+    }
+  }
+
   Future<void> _sendAction(String action, {String? channelId}) async {
     if (_isSendingAction) return;
     HapticFeedback.mediumImpact();
-    setState(() => _isSendingAction = true);
+    _stopPolling();
+    final previousStatus = _status;
+    final optimisticStatus = _applyOptimisticAction(previousStatus, action);
+    _stateEpoch++;
+
+    setState(() {
+      _isSendingAction = true;
+      _errorMessage = null;
+      if (optimisticStatus != null) {
+        _status = optimisticStatus;
+      }
+    });
+
+    bool succeeded = false;
     try {
       final res = await widget.controlClient.sendDiscordAction(
         action,
@@ -125,19 +176,39 @@ class _DiscordScreenState extends State<DiscordScreen>
       );
       final status = res['status'] as String?;
       if (status == 'SUCCESS') {
+        succeeded = true;
         final data = res['data'] as Map<String, dynamic>? ?? const {};
+        if (mounted && _status != null) {
+          setState(() {
+            _status = _status!.copyWith(
+              muted: data['mute'] is bool ? data['mute'] as bool : _status!.muted,
+              deafened:
+                  data['deaf'] is bool ? data['deaf'] as bool : _status!.deafened,
+              inVoiceChannel: data['disconnected'] == true
+                  ? false
+                  : _status!.inVoiceChannel,
+              clearChannelName: data['disconnected'] == true,
+              clearChannelId: data['disconnected'] == true,
+              participants: data['disconnected'] == true
+                  ? const []
+                  : _status!.participants,
+            );
+          });
+        }
         final msg = data['message'] as String?;
         if (mounted && msg != null && msg.isNotEmpty) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               backgroundColor: const Color(0xFF1E2436),
               content: Text(msg, style: const TextStyle(color: Colors.white)),
-              duration: const Duration(milliseconds: 1400),
+              duration: const Duration(milliseconds: 1600),
             ),
           );
         }
-        await _fetchStatus();
       } else if (mounted) {
+        setState(() {
+          _status = previousStatus;
+        });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             backgroundColor: const Color(0xFFEF4444),
@@ -152,14 +223,18 @@ class _DiscordScreenState extends State<DiscordScreen>
       }
     } catch (e) {
       if (mounted) {
+        setState(() {
+          _status = previousStatus;
+          _errorMessage = e
+              .toString()
+              .replaceAll('NetworkConnectionException: ', '')
+              .replaceAll('Exception: ', '');
+        });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             backgroundColor: const Color(0xFFEF4444),
             content: Text(
-              e
-                  .toString()
-                  .replaceAll('NetworkConnectionException: ', '')
-                  .replaceAll('Exception: ', ''),
+              _errorMessage!,
               style: const TextStyle(
                   color: Colors.white, fontWeight: FontWeight.w600),
             ),
@@ -170,6 +245,12 @@ class _DiscordScreenState extends State<DiscordScreen>
     } finally {
       if (mounted) {
         setState(() => _isSendingAction = false);
+        if (succeeded) {
+          await _fetchStatus(force: true);
+        }
+        if (mounted) {
+          _startPolling();
+        }
       }
     }
   }
@@ -344,6 +425,10 @@ class _DiscordScreenState extends State<DiscordScreen>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    if (_errorMessage != null) ...[
+                      _buildInlineErrorBanner(_errorMessage!),
+                      const SizedBox(height: 10),
+                    ],
                     if (showIncomingBanner) ...[
                       _buildIncomingCallBanner(snap.incomingCall),
                       const SizedBox(height: 10),
@@ -372,6 +457,10 @@ class _DiscordScreenState extends State<DiscordScreen>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (_errorMessage != null) ...[
+                  _buildInlineErrorBanner(_errorMessage!),
+                  const SizedBox(height: 10),
+                ],
                 if (showIncomingBanner) ...[
                   _buildIncomingCallBanner(snap.incomingCall),
                   const SizedBox(height: 12),
@@ -383,6 +472,37 @@ class _DiscordScreenState extends State<DiscordScreen>
         ),
         _buildPortraitThumbControls(snap),
       ],
+    );
+  }
+
+  /// Aviso compacto cuando falla temporalmente la comunicación sin romper la pantalla.
+  Widget _buildInlineErrorBanner(String message) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFEF4444).withOpacity(0.14),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFEF4444).withOpacity(0.45)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.wifi_off_rounded,
+              color: Color(0xFFFCA5A5), size: 18),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Color(0xFFFECACA),
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 

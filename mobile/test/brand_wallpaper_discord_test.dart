@@ -186,5 +186,55 @@ void main() {
       expect(activeCall.callerName, equals('Sofía'));
       expect(activeCall.channelId, equals('dm-999'));
     });
+
+    test('Tolera IDs numéricos/nulos y copyWith aplica actualizaciones optimistas limpias',
+        () {
+      final snap = DiscordStatusSnapshot.fromMap({
+        'discord_running': true,
+        'rpc_connected': true,
+        'rpc_configured': true,
+        'mute': false,
+        'deaf': false,
+        'in_voice_channel': true,
+        'channel_name': 'Sala 1',
+        'channel_id': 987654321,
+        'participants': [
+          {
+            'id': 101,
+            'name': 'Ana',
+            'speaking': true,
+            'muted': false,
+            'deafened': false,
+          },
+        ],
+        'incoming_call': {
+          'active': true,
+          'caller_name': 'Carlos',
+          'channel_id': 555666,
+        },
+      });
+
+      expect(snap.channelId, equals('987654321'));
+      expect(snap.participants.first.id, equals('101'));
+      expect(snap.incomingCall.channelId, equals('555666'));
+
+      final deafened = snap.copyWith(deafened: true, muted: true);
+      expect(deafened.deafened, isTrue);
+      expect(deafened.muted, isTrue);
+      expect(deafened.channelName, equals('Sala 1'));
+
+      final disconnected = deafened.copyWith(
+        inVoiceChannel: false,
+        clearChannelName: true,
+        clearChannelId: true,
+        participants: const [],
+        incomingCall: DiscordIncomingCall.inactive,
+      );
+      expect(disconnected.inVoiceChannel, isFalse);
+      expect(disconnected.channelName, isNull);
+      expect(disconnected.channelId, isNull);
+      expect(disconnected.participants, isEmpty);
+      expect(disconnected.incomingCall.active, isFalse);
+    });
   });
 }

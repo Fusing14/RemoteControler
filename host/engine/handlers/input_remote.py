@@ -282,13 +282,17 @@ def execute_keyboard_key(key: str) -> Dict[str, Any]:
     vk_combo = ALLOWED_SPECIAL_KEYS[clean_key]
 
     if sys.platform == "win32":
+        u32 = ctypes.windll.user32
+        u32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
+        u32.MapVirtualKeyW.restype = wintypes.UINT
         events: List[_INPUT] = []
-        # Pulsar todas las teclas en orden (ej. Ctrl -> C)
+        # Pulsar todas las teclas en orden (ej. Ctrl -> C) con ScanCode real
         for vk in vk_combo:
+            scan = int(u32.MapVirtualKeyW(int(vk), 0) or 0)
             down = _INPUT()
             down.type = INPUT_KEYBOARD
             down.union.ki.wVk = vk
-            down.union.ki.wScan = 0
+            down.union.ki.wScan = scan
             down.union.ki.dwFlags = 0
             down.union.ki.time = 0
             down.union.ki.dwExtraInfo = 0
@@ -296,10 +300,11 @@ def execute_keyboard_key(key: str) -> Dict[str, Any]:
 
         # Soltar en orden inverso (ej. C -> Ctrl)
         for vk in reversed(vk_combo):
+            scan = int(u32.MapVirtualKeyW(int(vk), 0) or 0)
             up = _INPUT()
             up.type = INPUT_KEYBOARD
             up.union.ki.wVk = vk
-            up.union.ki.wScan = 0
+            up.union.ki.wScan = scan
             up.union.ki.dwFlags = KEYEVENTF_KEYUP
             up.union.ki.time = 0
             up.union.ki.dwExtraInfo = 0

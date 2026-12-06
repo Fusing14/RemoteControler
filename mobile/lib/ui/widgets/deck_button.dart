@@ -22,8 +22,7 @@ class DeckButton extends StatefulWidget {
   State<DeckButton> createState() => _DeckButtonState();
 }
 
-class _DeckButtonState extends State<DeckButton>
-    with SingleTickerProviderStateMixin {
+class _DeckButtonState extends State<DeckButton> {
   bool _isPressed = false;
   bool _isLoading = false;
   bool _isError = false;

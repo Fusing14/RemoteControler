@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -211,8 +210,9 @@ class _AppsScreenState extends State<AppsScreen> {
     final webUrlCtrl = TextEditingController();
     String? webError;
 
-    await showModalBottomSheet<void>(
-      context: context,
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
       isScrollControlled: true,
       backgroundColor: const Color(0xFF11141C),
       shape: const RoundedRectangleBorder(
@@ -569,6 +569,10 @@ class _AppsScreenState extends State<AppsScreen> {
         );
       },
     );
+    } finally {
+      webNameCtrl.dispose();
+      webUrlCtrl.dispose();
+    }
   }
 
   Widget _webPresetChip(

@@ -12,7 +12,6 @@ APIs utilizadas:
 import sys
 import ctypes
 from ctypes import wintypes
-from typing import Optional
 
 from host.engine.contracts.commands import PowerAction, PowerPayload
 

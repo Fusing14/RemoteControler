@@ -243,6 +243,52 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
   - Re-ejecución completa de auditoría AST/seguridad (**OK**), `py_compile` (**65/65 OK**), `pytest tests` (**147/147 passed**), parseo AST Dart (**40/40 OK**), `dart analyze` (**0 issues**) y 9 suites de `mobile/test/` (**46/46 passed**).
   - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
 
+---
+
+## 11. Auditoría y Reparación Integral de Discord + Optimización y Limpieza Global (Sin Alterar Diseño ni Funciones)
+
+### 11.1 Reparación Integral del Controlador de Discord (Host + GUI + Mobile)
+1. **Cliente Persistente Discord Local IPC / OAuth2 Real (`host/engine/handlers/discord_rpc.py`, `host/core/audit/logger.py`):**
+   - **Framing Binario y Seguridad Win32 64-bit:** Prototipos explícitos `argtypes`/`restype` en `kernel32` (`CreateFileW`, `WaitNamedPipeW`, `WriteFile`, `ReadFile`, `PeekNamedPipe`, `CloseHandle`) para evitar truncamiento de `HANDLE` de 64 bits; lectura exacta en bucle (`_pipe_read_exact_win32`) contra tramas fragmentadas; respuesta automática `IPC_OP_PING` -> `IPC_OP_PONG`; emparejamiento estricto por `nonce`; cierre limpio con `IPC_OP_CLOSE` y reconexión automática transparente si Discord se reinicia.
+   - **Flujo OAuth2 Real + DPAPI + Auto-Refresh:** Implementado `authorize_discord_rpc()` (`HANDSHAKE` -> `AUTHORIZE` con scopes `rpc`, `rpc.voice.read`, `rpc.voice.write` -> `exchange_oauth2_code()` -> `AUTHENTICATE`), almacenamiento cifrado con **Windows DPAPI** de `client_id`, `client_secret`, `access_token`, `refresh_token`, `expires_at` y `redirect_uri`, borrado seguro con sobrescritura de ceros y refresco silencioso automático (`refresh_oauth2_token()`) cuando el token caduca. Ampliada la redacción en `host/core/audit/logger.py` para `access_token`, `refresh_token` y `client_secret`.
+   - **Eventos en Tiempo Real y Estado Preciso (`DiscordRpcClient`):** Sesión persistente thread-safe que suscribe `VOICE_SETTINGS_UPDATE`, `VOICE_CHANNEL_SELECT`, `NOTIFICATION_CREATE` y dinámicamente `VOICE_STATE_CREATE`, `VOICE_STATE_UPDATE`, `VOICE_STATE_DELETE`, `SPEAKING_START` y `SPEAKING_STOP` por canal activo. Las notificaciones de texto normales se filtran estrictamente para que `incoming_call.active` solo sea `True` ante llamadas entrantes reales (con TTL automático de `45s`).
+   - **Acciones Fiables y Fallback Real:** `SET_VOICE_SETTINGS` envía únicamente el campo modificado (`{"mute": ...}` o `{"deaf": ...}`) respetando la semántica nativa de Discord (desmutear estando ensordecido desactiva `deaf` sin re-ensordecer); `accept_call` y `reject_call` exigen una llamada entrante activa real; el fallback sin RPC (`_send_discord_fallback_hotkey`) utiliza `VK_LCONTROL`/`VK_LSHIFT` + `MapVirtualKeyW` (ScanCodes reales de hardware) y enfoque reversible seguro de la ventana visible de Discord sin usar jamás `shell=True`.
+2. **Panel de Configuración y Estado Vivo en GUI del Host (`host/ui/gui.py`):**
+   - Añadido indicador en vivo **Discord RPC** en la tarjeta de Servidor (`Conectado (RPC Vivo)`, `Configurado`, `Sin configurar (Modo Atajos)`) y diálogo modal **Configurar Discord RPC** para introducir credenciales, cifrarlas con DPAPI, lanzar la autorización OAuth2 nativa en segundo plano y cerrar limpiamente el pipe IPC al salir (`disconnect_discord_rpc()`).
+3. **Sincronización Móvil Sin Condiciones de Carrera (`discord_screen.dart`, `control_client.dart`, `remote_models.dart`):**
+   - Añadido `DiscordStatusSnapshot.copyWith(...)` y parseo tolerante a IDs numéricos en `remote_models.dart`.
+   - En `discord_screen.dart`: control por generación monotónica (`_stateEpoch`) y pausa de polling durante acciones para impedir que respuestas previas sobrescriban pulsaciones recientes; actualización optimista inmediata con reconciliación y rollback automático en caso de error; banner compacto de error temporal sin romper la pantalla ni el banner condicional estricto de llamada entrante.
+   - En `control_client.dart`: cierre real del `WebSocketChannel` en `_cleanupConnection()`, comprobación de `_isDisposed` tras `await channel.ready` y cola FIFO completa (`_fifoPendingCompleters`) para respuestas sin `command_id`.
+
+### 11.2 Limpieza Global, Optimización y Caza de Bugs (Sin Alterar Diseño ni Funciones)
+- **Host (`host/`):**
+  - `screen.py`: Acotada `_LAST_FRAME_CACHE` (máximo 8 entradas con bloqueo thread-safe) para evitar crecimiento indefinido de RAM.
+  - `mouse.py`: Añadidos prototipos 64-bit (`OpenInputDesktop`, `SetThreadDesktop`, `CloseDesktop`) en `_sync_input_desktop`.
+  - `input_remote.py`: Poblado `wScan = MapVirtualKeyW(vk, 0)` en `execute_keyboard_key`.
+  - `system_monitor.py`: Añadido `CREATE_NO_WINDOW` en consultas `nvidia-smi`/`powershell.exe` y sincronización completa con `_gpu_lock`.
+  - Eliminados todos los imports sin usar en `apps.py`, `audio_mixer.py`, `dispatcher.py`, `gui.py`, `main.py`, `media.py`, `network_utils.py`, `power.py`, `process_manager.py`, `screen.py` y `tls_pinning.py`.
+- **Móvil (`mobile/lib/`):**
+  - `camera_viewer_screen.dart`: Añadido `WidgetsBindingObserver` (pausa automática en `paused`/`inactive`/`hidden`) y guarda `_isLoopRunning` contra bucles duplicados.
+  - `screen_viewer_screen.dart`: Añadida guarda `_isLoopRunning` contra bucles concurrentes en transiciones rápidas de ciclo de vida.
+  - `deck_screen.dart`: Prevenida fuga de `RemoteControlClient` si el widget se desmonta durante `_initControlClient`, cancelación previa de `_micStreamSub` en `_startMic`, y `dispose()` garantizado de `passwordController` y `urlController`.
+  - `apps_screen.dart`, `hosts_manager_screen.dart`, `scanner_screen.dart`: `dispose()` garantizado de todos los `TextEditingController` locales de diálogos/hojas modales y verificación `mounted` tras `await` en `scanner_screen.dart`.
+  - `games_screen.dart`: Protección contra `game_id` nulo o no-String en `_launchGame`.
+  - `audio_mixer_screen.dart`: Guardia `mounted` dentro de los callbacks `Timer` de debounce.
+  - `deck_button.dart`: Retirado mixin sin usar `SingleTickerProviderStateMixin`.
+  - Eliminados imports sin usar `dart:async` en `apps_screen.dart`, `camera_viewer_screen.dart`, `games_screen.dart`, `hosts_manager_screen.dart` e `input_pad_screen.dart`.
+
+### 11.3 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
+- **Tests ampliados:** `tests/test_discord_rpc.py` (+6 tests cubriendo framing binario IPC, DPAPI + redacción de secretos, flujo OAuth2 `AUTHORIZE` completo, eventos `SPEAKING_START`/`SPEAKING_STOP`/`VOICE_STATE_*`/`NOTIFICATION_CREATE`, guardias estrictas de `accept_call`/`reject_call` y fallback) y `mobile/test/brand_wallpaper_discord_test.dart` (+1 test de IDs numéricos y `copyWith` optimista).
+- **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
+  - `py_compile`: **65/65 módulos Python compilados sin errores**.
+  - Auditoría AST Zero-Trust: **0** llamadas con `shell=True`, **0** `os.system()`, **0** imports sin usar en `host/`, **0** `TODO` y **0** APIs incompatibles con Flutter 3.19.
+  - `pytest tests -v`: **153/153 tests en verde**.
+  - Parseo AST Dart (`dart format --output=none`), `dart analyze` (**0 issues**) y **9 suites en `mobile/test/`**: **47/47 tests en verde**.
+  - Modificaciones realizadas durante la Vuelta 1: **0 líneas**.
+- **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
+  - Re-ejecución completa de `py_compile` (**65/65 OK**), auditoría AST/seguridad y contratos (**27/27 comandos alineados, 0 violaciones**), `pytest tests -v` (**153/153 passed**), parseo AST Dart (**OK**), `dart analyze` (**0 issues**) y 9 suites de `mobile/test/` (**47/47 passed**).
+  - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
+
 
 
 

@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../transport/control_client.dart';
@@ -76,10 +75,11 @@ class _GamesScreenState extends State<GamesScreen> {
   }
 
   Future<void> _launchGame(Map<String, dynamic> game) async {
-    final gameId = game['game_id'] as String;
-    final platform = (game['platform'] as String?)?.toLowerCase() ?? 'steam';
-    final gameName = game['name'] as String? ?? 'Juego';
-    final cardId = game['id'] as String? ?? gameId;
+    final gameId = (game['game_id']?.toString() ?? '').trim();
+    if (gameId.isEmpty) return;
+    final platform = game['platform']?.toString().toLowerCase() ?? 'steam';
+    final gameName = game['name']?.toString() ?? 'Juego';
+    final cardId = game['id']?.toString() ?? gameId;
 
     setState(() => _launchingGameId = cardId);
 

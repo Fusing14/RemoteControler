@@ -6,7 +6,6 @@ Principio rector: Cero subshells. Los eventos se inyectan a nivel de hardware/ke
 import sys
 import ctypes
 from ctypes import wintypes
-from typing import Optional
 
 from host.engine.contracts.commands import MediaAction, MediaPayload
 

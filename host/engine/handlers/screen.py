@@ -7,15 +7,18 @@ import base64
 import hashlib
 import io
 import logging
+import threading
 import time
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List
 
-from host.engine.handlers.mouse import make_process_dpi_aware, execute_mouse_click
+from host.engine.handlers.mouse import make_process_dpi_aware
 
 logger = logging.getLogger("RemoteControler.ScreenHandler")
 
-# Caché ligera de último frame por configuración para evitar recomprimir frames estáticos (ahorro de CPU)
+# Caché acotada de último frame por configuración para evitar recomprimir frames estáticos (ahorro de CPU/RAM)
+_LAST_FRAME_CACHE_LOCK = threading.Lock()
 _LAST_FRAME_CACHE: Dict[str, Dict[str, Any]] = {}
+_MAX_FRAME_CACHE_ENTRIES = 8
 
 
 class ScreenCaptureError(Exception):
@@ -121,18 +124,23 @@ def capture_screen_jpeg(
     frame_digest = hashlib.blake2b(raw_bytes[::4], digest_size=16).hexdigest()
     now_ts = time.monotonic()
 
-    cached = _LAST_FRAME_CACHE.get(cache_key)
+    with _LAST_FRAME_CACHE_LOCK:
+        cached = _LAST_FRAME_CACHE.get(cache_key)
     if cached and cached.get("digest") == frame_digest and (now_ts - cached.get("ts", 0.0)) < 2.0:
         b64_frame = cached["b64_frame"]
     else:
         buffer = io.BytesIO()
         img.save(buffer, format="JPEG", quality=quality, optimize=False)
         b64_frame = base64.b64encode(buffer.getvalue()).decode("ascii")
-        _LAST_FRAME_CACHE[cache_key] = {
-            "digest": frame_digest,
-            "b64_frame": b64_frame,
-            "ts": now_ts,
-        }
+        with _LAST_FRAME_CACHE_LOCK:
+            if len(_LAST_FRAME_CACHE) >= _MAX_FRAME_CACHE_ENTRIES and cache_key not in _LAST_FRAME_CACHE:
+                oldest_key = min(_LAST_FRAME_CACHE, key=lambda k: _LAST_FRAME_CACHE[k].get("ts", 0.0))
+                _LAST_FRAME_CACHE.pop(oldest_key, None)
+            _LAST_FRAME_CACHE[cache_key] = {
+                "digest": frame_digest,
+                "b64_frame": b64_frame,
+                "ts": now_ts,
+            }
 
     return {
         "frame": b64_frame,

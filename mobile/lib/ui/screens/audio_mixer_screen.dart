@@ -110,7 +110,11 @@ class _AudioMixerScreenState extends State<AudioMixerScreen> {
     } else {
       _debounceTimers['__master__'] = Timer(
         const Duration(milliseconds: 70),
-        () => _sendMasterUpdate(volume: _masterVolume, mute: _masterMuted),
+        () {
+          if (mounted) {
+            _sendMasterUpdate(volume: _masterVolume, mute: _masterMuted);
+          }
+        },
       );
     }
   }
@@ -168,8 +172,12 @@ class _AudioMixerScreenState extends State<AudioMixerScreen> {
     } else {
       _debounceTimers[key] = Timer(
         const Duration(milliseconds: 70),
-        () => _sendSessionUpdate(updated,
-            volume: updated.volume, mute: updated.muted),
+        () {
+          if (mounted) {
+            _sendSessionUpdate(updated,
+                volume: updated.volume, mute: updated.muted);
+          }
+        },
       );
     }
   }

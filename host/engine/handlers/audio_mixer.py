@@ -7,7 +7,7 @@ segura en hilos de trabajo (asyncio.to_thread).
 from contextlib import contextmanager
 import logging
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 logger = logging.getLogger("RemoteControler.AudioMixer")
 

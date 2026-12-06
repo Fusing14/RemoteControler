@@ -78,6 +78,7 @@ def _probe_nvidia_gpu() -> Optional[Dict[str, Any]]:
             capture_output=True,
             text=True,
             timeout=1.5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if proc.returncode != 0 or not proc.stdout.strip():
             return None
@@ -122,6 +123,7 @@ def _probe_windows_generic_gpu() -> Dict[str, Any]:
         }
 
     now = time.monotonic()
+    need_name_probe = False
     with _gpu_lock:
         # Limitar consultas PowerShell a 1 vez cada 4 segundos para mantener CPU mínima
         if _gpu_name_probed and (now - _last_wmi_gpu_poll) < 4.0:
@@ -133,13 +135,18 @@ def _probe_windows_generic_gpu() -> Dict[str, Any]:
                 "vram_total_mb": None,
             }
         _last_wmi_gpu_poll = now
+        if not _gpu_name_probed:
+            _gpu_name_probed = True
+            need_name_probe = True
 
+    no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    probed_name: Optional[str] = None
+    probed_usage: Optional[float] = None
     try:
         from host.core.security.path_security import resolve_system_binary
         ps_bin = resolve_system_binary("powershell.exe")
 
-        if not _gpu_name_probed:
-            _gpu_name_probed = True
+        if need_name_probe:
             try:
                 res_name = subprocess.run(
                     [
@@ -152,9 +159,10 @@ def _probe_windows_generic_gpu() -> Dict[str, Any]:
                     capture_output=True,
                     text=True,
                     timeout=1.8,
+                    creationflags=no_window,
                 )
                 if res_name.returncode == 0 and res_name.stdout.strip():
-                    _gpu_cache_name = res_name.stdout.strip().splitlines()[0].strip()
+                    probed_name = res_name.stdout.strip().splitlines()[0].strip()
             except Exception:
                 pass
 
@@ -170,19 +178,28 @@ def _probe_windows_generic_gpu() -> Dict[str, Any]:
                 capture_output=True,
                 text=True,
                 timeout=1.8,
+                creationflags=no_window,
             )
             if res_usage.returncode == 0 and res_usage.stdout.strip():
                 raw_val = res_usage.stdout.strip().replace(",", ".")
                 val = max(0.0, min(100.0, float(raw_val)))
-                _last_wmi_gpu_usage = round(val, 1)
+                probed_usage = round(val, 1)
         except Exception:
             pass
     except Exception:
         pass
 
+    with _gpu_lock:
+        if probed_name is not None:
+            _gpu_cache_name = probed_name
+        if probed_usage is not None:
+            _last_wmi_gpu_usage = probed_usage
+        cached_name = _gpu_cache_name
+        cached_usage = _last_wmi_gpu_usage
+
     return {
-        "name": _gpu_cache_name,
-        "usage_percent": _last_wmi_gpu_usage,
+        "name": cached_name,
+        "usage_percent": cached_usage,
         "temp_c": None,
         "vram_used_mb": None,
         "vram_total_mb": None,
