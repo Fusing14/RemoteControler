@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import '../../crypto/key_manager.dart';
 import '../../services/favorite_apps_service.dart';
 import '../../transport/control_client.dart';
+import '../widgets/app_background.dart';
+import '../widgets/brand_icon.dart';
 
 /// Pantalla para listar y gestionar aplicaciones y webs en el PC:
 /// Pestaña 1: Instaladas (PRIMER APARTADO: "Mis Aplicaciones • Acceso Rápido" con Apps Win32/UWP y Páginas Web + catálogo completo).
@@ -34,9 +36,12 @@ class _AppsScreenState extends State<AppsScreen> {
     storage: widget.storage ?? MemorySecureStorageAdapter(),
   );
 
-  // Estado Apartado 1: Mis Aplicaciones / Acceso Rápido (Apps + Webs)
+  // Estado Apartado 1: Mis Aplicaciones / Acceso Rápido (Apps + Webs) + Modo Selección
   List<FavoriteApp> _favoriteApps = [];
   bool _isLoadingFavorites = true;
+  final Set<String> _selectedFavoriteKeys = {};
+
+  bool get _isSelectionMode => _selectedFavoriteKeys.isNotEmpty;
 
   // Estado Pestaña 1: Instaladas
   List<Map<String, dynamic>> _apps = [];
@@ -145,61 +150,58 @@ class _AppsScreenState extends State<AppsScreen> {
     }
   }
 
-  Future<void> _removeFavoriteApp(FavoriteApp fav) async {
-    final updated = await _favoritesService.removeFavorite(
-      widget.hostId,
-      appId: fav.appId,
-      name: fav.name,
-      targetPath: fav.targetPath,
-      url: fav.url,
-    );
+  void _toggleFavoriteSelection(FavoriteApp fav) {
+    HapticFeedback.mediumImpact();
+    setState(() {
+      if (_selectedFavoriteKeys.contains(fav.uniqueKey)) {
+        _selectedFavoriteKeys.remove(fav.uniqueKey);
+      } else {
+        _selectedFavoriteKeys.add(fav.uniqueKey);
+      }
+    });
+  }
+
+  void _cancelSelectionMode() {
+    if (_selectedFavoriteKeys.isNotEmpty) {
+      setState(() => _selectedFavoriteKeys.clear());
+    }
+  }
+
+  Future<void> _deleteSelectedFavorites() async {
+    if (_selectedFavoriteKeys.isEmpty) return;
+    final toRemove = _favoriteApps
+        .where((f) => _selectedFavoriteKeys.contains(f.uniqueKey))
+        .toList();
+
+    List<FavoriteApp> updated = _favoriteApps;
+    for (final fav in toRemove) {
+      updated = await _favoritesService.removeFavorite(
+        widget.hostId,
+        appId: fav.appId,
+        name: fav.name,
+        targetPath: fav.targetPath,
+        url: fav.url,
+      );
+    }
+
     HapticFeedback.lightImpact();
     if (mounted) {
-      setState(() => _favoriteApps = updated);
+      setState(() {
+        _favoriteApps = updated;
+        _selectedFavoriteKeys.clear();
+      });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: const Color(0xFF334155),
           content: Text(
-            '"${fav.name}" quitada del Acceso Rápido.',
+            toRemove.length == 1
+                ? '"${toRemove.first.name}" eliminada de Acceso Rápido.'
+                : '${toRemove.length} accesos eliminados de Acceso Rápido.',
             style: const TextStyle(color: Colors.white),
           ),
           duration: const Duration(seconds: 2),
         ),
       );
-    }
-  }
-
-  Future<void> _confirmRemoveFavorite(FavoriteApp fav) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF161A23),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text(
-          'Quitar de Acceso Rápido',
-          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-        ),
-        content: Text(
-          '¿Deseas quitar "${fav.name}" de tu panel de Acceso Rápido?',
-          style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child:
-                const Text('Cancelar', style: TextStyle(color: Colors.white54)),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFEF4444)),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Quitar', style: TextStyle(color: Colors.white)),
-          ),
-        ],
-      ),
-    );
-    if (confirmed == true) {
-      await _removeFavoriteApp(fav);
     }
   }
 
@@ -930,85 +932,119 @@ class _AppsScreenState extends State<AppsScreen> {
         return DefaultTabController(
           length: 2,
           initialIndex: safeInitialIndex,
-          child: Scaffold(
-            backgroundColor: const Color(0xFF090A0F),
-            appBar: isLandscape
-                // EN HORIZONTAL: Una única barra ultrafina (42px) integrando pestañas + recarga
-                ? AppBar(
-                    backgroundColor: const Color(0xFF11141C),
-                    elevation: 0,
-                    toolbarHeight: 42,
-                    titleSpacing: 0,
-                    title: const TabBar(
-                      indicatorColor: Color(0xFF6366F1),
-                      indicatorWeight: 2.5,
-                      labelColor: Colors.white,
-                      unselectedLabelColor: Color(0xFF94A3B8),
-                      labelStyle:
-                          TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
-                      tabs: [
-                        Tab(height: 38, text: 'Instaladas y Webs'),
-                        Tab(height: 38, text: 'Abiertas (Procesos)'),
-                      ],
-                    ),
-                    actions: [
-                      IconButton(
-                        icon: const Icon(Icons.refresh,
-                            color: Colors.white70, size: 20),
-                        tooltip: 'Recargar',
-                        onPressed: () {
-                          _loadInstalledApps();
-                          _loadRunningApps();
-                        },
+          child: AppBackground(
+            child: Scaffold(
+              backgroundColor: Colors.transparent,
+              appBar: _isSelectionMode
+                  ? AppBar(
+                      backgroundColor: const Color(0xFF1B1F30),
+                      elevation: 0,
+                      toolbarHeight: isLandscape ? 44 : 56,
+                      leading: IconButton(
+                        icon: const Icon(Icons.close_rounded,
+                            color: Colors.white),
+                        tooltip: 'Cancelar selección',
+                        onPressed: _cancelSelectionMode,
                       ),
-                    ],
-                  )
-                // EN VERTICAL: Barra estándar con pestañas claras
-                : AppBar(
-                    backgroundColor: const Color(0xFF11141C),
-                    elevation: 0,
-                    title: const Text(
-                      'Aplicaciones y Webs',
-                      style: TextStyle(
-                          fontSize: 16,
+                      title: Text(
+                        '${_selectedFavoriteKeys.length} seleccionada(s)',
+                        style: const TextStyle(
+                          fontSize: 15,
                           fontWeight: FontWeight.bold,
-                          color: Colors.white),
-                    ),
-                    bottom: const TabBar(
-                      indicatorColor: Color(0xFF6366F1),
-                      indicatorWeight: 3,
-                      labelColor: Colors.white,
-                      unselectedLabelColor: Color(0xFF94A3B8),
-                      labelStyle:
-                          TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                      tabs: [
-                        Tab(
-                          icon: Icon(Icons.apps_rounded, size: 20),
-                          text: 'Instaladas (Abrir)',
+                          color: Colors.white,
                         ),
-                        Tab(
-                          icon: Icon(Icons.view_carousel_rounded, size: 20),
-                          text: 'Abiertas (Cerrar)',
+                      ),
+                      actions: [
+                        IconButton(
+                          icon: const Icon(Icons.delete_outline_rounded,
+                              color: Color(0xFFEF4444), size: 24),
+                          tooltip: 'Eliminar seleccionadas',
+                          onPressed: _deleteSelectedFavorites,
                         ),
                       ],
-                    ),
-                    actions: [
-                      IconButton(
-                        icon: const Icon(Icons.refresh, color: Colors.white70),
-                        tooltip: 'Recargar aplicaciones y procesos',
-                        onPressed: () {
-                          _loadInstalledApps();
-                          _loadRunningApps();
-                        },
-                      ),
-                    ],
-                  ),
-            body: SafeArea(
-              child: TabBarView(
-                children: [
-                  _buildInstalledTab(isLandscape: isLandscape),
-                  _buildRunningTab(isLandscape: isLandscape),
-                ],
+                    )
+                  : isLandscape
+                      // EN HORIZONTAL: Una única barra ultrafina (42px) integrando pestañas + recarga
+                      ? AppBar(
+                          backgroundColor:
+                              const Color(0xFF11141C).withOpacity(0.92),
+                          elevation: 0,
+                          toolbarHeight: 42,
+                          titleSpacing: 0,
+                          title: const TabBar(
+                            indicatorColor: Color(0xFF6366F1),
+                            indicatorWeight: 2.5,
+                            labelColor: Colors.white,
+                            unselectedLabelColor: Color(0xFF94A3B8),
+                            labelStyle: TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 12.5),
+                            tabs: [
+                              Tab(height: 38, text: 'Instaladas y Webs'),
+                              Tab(height: 38, text: 'Abiertas (Procesos)'),
+                            ],
+                          ),
+                          actions: [
+                            IconButton(
+                              icon: const Icon(Icons.refresh,
+                                  color: Colors.white70, size: 20),
+                              tooltip: 'Recargar',
+                              onPressed: () {
+                                _loadInstalledApps();
+                                _loadRunningApps();
+                              },
+                            ),
+                          ],
+                        )
+                      // EN VERTICAL: Barra estándar con pestañas claras
+                      : AppBar(
+                          backgroundColor:
+                              const Color(0xFF11141C).withOpacity(0.92),
+                          elevation: 0,
+                          title: const Text(
+                            'Aplicaciones y Webs',
+                            style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white),
+                          ),
+                          bottom: const TabBar(
+                            indicatorColor: Color(0xFF6366F1),
+                            indicatorWeight: 3,
+                            labelColor: Colors.white,
+                            unselectedLabelColor: Color(0xFF94A3B8),
+                            labelStyle: TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 13),
+                            tabs: [
+                              Tab(
+                                icon: Icon(Icons.apps_rounded, size: 20),
+                                text: 'Instaladas (Abrir)',
+                              ),
+                              Tab(
+                                icon:
+                                    Icon(Icons.view_carousel_rounded, size: 20),
+                                text: 'Abiertas (Cerrar)',
+                              ),
+                            ],
+                          ),
+                          actions: [
+                            IconButton(
+                              icon: const Icon(Icons.refresh,
+                                  color: Colors.white70),
+                              tooltip: 'Recargar aplicaciones y procesos',
+                              onPressed: () {
+                                _loadInstalledApps();
+                                _loadRunningApps();
+                              },
+                            ),
+                          ],
+                        ),
+              body: SafeArea(
+                child: TabBarView(
+                  children: [
+                    _buildInstalledTab(isLandscape: isLandscape),
+                    _buildRunningTab(isLandscape: isLandscape),
+                  ],
+                ),
               ),
             ),
           ),
@@ -1035,9 +1071,9 @@ class _AppsScreenState extends State<AppsScreen> {
               child: Container(
                 padding: EdgeInsets.fromLTRB(
                     14, isLandscape ? 8 : 12, 14, isLandscape ? 8 : 12),
-                decoration: const BoxDecoration(
-                  color: Color(0xFF0E111A),
-                  border: Border(
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0E111A).withOpacity(0.84),
+                  border: const Border(
                     bottom: BorderSide(color: Color(0xFF1E2230)),
                   ),
                 ),
@@ -1145,54 +1181,75 @@ class _AppsScreenState extends State<AppsScreen> {
                         itemBuilder: (_, idx) {
                           final fav = _favoriteApps[idx];
                           final isLaunching = _launchingKey == fav.uniqueKey;
-                          final accent = fav.isWeb
-                              ? const Color(0xFF0EA5E9)
-                              : const Color(0xFFF59E0B);
+                          final isSelected =
+                              _selectedFavoriteKeys.contains(fav.uniqueKey);
+                          final meta = BrandCatalog.resolve(
+                            name: fav.name,
+                            targetPath: fav.targetPath,
+                            url: fav.url,
+                            isWeb: fav.isWeb,
+                          );
+                          final brandColor = Color(meta.primaryColorHex);
 
                           return Material(
-                            color: const Color(0xFF161A23),
-                            borderRadius: BorderRadius.circular(12),
+                            color: isSelected
+                                ? const Color(0xFF261C2E)
+                                : const Color(0xFF161A23).withOpacity(0.92),
+                            borderRadius: BorderRadius.circular(14),
                             child: InkWell(
-                              borderRadius: BorderRadius.circular(12),
+                              borderRadius: BorderRadius.circular(14),
                               onTap: isLaunching
                                   ? null
-                                  : () => _launchFavoriteItem(fav),
-                              onLongPress: () => _confirmRemoveFavorite(fav),
-                              child: Container(
+                                  : () {
+                                      if (_isSelectionMode) {
+                                        _toggleFavoriteSelection(fav);
+                                      } else {
+                                        _launchFavoriteItem(fav);
+                                      }
+                                    },
+                              onLongPress: () => _toggleFavoriteSelection(fav),
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 140),
                                 padding: const EdgeInsets.symmetric(
                                     horizontal: 10, vertical: 6),
                                 decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(12),
+                                  borderRadius: BorderRadius.circular(14),
                                   border: Border.all(
-                                    color: accent.withOpacity(0.38),
+                                    color: isSelected
+                                        ? const Color(0xFFEF4444)
+                                        : brandColor.withOpacity(0.38),
+                                    width: isSelected ? 2.0 : 1.1,
                                   ),
                                 ),
                                 child: Row(
                                   children: [
-                                    Container(
-                                      width: 32,
-                                      height: 32,
-                                      decoration: BoxDecoration(
-                                        color: accent.withOpacity(0.15),
-                                        borderRadius: BorderRadius.circular(8),
+                                    if (isLaunching)
+                                      Container(
+                                        width: 36,
+                                        height: 36,
+                                        decoration: BoxDecoration(
+                                          color: brandColor.withOpacity(0.18),
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                        ),
+                                        child: Padding(
+                                          padding: const EdgeInsets.all(8),
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: brandColor,
+                                          ),
+                                        ),
+                                      )
+                                    else
+                                      BrandIcon(
+                                        name: fav.name,
+                                        targetPath: fav.targetPath,
+                                        url: fav.url,
+                                        isWeb: fav.isWeb,
+                                        size: 36,
+                                        borderRadius: 10,
                                       ),
-                                      child: isLaunching
-                                          ? Padding(
-                                              padding: const EdgeInsets.all(7),
-                                              child: CircularProgressIndicator(
-                                                strokeWidth: 2,
-                                                color: accent,
-                                              ),
-                                            )
-                                          : Icon(
-                                              fav.isWeb
-                                                  ? Icons.public_rounded
-                                                  : Icons.rocket_launch_rounded,
-                                              color: accent,
-                                              size: 18,
-                                            ),
-                                    ),
-                                    const SizedBox(width: 8),
+                                    const SizedBox(width: 10),
                                     Expanded(
                                       child: Column(
                                         mainAxisAlignment:
@@ -1207,7 +1264,7 @@ class _AppsScreenState extends State<AppsScreen> {
                                             style: const TextStyle(
                                               color: Colors.white,
                                               fontWeight: FontWeight.bold,
-                                              fontSize: 12.5,
+                                              fontSize: 13,
                                             ),
                                           ),
                                           if (fav.isWeb)
@@ -1218,21 +1275,18 @@ class _AppsScreenState extends State<AppsScreen> {
                                               overflow: TextOverflow.ellipsis,
                                               style: const TextStyle(
                                                 color: Color(0xFF7DD3FC),
-                                                fontSize: 9.5,
+                                                fontSize: 10,
                                               ),
                                             ),
                                         ],
                                       ),
                                     ),
-                                    InkWell(
-                                      borderRadius: BorderRadius.circular(12),
-                                      onTap: () => _removeFavoriteApp(fav),
-                                      child: const Padding(
-                                        padding: EdgeInsets.all(4),
-                                        child: Icon(Icons.close_rounded,
-                                            color: Colors.white38, size: 16),
+                                    if (isSelected)
+                                      const Icon(
+                                        Icons.check_circle_rounded,
+                                        color: Color(0xFFEF4444),
+                                        size: 20,
                                       ),
-                                    ),
                                   ],
                                 ),
                               ),
@@ -1252,7 +1306,7 @@ class _AppsScreenState extends State<AppsScreen> {
               child: Container(
                 padding: EdgeInsets.fromLTRB(
                     14, isLandscape ? 6 : 10, 14, isLandscape ? 6 : 10),
-                color: const Color(0xFF0F1117),
+                color: const Color(0xFF0F1117).withOpacity(0.84),
                 child: TextField(
                   onChanged: (val) =>
                       setState(() => _searchQuery = val.trim()),
@@ -1393,22 +1447,11 @@ class _AppsScreenState extends State<AppsScreen> {
       ),
       child: ListTile(
         contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-        leading: Container(
-          width: 38,
-          height: 38,
-          decoration: BoxDecoration(
-            color: (isStoreApp
-                    ? const Color(0xFF10B981)
-                    : const Color(0xFF6366F1))
-                .withOpacity(0.14),
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Icon(
-            isStoreApp ? Icons.storefront_rounded : Icons.launch_rounded,
-            color:
-                isStoreApp ? const Color(0xFF10B981) : const Color(0xFF6366F1),
-            size: 19,
-          ),
+        leading: BrandIcon(
+          name: appName,
+          targetPath: rawTarget,
+          size: 38,
+          borderRadius: 10,
         ),
         title: Text(
           appName,

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import '../../protocol/remote_models.dart';
 import '../../transport/control_client.dart';
+import '../widgets/app_background.dart';
 
 /// Mezclador de Volumen por Aplicación (estilo Mezclador de Windows).
 /// Diseñado con ergonomía a una mano: Volumen Maestro fijo en la zona del pulgar (parte inferior),
@@ -217,8 +218,9 @@ class _AudioMixerScreenState extends State<AudioMixerScreen> {
       builder: (context, constraints) {
         final isLandscape = constraints.maxWidth > constraints.maxHeight;
 
-        return Scaffold(
-          backgroundColor: const Color(0xFF090A0F),
+        return AppBackground(
+          child: Scaffold(
+            backgroundColor: Colors.transparent,
           body: SafeArea(
             child: Column(
               children: [
@@ -349,6 +351,7 @@ class _AudioMixerScreenState extends State<AudioMixerScreen> {
               ],
             ),
           ),
+        ),
         );
       },
     );

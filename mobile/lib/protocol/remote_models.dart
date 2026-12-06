@@ -232,3 +232,119 @@ class SystemStatsSnapshot {
     return '${kbps.toStringAsFixed(1)} KB/s';
   }
 }
+
+/// Participante individual en una llamada o canal de voz de Discord.
+class DiscordParticipant {
+  final String id;
+  final String name;
+  final bool speaking;
+  final bool muted;
+  final bool deafened;
+
+  const DiscordParticipant({
+    required this.id,
+    required this.name,
+    required this.speaking,
+    required this.muted,
+    required this.deafened,
+  });
+
+  factory DiscordParticipant.fromMap(Map<String, dynamic> map) {
+    return DiscordParticipant(
+      id: (map['id'] as String? ?? '').trim(),
+      name: (map['name'] as String? ?? 'Usuario').trim(),
+      speaking: map['speaking'] == true,
+      muted: map['muted'] == true,
+      deafened: map['deafened'] == true,
+    );
+  }
+}
+
+/// Estado de llamada entrante en Discord (solo active == true cuando alguien está llamando).
+class DiscordIncomingCall {
+  final bool active;
+  final String? callerName;
+  final String? channelId;
+
+  const DiscordIncomingCall({
+    required this.active,
+    this.callerName,
+    this.channelId,
+  });
+
+  static const DiscordIncomingCall inactive = DiscordIncomingCall(active: false);
+
+  factory DiscordIncomingCall.fromMap(Map<String, dynamic>? map) {
+    if (map == null || map['active'] != true) {
+      return DiscordIncomingCall.inactive;
+    }
+    final caller = (map['caller_name'] as String?)?.trim();
+    final chId = (map['channel_id'] as String?)?.trim();
+    if ((caller == null || caller.isEmpty) && (chId == null || chId.isEmpty)) {
+      return DiscordIncomingCall.inactive;
+    }
+    return DiscordIncomingCall(
+      active: true,
+      callerName: (caller != null && caller.isNotEmpty) ? caller : 'Llamada entrante',
+      channelId: chId,
+    );
+  }
+}
+
+/// Instantánea completa de estado del controlador de Discord (`DISCORD_STATUS`).
+class DiscordStatusSnapshot {
+  final bool discordRunning;
+  final bool rpcConnected;
+  final bool rpcConfigured;
+  final bool muted;
+  final bool deafened;
+  final bool inVoiceChannel;
+  final String? channelName;
+  final String? channelId;
+  final List<DiscordParticipant> participants;
+  final DiscordIncomingCall incomingCall;
+  final String? setupHint;
+
+  const DiscordStatusSnapshot({
+    required this.discordRunning,
+    required this.rpcConnected,
+    required this.rpcConfigured,
+    required this.muted,
+    required this.deafened,
+    required this.inVoiceChannel,
+    this.channelName,
+    this.channelId,
+    required this.participants,
+    required this.incomingCall,
+    this.setupHint,
+  });
+
+  static const Set<String> allowedActions = {
+    'toggle_mute',
+    'toggle_deaf',
+    'disconnect',
+    'accept_call',
+    'reject_call',
+  };
+
+  factory DiscordStatusSnapshot.fromMap(Map<String, dynamic> data) {
+    final rawList = data['participants'] as List<dynamic>? ?? const [];
+    final rawIncoming = data['incoming_call'] as Map<String, dynamic>?;
+    return DiscordStatusSnapshot(
+      discordRunning: data['discord_running'] == true,
+      rpcConnected: data['rpc_connected'] == true,
+      rpcConfigured: data['rpc_configured'] == true,
+      muted: data['mute'] == true,
+      deafened: data['deaf'] == true,
+      inVoiceChannel: data['in_voice_channel'] == true,
+      channelName: data['channel_name'] as String?,
+      channelId: data['channel_id'] as String?,
+      participants: rawList
+          .whereType<Map<String, dynamic>>()
+          .map(DiscordParticipant.fromMap)
+          .toList(),
+      incomingCall: DiscordIncomingCall.fromMap(rawIncoming),
+      setupHint: data['setup_hint'] as String?,
+    );
+  }
+}

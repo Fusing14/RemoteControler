@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../transport/control_client.dart';
+import '../widgets/app_background.dart';
 
 /// Pantalla completa de Trackpad + Teclado Remoto ergonómica para una sola mano.
 /// - Superficie táctil de portátil (1 dedo mover, 1 toque clic izq, 2 toques doble clic,
@@ -167,8 +168,9 @@ class _InputPadScreenState extends State<InputPadScreen> {
       builder: (context, constraints) {
         final isLandscape = constraints.maxWidth > constraints.maxHeight;
 
-        return Scaffold(
-          backgroundColor: const Color(0xFF090A0F),
+        return AppBackground(
+          child: Scaffold(
+            backgroundColor: Colors.transparent,
           appBar: AppBar(
             backgroundColor: const Color(0xFF11141C),
             elevation: 0,
@@ -274,6 +276,7 @@ class _InputPadScreenState extends State<InputPadScreen> {
               ],
             ),
           ),
+        ),
         );
       },
     );

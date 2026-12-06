@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../../crypto/key_manager.dart';
 import '../../services/pairing_client.dart';
 import '../../services/saved_hosts_service.dart';
+import '../widgets/app_background.dart';
 import 'scanner_screen.dart';
 
 /// Pantalla de gestión multi-PC ("Mis Ordenadores").
@@ -171,8 +172,9 @@ class _HostsManagerScreenState extends State<HostsManagerScreen> {
       builder: (context, constraints) {
         final isLandscape = constraints.maxWidth > constraints.maxHeight;
 
-        return Scaffold(
-          backgroundColor: const Color(0xFF090A0F),
+        return AppBackground(
+          child: Scaffold(
+            backgroundColor: Colors.transparent,
           body: SafeArea(
             child: Column(
               children: [
@@ -264,6 +266,7 @@ class _HostsManagerScreenState extends State<HostsManagerScreen> {
               ],
             ),
           ),
+        ),
         );
       },
     );

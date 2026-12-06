@@ -7,6 +7,8 @@ import '../../services/pairing_client.dart';
 import '../../protocol/envelope_builder.dart';
 import '../../crypto/key_manager.dart';
 import '../widgets/deck_button.dart';
+import '../widgets/app_background.dart';
+import '../widgets/wallpaper_settings_sheet.dart';
 import 'scanner_screen.dart';
 import 'screen_viewer_screen.dart';
 import 'camera_viewer_screen.dart';
@@ -15,6 +17,7 @@ import 'apps_screen.dart';
 import 'audio_mixer_screen.dart';
 import 'input_pad_screen.dart';
 import 'system_monitor_screen.dart';
+import 'discord_screen.dart';
 import '../../services/updater_service.dart';
 import '../../services/flutter_updater_adapter.dart';
 import '../../services/saved_hosts_service.dart';
@@ -1201,61 +1204,106 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
           ],
         );
 
-        return Scaffold(
-          backgroundColor: const Color(0xFF090A0F),
-          body: SafeArea(
-            child: CustomScrollView(
-              slivers: [
-                SliverAppBar(
-                  floating: true,
-                  snap: true,
-                  backgroundColor: const Color(0xFF11141C),
-                  elevation: 0,
-                  toolbarHeight: isLandscape ? 42 : 52,
-                  title: _buildStatusIndicator(),
-                  actions: [
-                    IconButton(
-                      icon: const Icon(Icons.devices_rounded,
-                          color: Color(0xFF6366F1)),
-                      tooltip: 'Mis Ordenadores',
-                      onPressed: _openHostsManager,
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.system_update,
-                          color: Colors.white70),
-                      tooltip: 'Buscar actualizaciones',
-                      onPressed: () => _checkForUpdates(silent: false),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.refresh, color: Colors.white70),
-                      tooltip: 'Reconectar',
-                      onPressed: () => _controlClient?.connect(),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.link_off,
-                          color: Color(0xFFEF4444)),
-                      tooltip: 'Desvincular Host',
-                      onPressed: () {
-                        _confirmCriticalAction(
-                          title: 'Desvincular Host',
-                          message:
-                              '¿Estás seguro de que deseas desvincular este teléfono del PC?',
-                          onConfirm: () async {
-                            await widget.pairingClient.unpair();
-                            if (mounted) {
-                              Navigator.of(context).pushReplacement(
-                                MaterialPageRoute(
-                                  builder: (_) => ScannerScreen(
-                                      pairingClient: widget.pairingClient),
-                                ),
-                              );
-                            }
-                          },
-                        );
-                      },
-                    ),
-                  ],
-                ),
+        return AppBackground(
+          child: Scaffold(
+            backgroundColor: Colors.transparent,
+            body: SafeArea(
+              child: CustomScrollView(
+                slivers: [
+                  SliverAppBar(
+                    floating: true,
+                    snap: true,
+                    backgroundColor: const Color(0xFF11141C).withOpacity(0.92),
+                    elevation: 0,
+                    toolbarHeight: isLandscape ? 42 : 52,
+                    title: _buildStatusIndicator(),
+                    actions: [
+                      IconButton(
+                        icon: const Icon(Icons.devices_rounded,
+                            color: Color(0xFF6366F1)),
+                        tooltip: 'Mis Ordenadores',
+                        onPressed: _openHostsManager,
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.refresh, color: Colors.white70),
+                        tooltip: 'Reconectar',
+                        onPressed: () => _controlClient?.connect(),
+                      ),
+                      PopupMenuButton<String>(
+                        icon: const Icon(Icons.settings_rounded,
+                            color: Colors.white70),
+                        tooltip: 'Ajustes',
+                        color: const Color(0xFF161A23),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          side: const BorderSide(color: Color(0xFF232A3E)),
+                        ),
+                        onSelected: (value) {
+                          if (value == 'wallpaper') {
+                            WallpaperSettingsSheet.show(context);
+                          } else if (value == 'updates') {
+                            _checkForUpdates(silent: false);
+                          } else if (value == 'unpair') {
+                            _confirmCriticalAction(
+                              title: 'Desvincular Host',
+                              message:
+                                  '¿Estás seguro de que deseas desvincular este teléfono del PC?',
+                              onConfirm: () async {
+                                await widget.pairingClient.unpair();
+                                if (mounted) {
+                                  Navigator.of(context).pushReplacement(
+                                    MaterialPageRoute(
+                                      builder: (_) => ScannerScreen(
+                                          pairingClient: widget.pairingClient),
+                                    ),
+                                  );
+                                }
+                              },
+                            );
+                          }
+                        },
+                        itemBuilder: (_) => const [
+                          PopupMenuItem<String>(
+                            value: 'wallpaper',
+                            child: Row(
+                              children: [
+                                Icon(Icons.wallpaper_rounded,
+                                    color: Color(0xFF6366F1), size: 20),
+                                SizedBox(width: 10),
+                                Text('Fondo de pantalla',
+                                    style: TextStyle(color: Colors.white)),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem<String>(
+                            value: 'updates',
+                            child: Row(
+                              children: [
+                                Icon(Icons.system_update_rounded,
+                                    color: Color(0xFF38BDF8), size: 20),
+                                SizedBox(width: 10),
+                                Text('Buscar actualizaciones',
+                                    style: TextStyle(color: Colors.white)),
+                              ],
+                            ),
+                          ),
+                          PopupMenuDivider(),
+                          PopupMenuItem<String>(
+                            value: 'unpair',
+                            child: Row(
+                              children: [
+                                Icon(Icons.link_off_rounded,
+                                    color: Color(0xFFEF4444), size: 20),
+                                SizedBox(width: 10),
+                                Text('Desvincular Host',
+                                    style: TextStyle(color: Color(0xFFEF4444))),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 SliverPadding(
                   padding: EdgeInsets.all(isLandscape ? 10 : 14),
                   sliver: SliverList(
@@ -1346,6 +1394,23 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                                           ? _currentHostId
                                           : _currentEndpoint,
                                     ),
+                                  ),
+                                );
+                              }
+                              return Future.value();
+                            },
+                          ),
+                          DeckButton(
+                            label: 'Discord',
+                            subtitle: 'Voz, mute y llamadas',
+                            icon: Icons.headset_mic_rounded,
+                            accentColor: const Color(0xFF5865F2),
+                            onPressed: () {
+                              if (_controlClient != null) {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => DiscordScreen(
+                                        controlClient: _controlClient!),
                                   ),
                                 );
                               }
@@ -1552,6 +1617,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
               ],
             ),
           ),
+        ),
         );
       },
     );

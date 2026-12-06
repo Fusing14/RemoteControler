@@ -1,16 +1,22 @@
 import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' show FontFeature;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../crypto/key_manager.dart';
 import '../../protocol/remote_models.dart';
 import '../../transport/control_client.dart';
+import '../widgets/app_background.dart';
 import 'apps_screen.dart';
 
-/// Monitor de Rendimiento del PC en Tiempo Real (CPU, RAM, GPU, Disco, Red y Uptime).
-/// - Polling ligero cada 1.8s que se detiene inmediatamente en dispose() o al pasar a segundo plano.
-/// - Gráfica sparkline en vivo del historial reciente de CPU y RAM.
-/// - Controles ergonómicos en la zona inferior del pulgar (Pausar/Reanudar y Ver Procesos).
-/// - En horizontal (Landscape) distribuye las tarjetas en cuadrícula de 2-3 columnas.
+/// Monitor de Rendimiento del PC en Tiempo Real — Diseño Moderno Bento Grid ("De un Vistazo").
+/// - Fila superior de indicadores circulares (arc gauges): CPU %, RAM % y GPU % (con temperatura).
+/// - Tarjeta central de gráfica sparkline dual en tiempo real (CPU + RAM).
+/// - Cuadrícula Bento inferior 2x2: Disco, Red en vivo, Uptime y acceso rápido a Procesos.
+/// - En Horizontal (Landscape): dashboard Bento de 1 pantalla sin scroll excesivo.
+/// - Números con FontFeature.tabularFigures() para cero saltos horizontales al actualizar.
+/// - Polling ligero cada 1.8s con pausa automática al salir o pasar a segundo plano.
 class SystemMonitorScreen extends StatefulWidget {
   final RemoteControlClient controlClient;
   final SecureStorageAdapter? storage;
@@ -39,7 +45,11 @@ class _SystemMonitorScreenState extends State<SystemMonitorScreen>
   SystemStatsSnapshot? _stats;
   final List<double> _cpuHistory = [];
   final List<double> _ramHistory = [];
-  static const int _maxHistoryPoints = 28;
+  static const int _maxHistoryPoints = 30;
+
+  static const List<FontFeature> _tabularFigures = [
+    FontFeature.tabularFigures(),
+  ];
 
   @override
   void initState() {
@@ -90,6 +100,7 @@ class _SystemMonitorScreenState extends State<SystemMonitorScreen>
   }
 
   void _togglePolling() {
+    HapticFeedback.selectionClick();
     setState(() {
       if (_isPolling) {
         _stopPolling();
@@ -148,6 +159,7 @@ class _SystemMonitorScreenState extends State<SystemMonitorScreen>
   }
 
   void _openProcessesTab() {
+    HapticFeedback.lightImpact();
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => AppsScreen(
@@ -160,10 +172,10 @@ class _SystemMonitorScreenState extends State<SystemMonitorScreen>
     );
   }
 
-  Color _usageColor(double pct) {
+  Color _usageColor(double pct, {Color normalColor = const Color(0xFF10B981)}) {
     if (pct >= 85) return const Color(0xFFEF4444);
-    if (pct >= 65) return const Color(0xFFF59E0B);
-    return const Color(0xFF10B981);
+    if (pct >= 68) return const Color(0xFFF59E0B);
+    return normalColor;
   }
 
   @override
@@ -171,226 +183,71 @@ class _SystemMonitorScreenState extends State<SystemMonitorScreen>
     return LayoutBuilder(
       builder: (context, constraints) {
         final isLandscape = constraints.maxWidth > constraints.maxHeight;
-        final columns =
-            constraints.maxWidth >= 880 ? 3 : (isLandscape ? 2 : 1);
 
-        return Scaffold(
-          backgroundColor: const Color(0xFF090A0F),
-          body: SafeArea(
-            child: Column(
-              children: [
-                Expanded(
-                  child: CustomScrollView(
-                    slivers: [
-                      SliverAppBar(
-                        floating: true,
-                        snap: true,
-                        backgroundColor: const Color(0xFF11141C),
-                        elevation: 0,
-                        toolbarHeight: isLandscape ? 42 : 54,
-                        title: Row(
-                          children: [
-                            Container(
-                              width: 9,
-                              height: 9,
-                              decoration: BoxDecoration(
-                                color: _isPolling
-                                    ? const Color(0xFF10B981)
-                                    : const Color(0xFFF59E0B),
-                                shape: BoxShape.circle,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Flexible(
-                              child: Text(
-                                'Monitor del Sistema',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: isLandscape ? 14 : 16,
-                                  fontWeight: FontWeight.bold,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ),
-                            if (_stats != null) ...[
-                              const SizedBox(width: 8),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 7, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFF1E2436),
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Text(
-                                  'UP ${_stats!.formattedUptime}',
-                                  style: const TextStyle(
-                                    color: Color(0xFF94A3B8),
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ],
+        return AppBackground(
+          child: Scaffold(
+            backgroundColor: Colors.transparent,
+            appBar: AppBar(
+              backgroundColor: const Color(0xFF11141C).withOpacity(0.92),
+              elevation: 0,
+              toolbarHeight: isLandscape ? 42 : 52,
+              title: Row(
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      color: _isPolling
+                          ? const Color(0xFF10B981)
+                          : const Color(0xFFF59E0B),
+                      shape: BoxShape.circle,
+                      boxShadow: [
+                        BoxShadow(
+                          color: (_isPolling
+                                  ? const Color(0xFF10B981)
+                                  : const Color(0xFFF59E0B))
+                              .withOpacity(0.5),
+                          blurRadius: 6,
                         ),
-                        actions: [
-                          IconButton(
-                            icon: const Icon(Icons.refresh_rounded,
-                                color: Colors.white70),
-                            tooltip: 'Refrescar ahora',
-                            onPressed: _fetchStats,
-                          ),
-                        ],
-                      ),
-                      if (_isLoading && _stats == null)
-                        const SliverFillRemaining(
-                          hasScrollBody: false,
-                          child: Center(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                CircularProgressIndicator(
-                                    color: Color(0xFF06B6D4)),
-                                SizedBox(height: 14),
-                                Text(
-                                  'Leyendo sensores de rendimiento del PC...',
-                                  style: TextStyle(color: Colors.white70),
-                                ),
-                              ],
-                            ),
-                          ),
-                        )
-                      else if (_errorMessage != null && _stats == null)
-                        SliverFillRemaining(
-                          hasScrollBody: false,
-                          child: Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(24),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const Icon(Icons.error_outline_rounded,
-                                      size: 48, color: Color(0xFFEF4444)),
-                                  const SizedBox(height: 12),
-                                  Text(_errorMessage!,
-                                      textAlign: TextAlign.center,
-                                      style:
-                                          const TextStyle(color: Colors.white)),
-                                  const SizedBox(height: 16),
-                                  ElevatedButton.icon(
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: const Color(0xFF06B6D4),
-                                      minimumSize: const Size(140, 48),
-                                    ),
-                                    icon: const Icon(Icons.refresh_rounded,
-                                        color: Colors.black87),
-                                    label: const Text('Reintentar',
-                                        style: TextStyle(
-                                            color: Colors.black87,
-                                            fontWeight: FontWeight.bold)),
-                                    onPressed: _fetchStats,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        )
-                      else if (_stats != null)
-                        SliverPadding(
-                          padding: EdgeInsets.all(isLandscape ? 10 : 14),
-                          sliver: SliverList(
-                            delegate: SliverChildListDelegate([
-                              // Gráfica en vivo de CPU y RAM
-                              _buildHistoryChartCard(isLandscape: isLandscape),
-                              const SizedBox(height: 10),
-                              _buildMetricsGrid(
-                                _stats!,
-                                columns: columns,
-                                availableWidth: constraints.maxWidth -
-                                    (isLandscape ? 20 : 28),
-                              ),
-                            ]),
-                          ),
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      'Monitor del Sistema',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: isLandscape ? 14 : 16,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                IconButton(
+                  icon: Icon(
+                    _isPolling ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                    color: _isPolling
+                        ? const Color(0xFFF59E0B)
+                        : const Color(0xFF10B981),
+                  ),
+                  tooltip: _isPolling ? 'Pausar lectura' : 'Reanudar lectura',
+                  onPressed: _togglePolling,
                 ),
-
-                // BARRA INFERIOR ERGONÓMICA (ZONA DEL PULGAR)
-                Container(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: isLandscape ? 6 : 10,
-                  ),
-                  decoration: const BoxDecoration(
-                    color: Color(0xFF11141C),
-                    border:
-                        Border(top: BorderSide(color: Color(0xFF1E2436))),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: SizedBox(
-                          height: 48,
-                          child: OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: _isPolling
-                                  ? const Color(0xFFF59E0B)
-                                  : const Color(0xFF10B981),
-                              side: BorderSide(
-                                color: _isPolling
-                                    ? const Color(0xFFF59E0B)
-                                    : const Color(0xFF10B981),
-                              ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                            ),
-                            icon: Icon(
-                              _isPolling
-                                  ? Icons.pause_rounded
-                                  : Icons.play_arrow_rounded,
-                              size: 20,
-                            ),
-                            label: Text(
-                              _isPolling ? 'Pausar' : 'Reanudar',
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.bold, fontSize: 13),
-                            ),
-                            onPressed: _togglePolling,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: SizedBox(
-                          height: 48,
-                          child: ElevatedButton.icon(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF6366F1),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                            ),
-                            icon: const Icon(Icons.memory_rounded,
-                                color: Colors.white, size: 20),
-                            label: const Text(
-                              'Ver Procesos',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 13,
-                              ),
-                            ),
-                            onPressed: _openProcessesTab,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+                IconButton(
+                  icon: const Icon(Icons.refresh_rounded,
+                      color: Colors.white70),
+                  tooltip: 'Refrescar ahora',
+                  onPressed: _fetchStats,
                 ),
               ],
+            ),
+            body: SafeArea(
+              child: _buildBody(isLandscape: isLandscape),
             ),
           ),
         );
@@ -398,14 +255,351 @@ class _SystemMonitorScreenState extends State<SystemMonitorScreen>
     );
   }
 
-  Widget _buildHistoryChartCard({required bool isLandscape}) {
-    return Container(
-      padding: EdgeInsets.all(isLandscape ? 10 : 14),
-      decoration: BoxDecoration(
-        color: const Color(0xFF141824),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFF1E2436)),
+  Widget _buildBody({required bool isLandscape}) {
+    if (_isLoading && _stats == null) {
+      return const Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CircularProgressIndicator(color: Color(0xFF06B6D4)),
+            SizedBox(height: 14),
+            Text(
+              'Leyendo sensores del PC...',
+              style: TextStyle(color: Colors.white70),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (_errorMessage != null && _stats == null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.error_outline_rounded,
+                  size: 48, color: Color(0xFFEF4444)),
+              const SizedBox(height: 12),
+              Text(
+                _errorMessage!,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white),
+              ),
+              const SizedBox(height: 16),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF06B6D4),
+                  minimumSize: const Size(150, 48),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                icon: const Icon(Icons.refresh_rounded, color: Colors.black87),
+                label: const Text(
+                  'Reintentar',
+                  style: TextStyle(
+                      color: Colors.black87, fontWeight: FontWeight.bold),
+                ),
+                onPressed: _fetchStats,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final stats = _stats!;
+    if (isLandscape) {
+      return _buildLandscapeBento(stats);
+    }
+    return _buildPortraitBento(stats);
+  }
+
+  /// Diseño Portrait Bento Grid:
+  /// 1) 3 indicadores circulares lado a lado (CPU, RAM, GPU)
+  /// 2) Tarjeta central sparkline dual (CPU + RAM)
+  /// 3) Cuadrícula 2x2 (Disco, Red, Uptime, Procesos) + barra ergonómica inferior
+  Widget _buildPortraitBento(SystemStatsSnapshot s) {
+    return Column(
+      children: [
+        Expanded(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+            child: Column(
+              children: [
+                // 1. Fila de 3 Gauges Circulares (CPU / RAM / GPU)
+                Row(
+                  children: [
+                    Expanded(child: _buildCpuGaugeCard(s, compact: false)),
+                    const SizedBox(width: 8),
+                    Expanded(child: _buildRamGaugeCard(s, compact: false)),
+                    const SizedBox(width: 8),
+                    Expanded(child: _buildGpuGaugeCard(s, compact: false)),
+                  ],
+                ),
+                const SizedBox(height: 10),
+
+                // 2. Gráfica central en vivo (Sparkline dual)
+                _buildHistoryChartCard(s, chartHeight: 82),
+                const SizedBox(height: 10),
+
+                // 3. Cuadrícula Bento 2x2 inferior (Disco, Red, Uptime, Procesos)
+                Row(
+                  children: [
+                    Expanded(child: _buildDiskBentoCard(s)),
+                    const SizedBox(width: 8),
+                    Expanded(child: _buildNetworkBentoCard(s)),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(child: _buildUptimeBentoCard(s)),
+                    const SizedBox(width: 8),
+                    Expanded(child: _buildProcessesBentoCard()),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        _buildBottomActionBar(compact: false),
+      ],
+    );
+  }
+
+  /// Diseño Landscape Bento (1 sola pantalla sin scroll excesivo):
+  /// Columna izquierda (flex 6): 3 gauges circulares arriba + Sparkline dual abajo.
+  /// Columna derecha (flex 4): 2x2 compacto (Disco, Red, Uptime, Procesos) + botón Pausar/Reanudar.
+  Widget _buildLandscapeBento(SystemStatsSnapshot s) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            flex: 6,
+            child: Column(
+              children: [
+                Expanded(
+                  flex: 6,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(child: _buildCpuGaugeCard(s, compact: true)),
+                      const SizedBox(width: 8),
+                      Expanded(child: _buildRamGaugeCard(s, compact: true)),
+                      const SizedBox(width: 8),
+                      Expanded(child: _buildGpuGaugeCard(s, compact: true)),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Expanded(
+                  flex: 4,
+                  child: _buildHistoryChartCard(s, chartHeight: null),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            flex: 4,
+            child: Column(
+              children: [
+                Expanded(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(child: _buildDiskBentoCard(s, compact: true)),
+                      const SizedBox(width: 8),
+                      Expanded(child: _buildNetworkBentoCard(s, compact: true)),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Expanded(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(child: _buildUptimeBentoCard(s, compact: true)),
+                      const SizedBox(width: 8),
+                      Expanded(child: _buildProcessesBentoCard(compact: true)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
+    );
+  }
+
+  BoxDecoration _bentoDecoration({Color? borderColor}) {
+    return BoxDecoration(
+      color: const Color(0xFF141824).withOpacity(0.90),
+      borderRadius: BorderRadius.circular(16),
+      border: Border.all(
+        color: borderColor ?? const Color(0xFF1E2436),
+        width: 1.1,
+      ),
+    );
+  }
+
+  Widget _buildCpuGaugeCard(SystemStatsSnapshot s, {required bool compact}) {
+    final pct = s.cpuPercent.clamp(0.0, 100.0);
+    final accent = _usageColor(pct, normalColor: const Color(0xFF06B6D4));
+    final freq = s.cpuFreqMhz != null
+        ? '${(s.cpuFreqMhz! / 1000).toStringAsFixed(1)} GHz'
+        : '${s.cpuCoresPhysical}C/${s.cpuCoresLogical}T';
+    final sub = s.cpuTempC != null
+        ? '${s.cpuTempC!.toStringAsFixed(0)}°C • $freq'
+        : freq;
+
+    return _buildCircularGaugeCard(
+      label: 'CPU',
+      percent: pct,
+      valueText: '${pct.toStringAsFixed(0)}%',
+      subtitle: sub,
+      accentColor: accent,
+      compact: compact,
+    );
+  }
+
+  Widget _buildRamGaugeCard(SystemStatsSnapshot s, {required bool compact}) {
+    final pct = s.ramPercent.clamp(0.0, 100.0);
+    final accent = _usageColor(pct, normalColor: const Color(0xFF8B5CF6));
+    final sub =
+        '${s.ramUsedGb.toStringAsFixed(1)}/${s.ramTotalGb.toStringAsFixed(0)} GB';
+
+    return _buildCircularGaugeCard(
+      label: 'RAM',
+      percent: pct,
+      valueText: '${pct.toStringAsFixed(0)}%',
+      subtitle: sub,
+      accentColor: accent,
+      compact: compact,
+    );
+  }
+
+  Widget _buildGpuGaugeCard(SystemStatsSnapshot s, {required bool compact}) {
+    final hasUsage = s.gpuUsagePercent != null;
+    final pct = (s.gpuUsagePercent ?? 0.0).clamp(0.0, 100.0);
+    final accent = hasUsage
+        ? _usageColor(pct, normalColor: const Color(0xFF10B981))
+        : const Color(0xFF64748B);
+    final subParts = <String>[];
+    if (s.gpuTempC != null) {
+      subParts.add('${s.gpuTempC!.toStringAsFixed(0)}°C');
+    }
+    if (s.gpuVramUsedMb != null && s.gpuVramTotalMb != null) {
+      subParts.add('${(s.gpuVramUsedMb! / 1024).toStringAsFixed(1)}G');
+    }
+    final sub = subParts.isNotEmpty
+        ? subParts.join(' • ')
+        : (s.gpuName != null && s.gpuName!.isNotEmpty ? s.gpuName! : 'Sin sensor');
+
+    return _buildCircularGaugeCard(
+      label: 'GPU',
+      percent: hasUsage ? pct : 0.0,
+      valueText: hasUsage ? '${pct.toStringAsFixed(0)}%' : 'N/D',
+      subtitle: sub,
+      accentColor: accent,
+      compact: compact,
+    );
+  }
+
+  Widget _buildCircularGaugeCard({
+    required String label,
+    required double percent,
+    required String valueText,
+    required String subtitle,
+    required Color accentColor,
+    required bool compact,
+  }) {
+    final gaugeSize = compact ? 64.0 : 78.0;
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 8 : 10,
+        vertical: compact ? 8 : 12,
+      ),
+      decoration: _bentoDecoration(borderColor: accentColor.withOpacity(0.32)),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Text(
+            label,
+            style: const TextStyle(
+              color: Color(0xFF94A3B8),
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 1.0,
+            ),
+          ),
+          SizedBox(height: compact ? 6 : 8),
+          SizedBox(
+            width: gaugeSize,
+            height: gaugeSize,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                CustomPaint(
+                  size: Size.square(gaugeSize),
+                  painter: _CircularGaugePainter(
+                    progress: (percent / 100.0).clamp(0.0, 1.0),
+                    activeColor: accentColor,
+                    trackColor: const Color(0xFF232A3E),
+                    strokeWidth: compact ? 6.5 : 7.5,
+                  ),
+                ),
+                Text(
+                  valueText,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800,
+                    fontSize: compact ? 15 : 17,
+                    fontFeatures: _tabularFigures,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          SizedBox(height: compact ? 6 : 8),
+          Text(
+            subtitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              color: Color(0xFFCBD5E1),
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+              fontFeatures: _tabularFigures,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHistoryChartCard(
+    SystemStatsSnapshot s, {
+    required double? chartHeight,
+  }) {
+    final chart = CustomPaint(
+      painter: _PerformanceSparklinePainter(
+        cpuHistory: _cpuHistory,
+        ramHistory: _ramHistory,
+      ),
+      child: const SizedBox.expand(),
+    );
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: _bentoDecoration(),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -417,26 +611,26 @@ class _SystemMonitorScreenState extends State<SystemMonitorScreen>
                   color: Color(0xFF94A3B8),
                   fontSize: 10.5,
                   fontWeight: FontWeight.w800,
-                  letterSpacing: 1.0,
+                  letterSpacing: 0.9,
                 ),
               ),
               const Spacer(),
-              _legendDot(const Color(0xFF06B6D4), 'CPU'),
-              const SizedBox(width: 12),
-              _legendDot(const Color(0xFF8B5CF6), 'RAM'),
+              _legendDot(
+                const Color(0xFF06B6D4),
+                'CPU ${s.cpuPercent.toStringAsFixed(0)}%',
+              ),
+              const SizedBox(width: 10),
+              _legendDot(
+                const Color(0xFF8B5CF6),
+                'RAM ${s.ramPercent.toStringAsFixed(0)}%',
+              ),
             ],
           ),
           const SizedBox(height: 8),
-          SizedBox(
-            height: isLandscape ? 62 : 84,
-            width: double.infinity,
-            child: CustomPaint(
-              painter: _PerformanceSparklinePainter(
-                cpuHistory: _cpuHistory,
-                ramHistory: _ramHistory,
-              ),
-            ),
-          ),
+          if (chartHeight != null)
+            SizedBox(height: chartHeight, width: double.infinity, child: chart)
+          else
+            Expanded(child: chart),
         ],
       ),
     );
@@ -447,220 +641,202 @@ class _SystemMonitorScreenState extends State<SystemMonitorScreen>
       mainAxisSize: MainAxisSize.min,
       children: [
         Container(
-          width: 8,
-          height: 8,
+          width: 7,
+          height: 7,
           decoration: BoxDecoration(color: color, shape: BoxShape.circle),
         ),
-        const SizedBox(width: 5),
+        const SizedBox(width: 4),
         Text(
           label,
           style: const TextStyle(
-              color: Color(0xFFCBD5E1),
-              fontSize: 11,
-              fontWeight: FontWeight.bold),
+            color: Color(0xFFCBD5E1),
+            fontSize: 10.5,
+            fontWeight: FontWeight.w700,
+            fontFeatures: _tabularFigures,
+          ),
         ),
       ],
     );
   }
 
-  Widget _buildMetricsGrid(
-    SystemStatsSnapshot s, {
-    required int columns,
-    required double availableWidth,
-  }) {
-    final cards = [
-      _buildCpuCard(s),
-      _buildRamCard(s),
-      _buildGpuCard(s),
-      _buildDiskCard(s),
-      _buildNetworkCard(s),
-    ];
-
-    if (columns <= 1) {
-      return Column(
-        children: cards
-            .map((c) => Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: c,
-                ))
-            .toList(),
-      );
-    }
-
-    const spacing = 10.0;
-    final cardWidth = (availableWidth - spacing * (columns - 1)) / columns;
-    return Wrap(
-      spacing: spacing,
-      runSpacing: spacing,
-      children: cards.map((c) => SizedBox(width: cardWidth, child: c)).toList(),
-    );
-  }
-
-  Widget _buildCpuCard(SystemStatsSnapshot s) {
-    final color = _usageColor(s.cpuPercent);
-    final freqStr = s.cpuFreqMhz != null
-        ? '${(s.cpuFreqMhz! / 1000).toStringAsFixed(2)} GHz'
-        : '—';
-    final tempStr =
-        s.cpuTempC != null ? ' • ${s.cpuTempC!.toStringAsFixed(0)}°C' : '';
-
-    return _metricCard(
-      icon: Icons.developer_board_rounded,
-      iconColor: const Color(0xFF06B6D4),
-      title: 'CPU',
-      primaryValue: '${s.cpuPercent.toStringAsFixed(1)}%',
-      valueColor: color,
-      progress: s.cpuPercent / 100.0,
-      progressColor: const Color(0xFF06B6D4),
-      subtitle:
-          '${s.cpuCoresPhysical}C/${s.cpuCoresLogical}T • $freqStr$tempStr',
-    );
-  }
-
-  Widget _buildRamCard(SystemStatsSnapshot s) {
-    final color = _usageColor(s.ramPercent);
-    return _metricCard(
-      icon: Icons.memory_rounded,
-      iconColor: const Color(0xFF8B5CF6),
-      title: 'Memoria RAM',
-      primaryValue: '${s.ramPercent.toStringAsFixed(1)}%',
-      valueColor: color,
-      progress: s.ramPercent / 100.0,
-      progressColor: const Color(0xFF8B5CF6),
-      subtitle:
-          '${s.ramUsedGb.toStringAsFixed(1)} GB / ${s.ramTotalGb.toStringAsFixed(1)} GB',
-    );
-  }
-
-  Widget _buildGpuCard(SystemStatsSnapshot s) {
-    final hasUsage = s.gpuUsagePercent != null;
-    final pct = (s.gpuUsagePercent ?? 0.0).clamp(0.0, 100.0);
-    final parts = <String>[];
-    if (s.gpuName != null && s.gpuName!.isNotEmpty) {
-      parts.add(s.gpuName!);
-    }
-    if (s.gpuTempC != null) {
-      parts.add('${s.gpuTempC!.toStringAsFixed(0)}°C');
-    }
-    if (s.gpuVramUsedMb != null && s.gpuVramTotalMb != null) {
-      parts.add(
-          '${(s.gpuVramUsedMb! / 1024).toStringAsFixed(1)}/${(s.gpuVramTotalMb! / 1024).toStringAsFixed(1)} GB VRAM');
-    }
-
-    return _metricCard(
-      icon: Icons.videogame_asset_rounded,
-      iconColor: const Color(0xFF10B981),
-      title: 'GPU',
-      primaryValue: hasUsage ? '${pct.toStringAsFixed(1)}%' : 'N/D',
-      valueColor: hasUsage ? _usageColor(pct) : const Color(0xFF94A3B8),
-      progress: hasUsage ? pct / 100.0 : null,
-      progressColor: const Color(0xFF10B981),
-      subtitle: parts.isNotEmpty
-          ? parts.join(' • ')
-          : 'Sensor GPU no expuesto en este sistema',
-    );
-  }
-
-  Widget _buildDiskCard(SystemStatsSnapshot s) {
-    return _metricCard(
-      icon: Icons.storage_rounded,
-      iconColor: const Color(0xFFF59E0B),
-      title: 'Disco (${s.diskDrive})',
-      primaryValue: '${s.diskPercent.toStringAsFixed(0)}%',
-      valueColor: _usageColor(s.diskPercent),
-      progress: s.diskPercent / 100.0,
-      progressColor: const Color(0xFFF59E0B),
-      subtitle:
-          '${s.diskUsedGb.toStringAsFixed(0)} GB usados • ${s.diskFreeGb.toStringAsFixed(0)} GB libres',
-    );
-  }
-
-  Widget _buildNetworkCard(SystemStatsSnapshot s) {
+  Widget _buildDiskBentoCard(SystemStatsSnapshot s, {bool compact = false}) {
+    final pct = s.diskPercent.clamp(0.0, 100.0);
+    final accent = _usageColor(pct, normalColor: const Color(0xFFF59E0B));
     return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: const Color(0xFF141824),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFF1E2436)),
-      ),
+      padding: EdgeInsets.all(compact ? 10 : 12),
+      decoration: _bentoDecoration(),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          const Row(
+          Row(
             children: [
-              Icon(Icons.swap_vert_rounded,
-                  color: Color(0xFF3B82F6), size: 20),
-              SizedBox(width: 8),
-              Text(
-                'Red en Vivo',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 14,
+              const Icon(Icons.storage_rounded,
+                  color: Color(0xFFF59E0B), size: 17),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Disco ${s.diskDrive}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Color(0xFF94A3B8),
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: _netBadge(
-                  icon: Icons.arrow_downward_rounded,
-                  label: 'Bajada',
-                  value: SystemStatsSnapshot.formatNetSpeed(s.netDownloadKbps),
-                  color: const Color(0xFF10B981),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _netBadge(
-                  icon: Icons.arrow_upward_rounded,
-                  label: 'Subida',
-                  value: SystemStatsSnapshot.formatNetSpeed(s.netUploadKbps),
-                  color: const Color(0xFF06B6D4),
-                ),
-              ),
-            ],
+          const SizedBox(height: 6),
+          Text(
+            '${pct.toStringAsFixed(0)}%',
+            style: TextStyle(
+              color: accent,
+              fontSize: compact ? 18 : 22,
+              fontWeight: FontWeight.w800,
+              fontFeatures: _tabularFigures,
+            ),
+          ),
+          const SizedBox(height: 4),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: (pct / 100.0).clamp(0.0, 1.0),
+              minHeight: 5,
+              backgroundColor: const Color(0xFF232A3E),
+              valueColor: AlwaysStoppedAnimation<Color>(accent),
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            '${s.diskFreeGb.toStringAsFixed(0)} GB libres',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: Color(0xFF94A3B8),
+              fontSize: 11,
+              fontFeatures: _tabularFigures,
+            ),
           ),
         ],
       ),
     );
   }
 
-  Widget _netBadge({
-    required IconData icon,
-    required String label,
-    required String value,
-    required Color color,
-  }) {
+  Widget _buildNetworkBentoCard(SystemStatsSnapshot s, {bool compact = false}) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: BoxDecoration(
-        color: color.withOpacity(0.1),
-        borderRadius: BorderRadius.circular(10),
-      ),
+      padding: EdgeInsets.all(compact ? 10 : 12),
+      decoration: _bentoDecoration(),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Row(
+          const Row(
             children: [
-              Icon(icon, size: 14, color: color),
-              const SizedBox(width: 4),
-              Text(label,
-                  style: const TextStyle(
-                      color: Color(0xFF94A3B8), fontSize: 11)),
+              Icon(Icons.swap_vert_rounded,
+                  color: Color(0xFF3B82F6), size: 17),
+              SizedBox(width: 6),
+              Text(
+                'Red en Vivo',
+                style: TextStyle(
+                  color: Color(0xFF94A3B8),
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
             ],
           ),
-          const SizedBox(height: 3),
-          Text(
+          const SizedBox(height: 6),
+          _netRow(
+            icon: Icons.arrow_downward_rounded,
+            value: SystemStatsSnapshot.formatNetSpeed(s.netDownloadKbps),
+            color: const Color(0xFF10B981),
+            compact: compact,
+          ),
+          const SizedBox(height: 4),
+          _netRow(
+            icon: Icons.arrow_upward_rounded,
+            value: SystemStatsSnapshot.formatNetSpeed(s.netUploadKbps),
+            color: const Color(0xFF06B6D4),
+            compact: compact,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _netRow({
+    required IconData icon,
+    required String value,
+    required Color color,
+    required bool compact,
+  }) {
+    return Row(
+      children: [
+        Icon(icon, size: 14, color: color),
+        const SizedBox(width: 5),
+        Expanded(
+          child: Text(
             value,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: color,
+              fontSize: compact ? 12.5 : 13.5,
               fontWeight: FontWeight.w800,
-              fontSize: 13,
+              fontFeatures: _tabularFigures,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildUptimeBentoCard(SystemStatsSnapshot s, {bool compact = false}) {
+    return Container(
+      padding: EdgeInsets.all(compact ? 10 : 12),
+      decoration: _bentoDecoration(),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.schedule_rounded,
+                  color: Color(0xFF38BDF8), size: 17),
+              SizedBox(width: 6),
+              Text(
+                'Tiempo Activo',
+                style: TextStyle(
+                  color: Color(0xFF94A3B8),
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            s.formattedUptime,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: compact ? 17 : 20,
+              fontWeight: FontWeight.w800,
+              fontFeatures: _tabularFigures,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '${s.cpuCoresPhysical} núcleos • ${s.cpuCoresLogical} hilos',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: Color(0xFF94A3B8),
+              fontSize: 11,
+              fontFeatures: _tabularFigures,
             ),
           ),
         ],
@@ -668,70 +844,126 @@ class _SystemMonitorScreenState extends State<SystemMonitorScreen>
     );
   }
 
-  Widget _metricCard({
-    required IconData icon,
-    required Color iconColor,
-    required String title,
-    required String primaryValue,
-    required Color valueColor,
-    required double? progress,
-    required Color progressColor,
-    required String subtitle,
-  }) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: const Color(0xFF141824),
+  Widget _buildProcessesBentoCard({bool compact = false}) {
+    return Material(
+      color: const Color(0xFF6366F1).withOpacity(0.16),
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFF1E2436)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+        onTap: _openProcessesTab,
+        child: Container(
+          padding: EdgeInsets.all(compact ? 10 : 12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: const Color(0xFF6366F1).withOpacity(0.45),
+              width: 1.2,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Icon(icon, color: iconColor, size: 20),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 14,
-                  ),
+              const Row(
+                children: [
+                  Icon(Icons.memory_rounded,
+                      color: Color(0xFF818CF8), size: 18),
+                  Spacer(),
+                  Icon(Icons.arrow_forward_ios_rounded,
+                      color: Color(0xFF818CF8), size: 13),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Procesos',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: compact ? 14 : 16,
+                  fontWeight: FontWeight.w800,
                 ),
               ),
-              Text(
-                primaryValue,
+              const SizedBox(height: 2),
+              const Text(
+                'Ver y cerrar apps',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: valueColor,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 15,
+                  color: Color(0xFFC7D2FE),
+                  fontSize: 11,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(6),
-            child: LinearProgressIndicator(
-              value: progress?.clamp(0.0, 1.0) ?? 0.0,
-              minHeight: 8,
-              backgroundColor: const Color(0xFF23293D),
-              valueColor: AlwaysStoppedAnimation<Color>(progressColor),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBottomActionBar({required bool compact}) {
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: 12,
+        vertical: compact ? 6 : 10,
+      ),
+      decoration: BoxDecoration(
+        color: const Color(0xFF11141C).withOpacity(0.94),
+        border: const Border(top: BorderSide(color: Color(0xFF1E2436))),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: SizedBox(
+              height: 48,
+              child: OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: _isPolling
+                      ? const Color(0xFFF59E0B)
+                      : const Color(0xFF10B981),
+                  side: BorderSide(
+                    color: _isPolling
+                        ? const Color(0xFFF59E0B)
+                        : const Color(0xFF10B981),
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                icon: Icon(
+                  _isPolling ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                  size: 20,
+                ),
+                label: Text(
+                  _isPolling ? 'Pausar' : 'Reanudar',
+                  style: const TextStyle(
+                      fontWeight: FontWeight.bold, fontSize: 13),
+                ),
+                onPressed: _togglePolling,
+              ),
             ),
           ),
-          const SizedBox(height: 8),
-          Text(
-            subtitle,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: Color(0xFF94A3B8),
-              fontSize: 11.5,
+          const SizedBox(width: 10),
+          Expanded(
+            child: SizedBox(
+              height: 48,
+              child: ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF6366F1),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                icon: const Icon(Icons.memory_rounded,
+                    color: Colors.white, size: 20),
+                label: const Text(
+                  'Ver Procesos',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13,
+                  ),
+                ),
+                onPressed: _openProcessesTab,
+              ),
             ),
           ),
         ],
@@ -740,18 +972,71 @@ class _SystemMonitorScreenState extends State<SystemMonitorScreen>
   }
 }
 
+/// Pintor de arco circular moderno (270°) con extremos redondeados para CPU/RAM/GPU.
+class _CircularGaugePainter extends CustomPainter {
+  final double progress;
+  final Color activeColor;
+  final Color trackColor;
+  final double strokeWidth;
+
+  const _CircularGaugePainter({
+    required this.progress,
+    required this.activeColor,
+    required this.trackColor,
+    required this.strokeWidth,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = (math.min(size.width, size.height) - strokeWidth) / 2;
+    final rect = Rect.fromCircle(center: center, radius: radius);
+
+    const startAngle = 0.75 * math.pi; // 135°
+    const sweepTotal = 1.5 * math.pi; // 270°
+
+    final trackPaint = Paint()
+      ..color = trackColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..strokeCap = StrokeCap.round;
+
+    canvas.drawArc(rect, startAngle, sweepTotal, false, trackPaint);
+
+    if (progress > 0.005) {
+      final activePaint = Paint()
+        ..color = activeColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = strokeWidth
+        ..strokeCap = StrokeCap.round;
+      canvas.drawArc(
+        rect,
+        startAngle,
+        sweepTotal * progress.clamp(0.0, 1.0),
+        false,
+        activePaint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _CircularGaugePainter oldDelegate) {
+    return oldDelegate.progress != progress ||
+        oldDelegate.activeColor != activeColor;
+  }
+}
+
 class _PerformanceSparklinePainter extends CustomPainter {
   final List<double> cpuHistory;
   final List<double> ramHistory;
 
-  _PerformanceSparklinePainter({
+  const _PerformanceSparklinePainter({
     required this.cpuHistory,
     required this.ramHistory,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
-    // Líneas de referencia horizontales (25%, 50%, 75%)
     final gridPaint = Paint()
       ..color = Colors.white.withOpacity(0.07)
       ..strokeWidth = 1;
@@ -768,6 +1053,7 @@ class _PerformanceSparklinePainter extends CustomPainter {
     if (values.length < 2) return;
 
     final path = Path();
+    final fillPath = Path();
     final stepX = size.width / (values.length - 1);
     for (int i = 0; i < values.length; i++) {
       final x = i * stepX;
@@ -775,10 +1061,20 @@ class _PerformanceSparklinePainter extends CustomPainter {
       final y = size.height - (norm * size.height);
       if (i == 0) {
         path.moveTo(x, y);
+        fillPath.moveTo(x, size.height);
+        fillPath.lineTo(x, y);
       } else {
         path.lineTo(x, y);
+        fillPath.lineTo(x, y);
       }
     }
+    fillPath.lineTo(size.width, size.height);
+    fillPath.close();
+
+    final fillPaint = Paint()
+      ..color = color.withOpacity(0.10)
+      ..style = PaintingStyle.fill;
+    canvas.drawPath(fillPath, fillPaint);
 
     final linePaint = Paint()
       ..color = color

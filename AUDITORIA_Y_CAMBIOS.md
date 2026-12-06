@@ -211,6 +211,39 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
   - Re-ejecución íntegra de auditoría AST/seguridad (**OK**), `py_compile` (**63/63 OK**), `pytest tests` (**132/132 passed**), parseo AST Dart (**33/33 OK**), `dart analyze` (**0 issues**) y 8 suites de `mobile/test/` (**40/40 passed**).
   - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
 
+---
+
+## 10. Rediseño de Favoritos con Iconos de Marca, Monitor Bento, Fondo Personalizado y Controlador de Discord
+
+### 10.1 Cambios Implementados
+1. **Rediseño de "Mis Aplicaciones • Acceso Rápido" sin botón `X` + Iconos de Marca (`brand_catalog.dart`, `brand_icon.dart`, `apps_screen.dart`):**
+   - Eliminado por completo el botón visible `✕` en las tarjetas favoritas para prevenir eliminaciones accidentales.
+   - Implementado **Modo Selección mediante Pulsación Larga (`onLongPress`)** con feedback háptico, resaltado rojo + marca de selección y botones dinámicos en el `AppBar` (**Papelera** para eliminar seleccionados y **Cancelar**).
+   - Creado catálogo puro en Dart (`BrandCatalog`) y widget vectorial (`BrandIcon`) que reconocen automáticamente más de 30 marcas populares (YouTube, Spotify, Twitch, Netflix, Prime Video, Disney+, SoundCloud, VLC, Discord, WhatsApp, Telegram, X/Twitter, Instagram, Reddit, Steam, Epic Games, Riot/Valorant, Minecraft, Xbox, Battle.net, EA App, OBS Studio, Chrome, Edge, Firefox, Opera, Brave, VS Code, GitHub, ChatGPT, Notion, Visual Studio y Terminal/PowerShell) con sus colores oficiales y monogramas limpios de respaldo para apps/webs personalizadas.
+2. **Modernización del Monitor de Rendimiento — Bento Grid "De un Vistazo" (`system_monitor_screen.dart`):**
+   - Rediseñado con indicadores circulares (`_CircularGaugePainter`) lado a lado para **CPU %**, **RAM %** y **GPU %** (con temperatura y VRAM cuando están disponibles), tarjeta central con gráfica sparkline dual en vivo (CPU + RAM) y cuadrícula Bento 2x2 inferior (**Disco**, **Red en vivo**, **Tiempo Activo** y acceso directo a **Procesos**).
+   - En **Horizontal (Landscape)** distribuye todo en un dashboard Bento de 1 sola pantalla (gauges + sparkline a la izquierda, 2x2 compacto a la derecha) sin scroll excesivo.
+   - Todas las cifras dinámicas emplean `FontFeature.tabularFigures()` para evitar saltos horizontales al actualizarse cada `1.8s`, manteniendo pausa automática en `dispose()` y cambio de ciclo de vida.
+3. **Fondo de Pantalla Personalizado de la App (`pubspec.yaml`, `wallpaper_service.dart`, `app_background.dart`, `wallpaper_settings_sheet.dart`, `main.dart`, pantallas principales):**
+   - Añadidos `image_picker` y `path_provider` en `mobile/pubspec.yaml`.
+   - Implementados `WallpaperService` (persistencia segura con límites acotados `dimOpacity [0.25..0.92]` por defecto `0.68`, `blurSigma [0..12]` y reset) y `WallpaperController` + `AppBackground` envolviendo todas las pantallas principales (`DeckScreen`, `AppsScreen`, `AudioMixerScreen`, `InputPadScreen`, `SystemMonitorScreen`, `DiscordScreen`, `GamesScreen`, `HostsManagerScreen`).
+   - Ubicado de forma discreta dentro del menú **Ajustes (`⋮` / engranaje)** en el `AppBar` de `DeckScreen` (sin añadir botones extra al Deck), permitiendo elegir imagen desde la galería (copiada con nombre único al almacenamiento privado de la app), regular el oscurecimiento/desenfoque en tiempo real y restablecer el fondo oscuro por defecto en 1 toque.
+4. **Controlador Completo de Discord (`host/engine/handlers/discord_rpc.py`, `commands.py`, `dispatcher.py`, `remote_models.dart`, `control_client.dart`, `discord_screen.dart`, `deck_screen.dart`):**
+   - **Host (Python/Windows):** Implementados `DISCORD_STATUS` y `DISCORD_ACTION` con lista blanca cerrada (`toggle_mute`, `toggle_deaf`, `disconnect`, `accept_call`, `reject_call`), cliente real de protocolo binario Discord Local IPC (`\\.\pipe\discord-ipc-0..9`) con timeouts cortos (`1.0–1.5s`), almacenamiento de credenciales RPC cifrado con **Windows DPAPI** (`discord_rpc.dat`) y fallback seguro mediante atajos Win32 (`Ctrl+Shift+M` / `Ctrl+Shift+D`) cuando Discord está abierto sin enlace RPC, sin usar jamás `shell=True`.
+   - **Móvil (Flutter):** Nueva pantalla `DiscordScreen` accesible directamente desde el Deck principal, con **banner condicional estricto de Llamada Entrante** (solo se muestra cuando `incomingCall.active == true`, con botones grandes **Aceptar** verde y **Rechazar** rojo), encabezado de canal de voz + lista de participantes (aro verde brillante al hablar, iconos de mute/ensordecido) y controles amplios en la zona del pulgar (**Mutear/Desmutear**, **Ensordecer/Audio** y **Colgar**). Polling ligero cada `1.5s` pausado automáticamente al ir a segundo plano y cancelado en `dispose()`.
+
+### 10.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
+- **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
+  - Auditoría AST Zero-Trust (`0` llamadas con `shell=True` en `host/`) y auditoría de compatibilidad Flutter 3.19 / `TODO` (`0` hallazgos): **OK**.
+  - `py_compile`: **65/65 módulos Python compilados sin errores ni `SyntaxWarning`**.
+  - `pytest tests`: **147/147 tests en verde** (incluyendo `tests/test_discord_rpc.py`).
+  - Parseo AST Dart (`dart format --output=none` en 40 archivos), `dart analyze` (**0 issues**) y **9 suites en `mobile/test/`** (incluyendo `brand_wallpaper_discord_test.dart`): **46/46 tests en verde**.
+  - Modificaciones realizadas durante la Vuelta 1: **0 líneas**.
+- **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
+  - Re-ejecución completa de auditoría AST/seguridad (**OK**), `py_compile` (**65/65 OK**), `pytest tests` (**147/147 passed**), parseo AST Dart (**40/40 OK**), `dart analyze` (**0 issues**) y 9 suites de `mobile/test/` (**46/46 passed**).
+  - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
+
+
 
 
 

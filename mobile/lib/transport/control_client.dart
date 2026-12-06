@@ -429,6 +429,27 @@ class RemoteControlClient {
         timeout: const Duration(seconds: 6),
       );
 
+  /// Obtiene el estado en tiempo real de Discord (voz, participantes, llamada entrante).
+  Future<Map<String, dynamic>> getDiscordStatus() async => await sendCommand(
+        commandId: 'DISCORD_STATUS',
+        payload: {},
+        timeout: const Duration(seconds: 5),
+      );
+
+  /// Ejecuta una acción validada de Discord ('toggle_mute', 'toggle_deaf', 'disconnect', 'accept_call', 'reject_call').
+  Future<Map<String, dynamic>> sendDiscordAction(
+    String action, {
+    String? channelId,
+  }) async =>
+      await sendCommand(
+        commandId: 'DISCORD_ACTION',
+        payload: {
+          'action': action,
+          if (channelId != null && channelId.isNotEmpty) 'channel_id': channelId,
+        },
+        timeout: const Duration(seconds: 5),
+      );
+
   /// Transmite paquetes de streaming continuo (ej. fragmentos de audio de micrófono PCM)
   /// en modo 'fire-and-forget' sin bloquear _activeCommandCompleter ni requerir confirmación síncrona.
   Future<void> sendStreamPacket({

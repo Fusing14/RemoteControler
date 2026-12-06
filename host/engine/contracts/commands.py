@@ -37,6 +37,8 @@ class CommandCatalog(str, Enum):
     KEYBOARD_TYPE = "KEYBOARD_TYPE"
     KEYBOARD_KEY = "KEYBOARD_KEY"
     SYSTEM_STATS = "SYSTEM_STATS"
+    DISCORD_STATUS = "DISCORD_STATUS"
+    DISCORD_ACTION = "DISCORD_ACTION"
 
 
 class MediaAction(str, Enum):
@@ -491,6 +493,34 @@ class SystemStatsPayload(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class DiscordStatusPayload(BaseModel):
+    """Payload para consultar el estado en tiempo real de Discord (voz, participantes, llamada entrante)."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+AllowedDiscordAction = Literal[
+    "toggle_mute",
+    "toggle_deaf",
+    "disconnect",
+    "accept_call",
+    "reject_call",
+]
+
+
+class DiscordActionPayload(BaseModel):
+    """Payload validado por lista blanca cerrada para acciones de control de Discord."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    action: AllowedDiscordAction = Field(..., description="Acción de Discord permitida.")
+    channel_id: Optional[str] = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        pattern=r"^[a-zA-Z0-9_\-]+$",
+        description="ID opcional de canal al aceptar una llamada entrante.",
+    )
+
+
 CommandPayloadType = Union[
     MediaPayload,
     PowerPayload,
@@ -516,6 +546,8 @@ CommandPayloadType = Union[
     KeyboardTypePayload,
     KeyboardKeyPayload,
     SystemStatsPayload,
+    DiscordStatusPayload,
+    DiscordActionPayload,
 ]
 
 COMMAND_PAYLOAD_SCHEMA_MAP: Dict[CommandCatalog, type[BaseModel]] = {
@@ -544,6 +576,8 @@ COMMAND_PAYLOAD_SCHEMA_MAP: Dict[CommandCatalog, type[BaseModel]] = {
     CommandCatalog.KEYBOARD_TYPE: KeyboardTypePayload,
     CommandCatalog.KEYBOARD_KEY: KeyboardKeyPayload,
     CommandCatalog.SYSTEM_STATS: SystemStatsPayload,
+    CommandCatalog.DISCORD_STATUS: DiscordStatusPayload,
+    CommandCatalog.DISCORD_ACTION: DiscordActionPayload,
 }
 
 

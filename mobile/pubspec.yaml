@@ -17,6 +17,8 @@ dependencies:
   flutter_secure_storage: ^9.0.0
   mobile_scanner: ^5.1.1
   package_info_plus: ^8.0.0
+  image_picker: ^1.0.7
+  path_provider: ^2.1.2
 
 dev_dependencies:
   flutter_test:

@@ -1,0 +1,190 @@
+import 'package:test/test.dart';
+
+import 'package:remote_controler_mobile/crypto/key_manager.dart';
+import 'package:remote_controler_mobile/protocol/remote_models.dart';
+import 'package:remote_controler_mobile/services/wallpaper_service.dart';
+import 'package:remote_controler_mobile/ui/utils/brand_catalog.dart';
+
+class _InMemoryStorage implements SecureStorageAdapter {
+  final Map<String, String> _store = {};
+
+  @override
+  Future<void> delete(String key) async {
+    _store.remove(key);
+  }
+
+  @override
+  Future<String?> read(String key) async => _store[key];
+
+  @override
+  Future<void> write(String key, String value) async {
+    _store[key] = value;
+  }
+}
+
+void main() {
+  group('BrandCatalog (Iconos de Marca Oficiales)', () {
+    test('Identifica marcas populares por nombre y por URL con colores oficiales',
+        () {
+      final yt = BrandCatalog.resolve(
+        name: 'YouTube',
+        url: 'https://www.youtube.com',
+        isWeb: true,
+      );
+      expect(yt.id, equals(BrandId.youtube));
+      expect(yt.primaryColorHex, equals(0xFFFF0000));
+      expect(yt.isKnownBrand, isTrue);
+
+      final spotify = BrandCatalog.resolve(name: 'Spotify');
+      expect(spotify.id, equals(BrandId.spotify));
+      expect(spotify.primaryColorHex, equals(0xFF1DB954));
+
+      final discord = BrandCatalog.resolve(
+        name: 'Mi Servidor',
+        url: 'https://discord.com/app',
+        isWeb: true,
+      );
+      expect(discord.id, equals(BrandId.discord));
+      expect(discord.primaryColorHex, equals(0xFF5865F2));
+
+      final steam = BrandCatalog.resolve(name: 'Steam');
+      expect(steam.id, equals(BrandId.steam));
+
+      final vscode = BrandCatalog.resolve(
+        name: 'Visual Studio Code',
+        targetPath:
+            r'C:\Users\User\AppData\Local\Programs\Microsoft VS Code\Code.exe',
+      );
+      expect(vscode.id, equals(BrandId.vsCode));
+
+      final chatgpt = BrandCatalog.resolve(
+        name: 'ChatGPT',
+        url: 'https://chatgpt.com',
+        isWeb: true,
+      );
+      expect(chatgpt.id, equals(BrandId.chatgpt));
+
+      final whatsapp = BrandCatalog.resolve(name: 'WhatsApp Web');
+      expect(whatsapp.id, equals(BrandId.whatsapp));
+    });
+
+    test('Genera monograma limpio y color determinista para apps/webs desconocidas',
+        () {
+      final customApp = BrandCatalog.resolve(
+        name: 'Mi Herramienta',
+        targetPath: r'C:\Tools\custom.exe',
+        isWeb: false,
+      );
+      expect(customApp.id, equals(BrandId.genericApp));
+      expect(customApp.isKnownBrand, isFalse);
+      expect(customApp.monogram, equals('MH'));
+
+      final customWeb = BrandCatalog.resolve(
+        name: 'Intranet',
+        url: 'https://intranet.local',
+        isWeb: true,
+      );
+      expect(customWeb.id, equals(BrandId.genericWeb));
+      expect(customWeb.isKnownBrand, isFalse);
+      expect(customWeb.monogram, equals('IN'));
+    });
+  });
+
+  group('WallpaperService (Fondo de Pantalla Personalizado)', () {
+    test('Devuelve configuración por defecto y persiste ruta + opacidad + blur acotados',
+        () async {
+      final storage = _InMemoryStorage();
+      final service = WallpaperService(storage: storage);
+
+      final initial = await service.loadConfig();
+      expect(initial.hasCustomWallpaper, isFalse);
+      expect(initial.dimOpacity, closeTo(0.68, 0.001));
+      expect(initial.blurSigma, equals(0.0));
+
+      final updated = await service.setWallpaperPath('/app/docs/wp_1.jpg');
+      expect(updated.hasCustomWallpaper, isTrue);
+      expect(updated.imagePath, equals('/app/docs/wp_1.jpg'));
+
+      final dimmed = await service.setDimOpacity(1.5); // Debe acotarse a 0.92
+      expect(dimmed.dimOpacity, closeTo(0.92, 0.001));
+
+      final blurred = await service.setBlurSigma(25.0); // Debe acotarse a 12.0
+      expect(blurred.blurSigma, closeTo(12.0, 0.001));
+
+      final reloaded = await service.loadConfig();
+      expect(reloaded.imagePath, equals('/app/docs/wp_1.jpg'));
+      expect(reloaded.dimOpacity, closeTo(0.92, 0.001));
+      expect(reloaded.blurSigma, closeTo(12.0, 0.001));
+
+      final reset = await service.resetWallpaper();
+      expect(reset.hasCustomWallpaper, isFalse);
+      expect((await service.loadConfig()).hasCustomWallpaper, isFalse);
+    });
+
+    test('Rechaza ruta vacía', () async {
+      final service = WallpaperService(storage: _InMemoryStorage());
+      expect(() => service.setWallpaperPath('   '), throwsArgumentError);
+    });
+  });
+
+  group('DiscordStatusSnapshot y DiscordIncomingCall (Regla estricta de llamada)',
+      () {
+    test('Banner de llamada entrante permanece inactivo cuando no hay llamada real',
+        () {
+      final snap = DiscordStatusSnapshot.fromMap({
+        'discord_running': true,
+        'rpc_connected': true,
+        'rpc_configured': true,
+        'mute': false,
+        'deaf': false,
+        'in_voice_channel': true,
+        'channel_name': 'Escuadra Gaming',
+        'channel_id': '1001',
+        'participants': [
+          {
+            'id': 'u1',
+            'name': 'Laura',
+            'speaking': true,
+            'muted': false,
+            'deafened': false,
+          },
+          {
+            'id': 'u2',
+            'name': 'Diego',
+            'speaking': false,
+            'muted': true,
+            'deafened': true,
+          },
+        ],
+        'incoming_call': {'active': false, 'caller_name': null},
+      });
+
+      expect(snap.discordRunning, isTrue);
+      expect(snap.rpcConnected, isTrue);
+      expect(snap.inVoiceChannel, isTrue);
+      expect(snap.channelName, equals('Escuadra Gaming'));
+      expect(snap.participants.length, equals(2));
+      expect(snap.participants[0].speaking, isTrue);
+      expect(snap.participants[1].muted, isTrue);
+      expect(snap.participants[1].deafened, isTrue);
+      expect(snap.incomingCall.active, isFalse);
+    });
+
+    test('Banner de llamada entrante se activa SOLO cuando active == true y hay caller/canal',
+        () {
+      final inactiveMissingCaller = DiscordIncomingCall.fromMap({
+        'active': true,
+      });
+      expect(inactiveMissingCaller.active, isFalse);
+
+      final activeCall = DiscordIncomingCall.fromMap({
+        'active': true,
+        'caller_name': 'Sofía',
+        'channel_id': 'dm-999',
+      });
+      expect(activeCall.active, isTrue);
+      expect(activeCall.callerName, equals('Sofía'));
+      expect(activeCall.channelId, equals('dm-999'));
+    });
+  });
+}

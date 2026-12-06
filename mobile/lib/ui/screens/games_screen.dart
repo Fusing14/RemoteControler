@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../transport/control_client.dart';
+import '../widgets/app_background.dart';
 
 /// Pantalla para listar y lanzar de forma remota juegos detectados en Steam y Epic Games.
 class GamesScreen extends StatefulWidget {
@@ -153,8 +154,9 @@ class _GamesScreenState extends State<GamesScreen> {
       builder: (context, constraints) {
         final isLandscape = constraints.maxWidth > constraints.maxHeight;
 
-        return Scaffold(
-          backgroundColor: const Color(0xFF090A0F),
+        return AppBackground(
+          child: Scaffold(
+            backgroundColor: Colors.transparent,
           body: SafeArea(
             child: CustomScrollView(
               slivers: [
@@ -328,6 +330,7 @@ class _GamesScreenState extends State<GamesScreen> {
               ],
             ),
           ),
+        ),
         );
       },
     );

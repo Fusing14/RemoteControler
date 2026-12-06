@@ -36,6 +36,8 @@ from host.engine.contracts.commands import (
     KeyboardTypePayload,
     KeyboardKeyPayload,
     SystemStatsPayload,
+    DiscordStatusPayload,
+    DiscordActionPayload,
 )
 import socket
 from host.engine.contracts.envelope import SignedEnvelope
@@ -91,6 +93,11 @@ from host.engine.handlers.audio_mixer import (
     AudioMixerError,
 )
 from host.core.discovery.system_monitor import get_system_stats, SystemMonitorError
+from host.engine.handlers.discord_rpc import (
+    get_discord_status,
+    execute_discord_action,
+    DiscordRpcError,
+)
 from host.engine.handlers.camera import capture_camera_jpeg, CameraCaptureError
 from host.engine.handlers.audio_stream import play_audio_chunk, AudioStreamError
 from host.engine.handlers.unlock import (
@@ -308,6 +315,15 @@ class CommandDispatcher:
             elif envelope.command_id == CommandCatalog.SYSTEM_STATS:
                 assert isinstance(parsed_payload, SystemStatsPayload)
                 extra_data = get_system_stats()
+            elif envelope.command_id == CommandCatalog.DISCORD_STATUS:
+                assert isinstance(parsed_payload, DiscordStatusPayload)
+                extra_data = get_discord_status()
+            elif envelope.command_id == CommandCatalog.DISCORD_ACTION:
+                assert isinstance(parsed_payload, DiscordActionPayload)
+                extra_data = execute_discord_action(
+                    action=parsed_payload.action,
+                    channel_id=parsed_payload.channel_id,
+                )
             else:
                 raise ValueError(f"Comando no soportado: {envelope.command_id}")
 
@@ -345,6 +361,10 @@ class CommandDispatcher:
                 success_msg = f"Tecla '{extra_data.get('key')}' enviada."
             elif envelope.command_id == CommandCatalog.SYSTEM_STATS:
                 success_msg = "Métricas del sistema recolectadas exitosamente."
+            elif envelope.command_id == CommandCatalog.DISCORD_STATUS:
+                success_msg = "Estado de Discord obtenido exitosamente."
+            elif envelope.command_id == CommandCatalog.DISCORD_ACTION:
+                success_msg = f"Acción de Discord '{extra_data.get('action')}' ejecutada."
             else:
                 success_msg = f"Comando {envelope.command_id.value} ejecutado exitosamente."
 
@@ -378,6 +398,14 @@ class CommandDispatcher:
                 command_id=envelope.command_id.value,
                 message="No se pudo cerrar la aplicación solicitada.",
                 error_code="APP_CLOSE_FAILED"
+            )
+        except DiscordRpcError as e:
+            logger.warning("Aviso en controlador de Discord: %s", e)
+            return ExecutionResult(
+                status=ExecutionStatus.ERROR,
+                command_id=envelope.command_id.value,
+                message=str(e),
+                error_code="DISCORD_RPC_ERROR"
             )
         except AudioMixerError as e:
             logger.error("Error en mezclador de audio: %s", e)
