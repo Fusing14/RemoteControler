@@ -1,9 +1,9 @@
 """
 Suite exhaustiva de verificación de Auditoría Ofensiva/Defensiva Zero-Trust,
-Wake-on-LAN Multi-Ruta, Desbloqueo de Sesión Windows 11 y Actualizador Resiliente.
+Desbloqueo de Sesión Windows 11 y Actualizador Resiliente.
 
 Verifica explícitamente las 12 vulnerabilidades clásicas de herramientas de control remoto (Fase 1),
-el encendido en frío Wake-on-LAN (Fase 2), la secuencia de desbloqueo Winlogon en 5 pasos (Fase 3)
+la secuencia de desbloqueo Winlogon en 5 pasos (Fase 3)
 y la auto-reparación de actualizaciones ante falta de '.git' (error 128) o Zip Slip (Fase 4).
 """
 
@@ -36,14 +36,6 @@ from host.core.crypto.signer import (
     sign_canonical,
 )
 from host.core.discovery.app_scanner import launch_system_app
-from host.core.network.wol import (
-    _is_ethernet_adapter,
-    _is_virtual_adapter,
-    configure_windows_wol,
-    get_primary_adapter_info,
-    normalize_mac_address,
-    send_magic_packet,
-)
 from host.core.security.anti_replay import AntiReplayValidator
 from host.core.security.path_security import (
     enforce_restrictive_acls,
@@ -383,35 +375,8 @@ def test_cwe20_keystroke_injection_abuse_blocked():
 
 
 # =====================================================================
-# FASE 2 & FASE 3 & FASE 4: WoL Multi-Ruta, Secuencia Unlock Win11 y Updater Resiliente
+# FASE 3 & FASE 4: Secuencia Unlock Win11 y Updater Resiliente
 # =====================================================================
-
-def test_phase2_virtual_adapter_filtering_and_multiroute_wol(monkeypatch):
-    """Filtra adaptadores virtuales (Tailscale, ZeroTier, WSL, Docker) y envía por puertos 7, 9 y 40000."""
-    assert _is_virtual_adapter("Tailscale Tunnel", "100.80.1.2") is True
-    assert _is_virtual_adapter("ZeroTier One Virtual Port", "192.168.192.1") is True
-    assert _is_virtual_adapter("Hyper-V Virtual Ethernet Adapter", "172.20.0.1") is True
-    assert _is_virtual_adapter("Realtek PCIe GbE Family Controller", "192.168.1.50") is False
-    assert _is_ethernet_adapter("Realtek PCIe GbE Family Controller") is True
-    assert _is_ethernet_adapter("Intel(R) Wi-Fi 6 AX200 160MHz") is False
-
-    mock_sock = MagicMock()
-    monkeypatch.setattr("socket.socket", lambda *args, **kwargs: mock_sock)
-    with patch("host.core.network.wol.time.sleep"):
-        ok = send_magic_packet(
-            "30:56:0F:23:15:2C",
-            broadcast_ip="192.168.1.255",
-            unicast_ips=["192.168.1.50", "100.85.10.20"],
-        )
-        assert ok is True
-
-    sent_targets = {call[0][1] for call in mock_sock.sendto.call_args_list}
-    for port in (7, 9, 40000):
-        assert ("255.255.255.255", port) in sent_targets
-        assert ("192.168.1.255", port) in sent_targets
-        assert ("192.168.1.50", port) in sent_targets
-        assert ("100.85.10.20", port) in sent_targets
-
 
 def test_phase3_windows11_unlock_5step_sequence_and_stored_pin(tmp_path: Path, monkeypatch):
     """Verifica el desbloqueo en 1 toque con PIN DPAPI y la secuencia de 5 pasos en Winlogon."""

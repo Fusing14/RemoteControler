@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -173,12 +174,20 @@ class _ScannerScreenState extends State<ScannerScreen> {
             onDetect: _handleBarcodeDetected,
           ),
 
-          // 2. Máscara oscura con mira central estilo Stream Deck
+          // 2. Máscara oscura con mira central estilo Stream Deck (adaptativa en vertical y horizontal)
           Positioned.fill(
             child: LayoutBuilder(
               builder: (context, constraints) {
-                final size = constraints.maxWidth * 0.72;
-                return Center(
+                final shortest =
+                    math.min(constraints.maxWidth, constraints.maxHeight);
+                final isLandscape =
+                    constraints.maxWidth > constraints.maxHeight;
+                final size =
+                    (shortest * (isLandscape ? 0.56 : 0.70)).clamp(140.0, 300.0);
+                return Align(
+                  alignment: isLandscape
+                      ? const Alignment(-0.45, 0.0)
+                      : const Alignment(0.0, -0.22),
                   child: Container(
                     width: size,
                     height: size,
@@ -233,58 +242,83 @@ class _ScannerScreenState extends State<ScannerScreen> {
               ),
             ),
 
-          // 4. Panel inferior de instrucciones y botón manual
-          Positioned(
-            bottom: 40,
-            left: 24,
-            right: 24,
-            child: Column(
-              children: [
-                if (_errorMessage != null) ...[
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 12),
-                    margin: const EdgeInsets.only(bottom: 16),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFEF4444).withOpacity(0.9),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(
-                      _errorMessage!,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
+          // 4. Panel de instrucciones y botón manual (adaptativo a horizontal y vertical sin overflow)
+          SafeArea(
+            child: OrientationBuilder(
+              builder: (context, orientation) {
+                final isLandscape = orientation == Orientation.landscape;
+                final panelContent = SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_errorMessage != null) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 10),
+                          margin: const EdgeInsets.only(bottom: 12),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFEF4444).withOpacity(0.92),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            _errorMessage!,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ],
+                      const Text(
+                        'Apunta la cámara al código QR generado en el PC con:\n"python host/main.py pair"',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Color(0xFF94A3B8),
+                          fontSize: 13,
+                          height: 1.4,
+                        ),
                       ),
+                      const SizedBox(height: 14),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          backgroundColor: Colors.black45,
+                          side: const BorderSide(color: Color(0xFF334155)),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 18, vertical: 11),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        icon: const Icon(Icons.keyboard, size: 18),
+                        label: const Text('Ingresar Payload Manualmente'),
+                        onPressed: _showManualEntryDialog,
+                      ),
+                    ],
+                  ),
+                );
+
+                if (isLandscape) {
+                  return Align(
+                    alignment: Alignment.centerRight,
+                    child: Container(
+                      width: MediaQuery.of(context).size.width * 0.42,
+                      padding: const EdgeInsets.all(20),
+                      child: panelContent,
                     ),
+                  );
+                }
+
+                return Align(
+                  alignment: Alignment.bottomCenter,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+                    child: panelContent,
                   ),
-                ],
-                const Text(
-                  'Apunta la cámara al código QR generado en el PC con:\n"python host/main.py pair"',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: Color(0xFF94A3B8),
-                    fontSize: 13,
-                    height: 1.4,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.white,
-                    side: const BorderSide(color: Color(0xFF334155)),
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 20, vertical: 12),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  icon: const Icon(Icons.keyboard, size: 18),
-                  label: const Text('Ingresar Payload Manualmente'),
-                  onPressed: _showManualEntryDialog,
-                ),
-              ],
+                );
+              },
             ),
           ),
         ],

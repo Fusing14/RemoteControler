@@ -40,13 +40,6 @@ from host.core.autostart import (
     create_desktop_shortcut,
 )
 from pathlib import Path
-from host.core.network.wol import (
-    get_primary_physical_mac,
-    get_broadcast_ip,
-    get_lan_ip,
-    configure_windows_wol,
-    diagnose_wol_status,
-)
 from host.core.updater import perform_resilient_update
 from host.transport.network_utils import get_tailscale_ip, validate_bind_address
 from host.transport.server import create_app
@@ -86,15 +79,6 @@ class HostDashboardApp:
         self.server_port = int(self.config.get("port", 8443))
 
         self.is_admin = is_elevated_admin()
-        try:
-            self.mac_address = get_primary_physical_mac()
-            self.broadcast_ip = get_broadcast_ip()
-            self.lan_ip = get_lan_ip()
-        except Exception:
-            self.mac_address = "No detectado"
-            self.broadcast_ip = "255.255.255.255"
-            self.lan_ip = "127.0.0.1"
-
         self._qr_image_ref = None  # Evitar recolección de basura en Tkinter
 
         self._setup_window()
@@ -221,20 +205,11 @@ class HostDashboardApp:
         self.lbl_pin_status.grid(row=2, column=1, sticky="w", padx=10, pady=2)
         self._update_pin_status_label()
 
-        ttk.Label(info_grid, text="Wake-on-LAN (MAC):", style="CardMuted.TLabel").grid(row=3, column=0, sticky="w", pady=2)
-        mac_text = (
-            f"{self.mac_address} | LAN: {self.lan_ip} | Broadcast: {self.broadcast_ip}"
-            if self.mac_address and self.mac_address != "No detectado"
-            else "No detectado"
-        )
-        self.lbl_wol = ttk.Label(info_grid, text=mac_text, style="Card.TLabel", font=("Consolas", 9))
-        self.lbl_wol.grid(row=3, column=1, sticky="w", padx=10, pady=2)
-
-        ttk.Label(info_grid, text="Permisos de Windows:", style="CardMuted.TLabel").grid(row=4, column=0, sticky="w", pady=2)
+        ttk.Label(info_grid, text="Permisos de Windows:", style="CardMuted.TLabel").grid(row=3, column=0, sticky="w", pady=2)
         perm_text = "Administrador (Elevado - Desbloqueo Total)" if self.is_admin else "Usuario Estándar (Sin elevación)"
         perm_color = COLOR_SUCCESS if self.is_admin else COLOR_WARNING
         self.lbl_perms = tk.Label(info_grid, text=perm_text, fg=perm_color, bg=CARD_BG, font=("Segoe UI", 9, "bold"))
-        self.lbl_perms.grid(row=4, column=1, sticky="w", padx=10, pady=2)
+        self.lbl_perms.grid(row=3, column=1, sticky="w", padx=10, pady=2)
 
         # Botonera de acciones de servidor
         btn_row = ttk.Frame(server_card, style="Card.TFrame")
@@ -362,22 +337,6 @@ class HostDashboardApp:
             cursor="hand2",
         )
         btn_shortcut.pack(side="left", padx=(0, 8))
-
-        btn_wol = tk.Button(
-            prefs_btn_row,
-            text="⚡ Configurar Placa/Red (WoL)",
-            command=self._configure_wol,
-            bg="#1E2230",
-            fg=TEXT_PRIMARY,
-            activebackground="#2A3144",
-            activeforeground="#FFFFFF",
-            font=("Segoe UI", 9),
-            relief="flat",
-            padx=10,
-            pady=4,
-            cursor="hand2",
-        )
-        btn_wol.pack(side="left")
 
         # 4. Tarjeta: Dispositivos Móviles Autorizados
         devices_card = self._create_card(main_container, "Teléfonos y Dispositivos Vinculados")
@@ -509,28 +468,6 @@ class HostDashboardApp:
             messagebox.showerror(
                 "Error al Crear Acceso Directo",
                 f"Ocurrió un error al crear el acceso directo:\n{e}",
-                parent=self.root,
-            )
-
-    def _configure_wol(self) -> None:
-        try:
-            res = configure_windows_wol()
-            if res.get("success"):
-                messagebox.showinfo(
-                    "Configuración Wake-on-LAN",
-                    f"Configuración completada exitosamente:\n\n{res.get('message')}",
-                    parent=self.root,
-                )
-            else:
-                messagebox.showwarning(
-                    "Configuración Wake-on-LAN Parcial",
-                    f"Atención:\n\n{res.get('message')}\n\nPara deshabilitar el Inicio Rápido (Fast Startup), ejecuta RemoteControler como Administrador.",
-                    parent=self.root,
-                )
-        except Exception as e:
-            messagebox.showerror(
-                "Error en Configuración WoL",
-                f"Ocurrió un error al configurar la tarjeta de red:\n{e}",
                 parent=self.root,
             )
 

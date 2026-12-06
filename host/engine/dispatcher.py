@@ -31,7 +31,6 @@ from host.engine.contracts.commands import (
     MouseClickPayload,
 )
 import socket
-from host.core.network.wol import get_primary_physical_mac, get_broadcast_ip, get_lan_ip
 from host.engine.contracts.envelope import SignedEnvelope
 from host.core.storage.device_store import TrustedDeviceStore
 from host.core.security.anti_replay import AntiReplayValidator
@@ -237,15 +236,9 @@ class CommandDispatcher:
                 extra_data = {"url": opened}
             elif envelope.command_id == CommandCatalog.HOST_INFO:
                 assert isinstance(parsed_payload, HostInfoPayload)
-                mac = get_primary_physical_mac()
-                bcast = get_broadcast_ip()
-                lan_ip = get_lan_ip()
                 dev_name = socket.gethostname()
                 cert_fp = self.device_store.get_host_cert_fingerprint() or ""
                 extra_data = {
-                    "mac_address": mac,
-                    "broadcast_ip": bcast,
-                    "lan_ip": lan_ip,
                     "device_name": dev_name,
                     "cert_fingerprint": cert_fp,
                     "has_stored_pin": has_unlock_pin(),
@@ -280,7 +273,7 @@ class CommandDispatcher:
             elif envelope.command_id == CommandCatalog.MIC_AUDIO_CHUNK:
                 success_msg = "Fragmento de audio procesado."
             elif envelope.command_id == CommandCatalog.HOST_INFO:
-                success_msg = f"Información del host obtenida exitosamente: {extra_data.get('device_name')} ({extra_data.get('mac_address')})"
+                success_msg = f"Información del host obtenida exitosamente: {extra_data.get('device_name')}"
             elif envelope.command_id == CommandCatalog.MEDIA_NEXT:
                 success_msg = "Pista siguiente reproducida exitosamente."
             elif envelope.command_id == CommandCatalog.MEDIA_PREVIOUS:

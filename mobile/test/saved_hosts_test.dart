@@ -19,9 +19,7 @@ void main() {
       await storage.write(PairingClient.keyPairedEndpoint, '100.85.12.34:8443');
       await storage.write(
           PairingClient.keyPairedHostDeviceId, 'host-device-abc');
-      await storage.write(
-          PairingClient.keyPairedMacAddress, '30:56:0F:23:15:2C');
-      await storage.write(PairingClient.keyPairedBroadcastIp, '192.168.1.255');
+      await storage.write(PairingClient.keyPairedCertFingerprint, 'f' * 64);
 
       final service = SavedHostsService(storage: storage);
       await service.ensureInitialized();
@@ -30,12 +28,35 @@ void main() {
       expect(hosts.length, equals(1));
       expect(hosts.first.endpoint, equals('100.85.12.34:8443'));
       expect(hosts.first.deviceId, equals('host-device-abc'));
-      expect(hosts.first.macAddress, equals('30:56:0F:23:15:2C'));
-      expect(hosts.first.broadcastIp, equals('192.168.1.255'));
+      expect(hosts.first.certFingerprint, equals('f' * 64));
 
       final active = await service.getActiveHost();
       expect(active, isNotNull);
       expect(active!.endpoint, equals('100.85.12.34:8443'));
+    });
+
+    test(
+        'Deserializa PCs guardados con campos WoL heredados sin lanzar excepciones',
+        () async {
+      final legacyList = [
+        {
+          'id': 'pc-legacy',
+          'custom_name': 'PC Oficina',
+          'endpoint': '100.64.5.10:8443',
+          'device_id': 'pc-legacy',
+          'mac_address': '30:56:0F:23:15:2C',
+          'broadcast_ip': '192.168.1.255',
+          'last_connected_at': 1700000100,
+        }
+      ];
+      await storage.write(
+          SavedHostsService.keyHostsList, json.encode(legacyList));
+
+      final service = SavedHostsService(storage: storage);
+      final hosts = await service.getHosts();
+      expect(hosts.length, equals(1));
+      expect(hosts.first.customName, equals('PC Oficina'));
+      expect(hosts.first.endpoint, equals('100.64.5.10:8443'));
     });
 
     test('Añadir múltiples ordenadores y alternar el PC activo', () async {

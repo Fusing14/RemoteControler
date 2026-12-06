@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../transport/control_client.dart';
+import '../utils/orientation_helper.dart';
 import '../utils/touch_coordinate_mapper.dart';
 
 /// Pantalla para visualización del escritorio del PC en tiempo real con zoom interactivo
@@ -49,6 +50,7 @@ class _ScreenViewerScreenState extends State<ScreenViewerScreen>
   // Lista de efectos visuales táctiles (ripple pulsante)
   final List<ClickRippleEffect> _ripples = [];
   Timer? _rippleTimer;
+  Size? _lastContainerSize;
 
   @override
   void initState() {
@@ -165,6 +167,20 @@ class _ScreenViewerScreenState extends State<ScreenViewerScreen>
 
   void _resetZoom() {
     _transformationController.value = Matrix4.identity();
+  }
+
+  Future<void> _setOrientationMode(OrientationMode mode) async {
+    await OrientationHelper.applyMode(mode);
+    _resetZoom();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Orientación: ${OrientationHelper.labelFor(mode)}'),
+          duration: const Duration(seconds: 1),
+          backgroundColor: const Color(0xFF6366F1),
+        ),
+      );
+    }
   }
 
   void _triggerRipple(Offset screenPosition, Color color) {
@@ -361,6 +377,73 @@ class _ScreenViewerScreenState extends State<ScreenViewerScreen>
                 return items;
               },
             ),
+          ValueListenableBuilder<OrientationMode>(
+            valueListenable: OrientationHelper.modeNotifier,
+            builder: (context, currentMode, _) {
+              return PopupMenuButton<OrientationMode>(
+                icon: Icon(
+                  OrientationHelper.iconFor(currentMode),
+                  color: currentMode == OrientationMode.auto
+                      ? Colors.white70
+                      : const Color(0xFF06B6D4),
+                ),
+                tooltip:
+                    'Orientación (${OrientationHelper.labelFor(currentMode)})',
+                initialValue: currentMode,
+                onSelected: _setOrientationMode,
+                itemBuilder: (_) => [
+                  PopupMenuItem(
+                    value: OrientationMode.auto,
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.screen_rotation_rounded,
+                          size: 20,
+                          color: currentMode == OrientationMode.auto
+                              ? const Color(0xFF10B981)
+                              : Colors.white70,
+                        ),
+                        const SizedBox(width: 10),
+                        const Text('Automático'),
+                      ],
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: OrientationMode.landscape,
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.stay_current_landscape_rounded,
+                          size: 20,
+                          color: currentMode == OrientationMode.landscape
+                              ? const Color(0xFF10B981)
+                              : Colors.white70,
+                        ),
+                        const SizedBox(width: 10),
+                        const Text('Horizontal (Landscape)'),
+                      ],
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: OrientationMode.portrait,
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.stay_current_portrait_rounded,
+                          size: 20,
+                          color: currentMode == OrientationMode.portrait
+                              ? const Color(0xFF10B981)
+                              : Colors.white70,
+                        ),
+                        const SizedBox(width: 10),
+                        const Text('Vertical (Portrait)'),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
           IconButton(
             icon: const Icon(Icons.zoom_out_map, color: Colors.white70),
             tooltip: 'Restablecer Zoom',
@@ -491,6 +574,21 @@ class _ScreenViewerScreenState extends State<ScreenViewerScreen>
                       builder: (context, constraints) {
                         final containerSize =
                             Size(constraints.maxWidth, constraints.maxHeight);
+
+                        // Si cambia la orientación o dimensiones del contenedor, restablecer matriz de zoom
+                        // para que TouchCoordinateMapper mantenga precisión milimétrica 1:1 en horizontal/vertical
+                        if (_lastContainerSize != null &&
+                            (_lastContainerSize!.width != containerSize.width ||
+                                _lastContainerSize!.height !=
+                                    containerSize.height)) {
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (mounted) {
+                              _transformationController.value =
+                                  Matrix4.identity();
+                            }
+                          });
+                        }
+                        _lastContainerSize = containerSize;
 
                         return Listener(
                           onPointerDown: (_) {

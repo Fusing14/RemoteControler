@@ -50,12 +50,6 @@ from host.engine.contracts.commands import (
     AppClosePayload,
     HostInfoPayload,
 )
-from host.core.network.wol import (
-    build_magic_packet,
-    get_primary_physical_mac,
-    get_broadcast_ip,
-    get_primary_adapter_info,
-)
 from host.engine.contracts.envelope import SignedEnvelope
 from host.engine.dispatcher import CommandDispatcher, ExecutionStatus
 from host.engine.handlers.screen import capture_screen_jpeg
@@ -698,54 +692,8 @@ def test_app_close_success(test_setup):
             proc.kill()
 
 
-def test_wol_magic_packet_generation():
-    """Valida la generación de paquetes mágicos Wake-on-LAN estándar de 102 bytes."""
-    mac_colon = "30:56:0F:23:15:2C"
-    mac_dash = "30-56-0F-23-15-2C"
-
-    pkt1 = build_magic_packet(mac_colon)
-    pkt2 = build_magic_packet(mac_dash)
-
-    assert len(pkt1) == 102
-    assert len(pkt2) == 102
-    assert pkt1 == pkt2
-
-    # Primeros 6 bytes son 0xFF
-    assert pkt1[:6] == b"\xff" * 6
-
-    # 16 repeticiones de la MAC (6 bytes cada una)
-    expected_mac_bytes = bytes.fromhex("30560F23152C")
-    for i in range(16):
-        start = 6 + i * 6
-        assert pkt1[start:start + 6] == expected_mac_bytes
-
-    # Formato inválido lanza ValueError
-    with pytest.raises(ValueError):
-        build_magic_packet("invalid_mac")
-
-    with pytest.raises(ValueError):
-        build_magic_packet("00:11:22")
-
-
-def test_wol_adapter_detection():
-    """Valida la detección de adaptador físico y cálculo de broadcast IP para WoL."""
-    mac = get_primary_physical_mac()
-    assert isinstance(mac, str)
-    assert len(mac.split(":")) == 6
-
-    bcast = get_broadcast_ip()
-    assert isinstance(bcast, str)
-    assert len(bcast.split(".")) == 4
-
-    info = get_primary_adapter_info()
-    assert "mac" in info
-    assert "broadcast_ip" in info
-    assert "ipv4" in info
-    assert "description" in info
-
-
 def test_host_info_command(test_setup):
-    """Valida el despacho del comando HOST_INFO devolviendo MAC y datos del equipo."""
+    """Valida el despacho del comando HOST_INFO devolviendo datos del equipo sin campos WoL."""
     dispatcher = test_setup["dispatcher"]
     envelope = create_envelope(
         setup=test_setup,
@@ -755,10 +703,11 @@ def test_host_info_command(test_setup):
     result = dispatcher.dispatch(envelope)
     assert result.status == ExecutionStatus.SUCCESS
     assert result.command_id == "HOST_INFO"
-    assert "mac_address" in result.data
-    assert "broadcast_ip" in result.data
     assert "device_name" in result.data
-    assert len(result.data["mac_address"].split(":")) == 6
+    assert "cert_fingerprint" in result.data
+    assert "has_stored_pin" in result.data
+    assert "mac_address" not in result.data
+    assert "broadcast_ip" not in result.data
 
 
 def test_running_apps_categorization():
@@ -785,26 +734,6 @@ def test_running_apps_categorization():
         assert isinstance(app["name"], str)
         if app.get("category") == "primary":
             assert "overlay" not in app["title"].lower()
-
-
-def test_wol_send_magic_packet_dual_burst(monkeypatch):
-    """Valida que send_magic_packet transmita dos ráfagas multi-puerto y multi-destino."""
-    from host.core.network.wol import send_magic_packet
-    mock_sock = MagicMock()
-    monkeypatch.setattr("socket.socket", lambda *args, **kwargs: mock_sock)
-
-    with patch("host.core.network.wol.time.sleep") as mock_sleep:
-        success = send_magic_packet("30:56:0F:23:15:2C", broadcast_ip="192.168.1.255", port=9)
-        assert success is True
-        # Debe haber llamado a sleep(0.1) entre ráfagas
-        mock_sleep.assert_called_with(0.1)
-
-    # Debe haber enviado paquetes a (192.168.1.255, 9), (255.255.255.255, 9),
-    # y también al puerto 7 en ambas ráfagas (2 ráfagas * 2 destinos * 2 puertos = 8 llamadas sendto)
-    assert mock_sock.sendto.call_count >= 4
-    sent_destinations = [call[0][1] for call in mock_sock.sendto.call_args_list]
-    assert ("192.168.1.255", 9) in sent_destinations
-    assert ("255.255.255.255", 9) in sent_destinations
 
 
 def test_unlock_elevation_and_session_helpers():

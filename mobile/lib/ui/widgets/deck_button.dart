@@ -106,61 +106,76 @@ class _DeckButtonState extends State<DeckButton>
                 ),
                 Padding(
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      // Icono o Spinner de ejecución
-                      Center(
-                        child: AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 200),
-                          child: _isLoading
-                              ? SizedBox(
-                                  width: 34,
-                                  height: 34,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 3,
-                                    valueColor: AlwaysStoppedAnimation<Color>(
-                                        effectiveColor),
-                                  ),
-                                )
-                              : Icon(
-                                  widget.icon,
-                                  size: 34,
-                                  color: effectiveColor,
-                                ),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      // Título del botón
-                      Text(
-                        widget.label,
-                        textAlign: TextAlign.center,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Color(0xFFF1F5F9),
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.2,
-                        ),
-                      ),
-                      if (widget.subtitle != null) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          widget.subtitle!,
-                          textAlign: TextAlign.center,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: const Color(0xFF94A3B8).withOpacity(0.8),
-                            fontSize: 10,
-                            fontWeight: FontWeight.w500,
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final isCompact = constraints.maxHeight < 92;
+                      final iconSize = isCompact ? 24.0 : 32.0;
+                      final gap = isCompact ? 6.0 : 10.0;
+
+                      return Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        mainAxisSize: MainAxisSize.max,
+                        children: [
+                          // Icono o Spinner de ejecución
+                          Center(
+                            child: AnimatedSwitcher(
+                              duration: const Duration(milliseconds: 200),
+                              child: _isLoading
+                                  ? SizedBox(
+                                      width: iconSize,
+                                      height: iconSize,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 3,
+                                        valueColor:
+                                            AlwaysStoppedAnimation<Color>(
+                                                effectiveColor),
+                                      ),
+                                    )
+                                  : Icon(
+                                      widget.icon,
+                                      size: iconSize,
+                                      color: effectiveColor,
+                                    ),
+                            ),
                           ),
-                        ),
-                      ],
-                    ],
+                          SizedBox(height: gap),
+                          // Título del botón
+                          Flexible(
+                            child: Text(
+                              widget.label,
+                              textAlign: TextAlign.center,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: const Color(0xFFF1F5F9),
+                                fontSize: isCompact ? 12.5 : 14,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.2,
+                              ),
+                            ),
+                          ),
+                          if (widget.subtitle != null) ...[
+                            const SizedBox(height: 2),
+                            Flexible(
+                              child: Text(
+                                widget.subtitle!,
+                                textAlign: TextAlign.center,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color:
+                                      const Color(0xFF94A3B8).withOpacity(0.8),
+                                  fontSize: isCompact ? 9.5 : 10,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      );
+                    },
                   ),
                 ),
               ],

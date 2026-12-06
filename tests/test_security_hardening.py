@@ -123,7 +123,8 @@ def test_websocket_command_catalog_regression(security_test_env):
         resp1 = json.loads(ws.receive_text())
         assert resp1["status"] == "SUCCESS"
         assert resp1["command_id"] == "HOST_INFO"
-        assert "mac_address" in resp1["data"]
+        assert "device_name" in resp1["data"]
+        assert "cert_fingerprint" in resp1["data"]
 
         # 2. Enviar MIC_AUDIO_CHUNK legítimo desde dispositivo emparejado
         audio_pcm = b"\x00\x00" * 400

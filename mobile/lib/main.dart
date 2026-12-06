@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'crypto/key_manager.dart';
 import 'services/secure_storage_adapter.dart';
@@ -9,6 +10,14 @@ import 'ui/screens/deck_screen.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Desbloquear las 4 orientaciones (Vertical y Horizontal) a nivel global
+  await SystemChrome.setPreferredOrientations(const [
+    DeviceOrientation.portraitUp,
+    DeviceOrientation.portraitDown,
+    DeviceOrientation.landscapeLeft,
+    DeviceOrientation.landscapeRight,
+  ]);
 
   // 1. Inicialización de la identidad criptográfica respaldada por Hardware Keystore / Keychain
   final storage = FlutterSecureStorageAdapter();

@@ -1,7 +1,7 @@
 /// Servicio de gestión y persistencia multi-PC (Multi-Host Manager).
 /// Permite almacenar múltiples ordenadores vinculados, asignarles nombres personalizados,
-/// almacenar su IP de Tailscale, IP LAN local, IP de broadcast, MAC física y huella TLS
-/// (Certificate Pinning SHA-256), monitorizar su estado (/health) y alternar entre ellos.
+/// almacenar su IP de Tailscale, IP LAN opcional y huella TLS (Certificate Pinning SHA-256),
+/// monitorizar su estado (/health) y alternar entre ellos.
 library;
 
 import 'dart:convert';
@@ -16,8 +16,6 @@ class SavedHost {
   final String customName;
   final String endpoint;
   final String deviceId;
-  final String? macAddress;
-  final String? broadcastIp;
   final String? lanIp;
   final String? certFingerprint;
   final int lastConnectedAt;
@@ -27,8 +25,6 @@ class SavedHost {
     required this.customName,
     required this.endpoint,
     required this.deviceId,
-    this.macAddress,
-    this.broadcastIp,
     this.lanIp,
     this.certFingerprint,
     required this.lastConnectedAt,
@@ -39,8 +35,6 @@ class SavedHost {
     String? customName,
     String? endpoint,
     String? deviceId,
-    String? macAddress,
-    String? broadcastIp,
     String? lanIp,
     String? certFingerprint,
     int? lastConnectedAt,
@@ -50,8 +44,6 @@ class SavedHost {
       customName: customName ?? this.customName,
       endpoint: endpoint ?? this.endpoint,
       deviceId: deviceId ?? this.deviceId,
-      macAddress: macAddress ?? this.macAddress,
-      broadcastIp: broadcastIp ?? this.broadcastIp,
       lanIp: lanIp ?? this.lanIp,
       certFingerprint: certFingerprint ?? this.certFingerprint,
       lastConnectedAt: lastConnectedAt ?? this.lastConnectedAt,
@@ -63,13 +55,13 @@ class SavedHost {
         'custom_name': customName,
         'endpoint': endpoint,
         'device_id': deviceId,
-        'mac_address': macAddress,
-        'broadcast_ip': broadcastIp,
         'lan_ip': lanIp,
         'cert_fingerprint': certFingerprint,
         'last_connected_at': lastConnectedAt,
       };
 
+  /// Deserialización retrocompatible: ignora silenciosamente campos heredados
+  /// como 'mac_address' o 'broadcast_ip' si el usuario ya tenía ordenadores guardados.
   factory SavedHost.fromJson(Map<String, dynamic> json) => SavedHost(
         id: json['id'] as String? ??
             json['device_id'] as String? ??
@@ -78,8 +70,6 @@ class SavedHost {
         customName: json['custom_name'] as String? ?? 'Mi Ordenador',
         endpoint: json['endpoint'] as String? ?? '',
         deviceId: json['device_id'] as String? ?? '',
-        macAddress: json['mac_address'] as String?,
-        broadcastIp: json['broadcast_ip'] as String?,
         lanIp: json['lan_ip'] as String?,
         certFingerprint: json['cert_fingerprint'] as String?,
         lastConnectedAt: json['last_connected_at'] as int? ?? 0,
@@ -111,9 +101,6 @@ class SavedHostsService {
       final legacyDeviceId =
           await _storage.read(PairingClient.keyPairedHostDeviceId) ??
               'migrated-host';
-      final legacyMac = await _storage.read(PairingClient.keyPairedMacAddress);
-      final legacyBcast =
-          await _storage.read(PairingClient.keyPairedBroadcastIp);
       final legacyLanIp = await _storage.read(PairingClient.keyPairedLanIp);
       final legacyCertFp =
           await _storage.read(PairingClient.keyPairedCertFingerprint);
@@ -123,8 +110,6 @@ class SavedHostsService {
         customName: 'Mi Ordenador Principal',
         endpoint: legacyEndpoint.trim(),
         deviceId: legacyDeviceId,
-        macAddress: legacyMac,
-        broadcastIp: legacyBcast,
         lanIp: legacyLanIp,
         certFingerprint: legacyCertFp,
         lastConnectedAt: DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000,
@@ -174,14 +159,6 @@ class SavedHostsService {
     if (found != null) {
       await _storage.write(PairingClient.keyPairedEndpoint, found.endpoint);
       await _storage.write(PairingClient.keyPairedHostDeviceId, found.deviceId);
-      if (found.macAddress != null) {
-        await _storage.write(
-            PairingClient.keyPairedMacAddress, found.macAddress!);
-      }
-      if (found.broadcastIp != null) {
-        await _storage.write(
-            PairingClient.keyPairedBroadcastIp, found.broadcastIp!);
-      }
       if (found.lanIp != null) {
         await _storage.write(PairingClient.keyPairedLanIp, found.lanIp!);
       }
@@ -211,8 +188,6 @@ class SavedHostsService {
     required String endpoint,
     required String deviceId,
     String? customName,
-    String? macAddress,
-    String? broadcastIp,
     String? lanIp,
     String? certFingerprint,
   }) async {
@@ -230,8 +205,6 @@ class SavedHostsService {
         endpoint: endpoint,
         deviceId: deviceId,
         customName: customName ?? prev.customName,
-        macAddress: macAddress ?? prev.macAddress,
-        broadcastIp: broadcastIp ?? prev.broadcastIp,
         lanIp: lanIp ?? prev.lanIp,
         certFingerprint: certFingerprint ?? prev.certFingerprint,
         lastConnectedAt: now,
@@ -244,8 +217,6 @@ class SavedHostsService {
         customName: defaultName,
         endpoint: endpoint,
         deviceId: deviceId,
-        macAddress: macAddress,
-        broadcastIp: broadcastIp,
         lanIp: lanIp,
         certFingerprint: certFingerprint,
         lastConnectedAt: now,
@@ -282,8 +253,6 @@ class SavedHostsService {
         await _storage.delete(keyActiveHostId);
         await _storage.delete(PairingClient.keyPairedEndpoint);
         await _storage.delete(PairingClient.keyPairedHostDeviceId);
-        await _storage.delete(PairingClient.keyPairedMacAddress);
-        await _storage.delete(PairingClient.keyPairedBroadcastIp);
         await _storage.delete(PairingClient.keyPairedLanIp);
         await _storage.delete(PairingClient.keyPairedCertFingerprint);
       }

@@ -141,4 +141,40 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
   - Re-ejecución íntegra de `py_compile` (**60/60 OK**), `pytest tests` (**131/131 passed**), `dart analyze` (**0 issues**) y las 6 suites de `mobile/test/` (**35/35 passed**).
   - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
 
+---
+
+## 8. Refactorización Funcional: Landscape, Retirada de WoL, Fix de Procesos y Mis Aplicaciones
+
+### 8.1 Cambios Implementados
+1. **Soporte Completo de Orientación Horizontal (Landscape) en Flutter (`main.dart`, `orientation_helper.dart`, `deck_screen.dart`, `screen_viewer_screen.dart`, `hosts_manager_screen.dart`, `scanner_screen.dart`, `apps_screen.dart`, `deck_button.dart`):**
+   - Desbloqueadas las 4 orientaciones (`portraitUp`, `portraitDown`, `landscapeLeft`, `landscapeRight`) desde el arranque en `main.dart` manteniendo `AndroidManifest.xml` libre de bloqueo vertical.
+   - Añadido `OrientationHelper` y selector rápido de orientación (**Automático / Horizontal / Vertical**) en la barra superior de `DeckScreen` y `ScreenViewerScreen`.
+   - Adaptados los layouts con `LayoutBuilder` / `OrientationBuilder` / `Wrap` y cuadrículas dinámicas (3–4 columnas en horizontal, controles multimedia lado a lado, `DeckButton` compacto sin `RenderFlex overflow`, y reseteo automático de la matriz de zoom en `ScreenViewerScreen` al rotar para preservar la precisión táctil 1:1 con `TouchCoordinateMapper`).
+2. **Eliminación Completa de Wake-on-LAN (WoL):**
+   - **Host:** Eliminado `host/core/network/wol.py` y retiradas todas las referencias en `host/ui/gui.py`, `host/core/storage/pairing.py`, `host/engine/dispatcher.py`, `host/engine/contracts/commands.py`, `host/core/autostart.py` e `install_host.ps1` (retiradas las modificaciones de `HiberbootEnabled`, `Enable-NetAdapterPowerManagement` y puertos UDP 7/9/40000; conservadas reglas TCP 8443/8000, dependencias y acceso directo).
+   - **Mobile:** Eliminado `mobile/lib/services/wol_service.dart`, retirado el flujo y botones de WoL en `deck_screen.dart` y `hosts_manager_screen.dart`, limpiados `macAddress` y `broadcastIp` de `saved_hosts_service.dart` y `pairing_client.dart` manteniendo retrocompatibilidad silenciosa en `SavedHost.fromJson`, y migrado `zero_trust_wol_test.dart` -> `zero_trust_test.dart`.
+3. **Auditoría y Corrección Definitiva de Detección de Procesos y Aplicaciones (`process_manager.py`, `app_scanner.py`, `game_scanner.py`, `apps.py`, `server.py`):**
+   - Prototipos Win32 de 64-bit completos (`EnumDesktopWindows`, `EnumChildWindows`, `OpenInputDesktop`, `OpenProcess`, `CloseDesktop`, `PostMessageW`) y cierre garantizado de handles sin fugas.
+   - Soporte real para aplicaciones UWP alojadas en `ApplicationFrameHost.exe` resolviendo el proceso hijo real y mostrando el título visible de la ventana.
+   - Manejo granular por proceso de `psutil.NoSuchProcess`, `psutil.AccessDenied`, `psutil.ZombieProcess`, `OSError` y `PermissionError`, usando `cpu_percent(interval=None)` no bloqueante y filtrando procesos del núcleo/Session 0.
+   - Despacho no bloqueante en `host/transport/server.py` ejecutando `dispatcher.dispatch_safe` mediante `await asyncio.to_thread(...)` para no bloquear el event loop `asyncio` durante escaneos Win32/`psutil`.
+   - `app_scanner.py` migrado a recorrido tolerante con `os.walk(..., onerror=...)` resistente a `PermissionError`, `OSError`, `UnicodeDecodeError` y accesos directos `.lnk` rotos.
+4. **Primer Apartado en Aplicaciones: "Mis Aplicaciones • Acceso Rápido" (`favorite_apps_service.dart`, `apps_screen.dart`):**
+   - Añadido arriba del todo en la pestaña de aplicaciones instaladas (antes del buscador y catálogo completo) con lanzamiento en 1 toque mediante el contrato validado `APP_LAUNCH`.
+   - Doble vía de adición: botón **`+ Añadir aplicación`** (selector rápido de apps detectadas en el PC o registro manual con validación Zero-Trust) e icono de **Estrella / Pin** en cada elemento del catálogo.
+   - Persistencia por ordenador (`hostId`) en `FavoriteAppsService` sobre `SecureStorageAdapter`, con eliminación rápida (`✕` o pulsación larga).
+
+### 8.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
+- **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
+  - Verificación de ausencia total de WoL: **OK (0 referencias residuales)**.
+  - Sintaxis AST PowerShell (`install_host.ps1`): **0 errores**.
+  - `py_compile`: **59/59 archivos Python compilados sin errores**.
+  - `pytest tests`: **127/127 tests en verde**.
+  - Parseo AST Dart (`dart format --output=none` en 29 archivos), `dart analyze` (**0 issues**) y **7 suites en `mobile/test/`** (`crypto_test.dart`, `favorite_apps_test.dart`, `pairing_test.dart`, `saved_hosts_test.dart`, `touch_coordinate_mapper_test.dart`, `updater_test.dart`, `zero_trust_test.dart`): **38/38 tests en verde**.
+  - Modificaciones realizadas durante la Vuelta 1: **0 líneas**.
+- **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
+  - Re-ejecución completa de auditoría WoL (**OK**), AST PowerShell (**OK**), `py_compile` (**59/59 OK**), `pytest tests` (**127/127 passed**), parseo AST Dart (**29/29 OK**), `dart analyze` (**0 issues**) y 7 suites de `mobile/test/` (**38/38 passed**).
+  - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
+
+
 

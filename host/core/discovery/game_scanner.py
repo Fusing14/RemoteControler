@@ -148,14 +148,17 @@ def scan_steam_games(custom_steam_path: Optional[str] = None) -> List[Dict[str, 
     libraries = get_steam_library_folders(steam_path)
 
     for lib in libraries:
-        steamapps_dir = lib / "steamapps"
-        if not steamapps_dir.is_dir():
-            continue
+        try:
+            steamapps_dir = lib / "steamapps"
+            if not steamapps_dir.is_dir():
+                continue
 
-        for acf in steamapps_dir.glob("appmanifest_*.acf"):
-            game_data = parse_acf_manifest(acf)
-            if game_data and game_data["game_id"] not in games:
-                games[game_data["game_id"]] = game_data
+            for acf in steamapps_dir.glob("appmanifest_*.acf"):
+                game_data = parse_acf_manifest(acf)
+                if game_data and game_data["game_id"] not in games:
+                    games[game_data["game_id"]] = game_data
+        except (PermissionError, OSError, UnicodeDecodeError) as e:
+            logger.debug("Error escaneando biblioteca Steam %s: %s", lib, e)
 
     return list(games.values())
 
@@ -165,12 +168,17 @@ def scan_epic_games(manifests_dir: Optional[str] = None) -> List[Dict[str, Any]]
     Escanea y retorna todos los juegos instalados a través de Epic Games Launcher.
     """
     target_dir = Path(manifests_dir) if manifests_dir else Path(r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests")
-    if not target_dir.is_dir():
+    try:
+        if not target_dir.is_dir():
+            return []
+        item_files = list(target_dir.glob("*.item"))
+    except (PermissionError, OSError) as e:
+        logger.debug("No se pudo acceder al directorio de manifiestos Epic %s: %s", target_dir, e)
         return []
 
     games: List[Dict[str, Any]] = []
 
-    for item_file in target_dir.glob("*.item"):
+    for item_file in item_files:
         try:
             content = item_file.read_text(encoding="utf-8", errors="ignore")
             data = json.loads(content)

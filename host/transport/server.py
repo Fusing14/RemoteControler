@@ -409,8 +409,8 @@ def create_app(
                         }))
                         continue
 
-                # F. Despacho Seguro (Validación Ed25519, Anti-Replay y Ejecución)
-                result: ExecutionResult = dispatcher.dispatch_safe(envelope)
+                # F. Despacho Seguro en hilo de trabajo (evita bloquear el event loop asyncio en escaneos Win32/psutil)
+                result: ExecutionResult = await asyncio.to_thread(dispatcher.dispatch_safe, envelope)
 
                 # G. Registrar auditoría y penalizaciones inmediatas
                 if result.status == ExecutionStatus.SUCCESS:

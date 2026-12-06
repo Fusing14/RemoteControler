@@ -3,7 +3,6 @@ Módulo de emparejamiento seguro fuera de banda (Out-of-band Pairing).
 Genera tokens de emparejamiento efímeros con firma del Host para su lectura vía código QR.
 Incluye:
 - Certificate Pinning SHA-256 (cert_fingerprint) contra ataques MitM (CWE-295).
-- Datos multi-ruta para Wake-on-LAN (mac_address, broadcast_ip, lan_ip).
 - Comparación en tiempo constante con hmac.compare_digest (CWE-208).
 - Rotación/invalidación automática tras intentos fallidos contra Fuerza Bruta (CWE-307).
 """
@@ -33,9 +32,8 @@ class PairingChallengeModel(BaseModel):
     Mitigación de Vectores de Ataque:
     1. Spoofing del Host: El móvil verifica la firma Ed25519 del Host antes de confiar en la IP/endpoint.
     2. Certificate Pinning (CWE-295): Incluye cert_fingerprint (SHA-256) para validación TLS TOFU.
-    3. Multi-Ruta Wake-on-LAN: Incluye mac_address, broadcast_ip y lan_ip física.
-    4. Ventana de Oportunidad Limitada: Token efímero con TTL acotado y rotación tras fallos.
-    5. One-Time Use: El token de emparejamiento se invalida inmediatamente tras el primer uso.
+    3. Ventana de Oportunidad Limitada: Token efímero con TTL acotado y rotación tras fallos.
+    4. One-Time Use: El token de emparejamiento se invalida inmediatamente tras el primer uso.
     """
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -46,9 +44,6 @@ class PairingChallengeModel(BaseModel):
     pairing_token: str = Field(..., description="Token de desafío de un solo uso generado por CSPRNG")
     expires_at: int = Field(..., description="Unix timestamp de expiración del token")
     signature: str = Field(..., description="Firma Ed25519 del Host sobre los datos canónicos del desafío")
-    mac_address: Optional[str] = Field(default=None, description="Dirección MAC física para Wake-on-LAN")
-    broadcast_ip: Optional[str] = Field(default=None, description="IP de difusión de la subred LAN para Wake-on-LAN")
-    lan_ip: Optional[str] = Field(default=None, description="IP LAN física local del PC para Wake-on-LAN multi-ruta")
     cert_fingerprint: Optional[str] = Field(default=None, description="Huella SHA-256 del certificado TLS del Host (Pinning)")
 
     def to_canonical_dict(self) -> Dict[str, Any]:
@@ -189,18 +184,6 @@ class PairingManager:
 
         signature = sign_canonical(priv_key, canonical_dict)
 
-        try:
-            from host.core.network.wol import get_primary_adapter_info
-            adapter_info = get_primary_adapter_info()
-            detected_mac = adapter_info.get("mac")
-            detected_bcast = adapter_info.get("broadcast_ip")
-            detected_lan_ip = adapter_info.get("lan_ip") or adapter_info.get("ipv4")
-        except Exception as e:
-            logger.debug("No se pudo autodetectar información de red física para WoL: %s", e)
-            detected_mac = None
-            detected_bcast = None
-            detected_lan_ip = None
-
         challenge = PairingChallengeModel(
             version=1,
             host_device_id=host_device_id,
@@ -209,9 +192,6 @@ class PairingManager:
             pairing_token=token,
             expires_at=expires_at,
             signature=signature,
-            mac_address=detected_mac,
-            broadcast_ip=detected_bcast,
-            lan_ip=detected_lan_ip,
             cert_fingerprint=cert_fp,
         )
 

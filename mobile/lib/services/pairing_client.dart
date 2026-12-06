@@ -1,6 +1,6 @@
 /// Cliente de emparejamiento seguro fuera de banda (QR Scanning & Pairing Exchange).
 /// Valida la firma Ed25519 del Host antes de establecer la conexión o enviar credenciales,
-/// y persiste los metadatos de red (IP Tailscale, IP LAN, Broadcast, MAC física y huella TLS).
+/// y persiste los metadatos de red (IP Tailscale y huella TLS para Certificate Pinning).
 library;
 
 import 'dart:convert';
@@ -15,8 +15,6 @@ import 'saved_hosts_service.dart';
 class PairingClient {
   static const String keyPairedEndpoint = 'rc_paired_endpoint_v1';
   static const String keyPairedHostDeviceId = 'rc_paired_host_device_id_v1';
-  static const String keyPairedMacAddress = 'rc_paired_mac_address';
-  static const String keyPairedBroadcastIp = 'rc_paired_broadcast_ip';
   static const String keyPairedLanIp = 'rc_paired_lan_ip';
   static const String keyPairedCertFingerprint = 'rc_paired_cert_fingerprint';
 
@@ -40,7 +38,7 @@ class PairingClient {
   /// 2. Comprueba que el token no haya expirado.
   /// 3. Verifica criptográficamente la firma Ed25519 del Host.
   /// 4. Realiza la llamada HTTP POST /pair para intercambiar credenciales.
-  /// 5. Persiste el endpoint de Tailscale, IP LAN, Broadcast, MAC y huella SHA-256 TLS.
+  /// 5. Persiste el endpoint de Tailscale y la huella SHA-256 TLS.
   Future<String> pairWithQrContent(
     String qrContent, {
     String deviceLabel = 'Mobile Control Client',
@@ -146,8 +144,6 @@ class PairingClient {
       respCertFp = respJson['cert_fingerprint'] as String?;
     } catch (_) {}
 
-    final macAddr = challenge['mac_address'] as String?;
-    final bcastIp = challenge['broadcast_ip'] as String?;
     final lanIp = challenge['lan_ip'] as String?;
     final certFp = (challenge['cert_fingerprint'] as String?) ?? respCertFp;
 
@@ -156,12 +152,6 @@ class PairingClient {
     await _storage.write(
         keyPairedHostDeviceId, challenge['host_device_id'] as String);
 
-    if (macAddr != null && macAddr.trim().isNotEmpty) {
-      await _storage.write(keyPairedMacAddress, macAddr.trim());
-    }
-    if (bcastIp != null && bcastIp.trim().isNotEmpty) {
-      await _storage.write(keyPairedBroadcastIp, bcastIp.trim());
-    }
     if (lanIp != null && lanIp.trim().isNotEmpty) {
       await _storage.write(keyPairedLanIp, lanIp.trim());
     }
@@ -175,8 +165,6 @@ class PairingClient {
       await hostsService.addOrUpdateHost(
         endpoint: endpoint,
         deviceId: challenge['host_device_id'] as String,
-        macAddress: macAddr,
-        broadcastIp: bcastIp,
         lanIp: lanIp,
         certFingerprint: certFp,
       );
@@ -195,32 +183,12 @@ class PairingClient {
     return _storage.read(keyPairedHostDeviceId);
   }
 
-  /// Recupera la dirección MAC guardada para Wake-on-LAN.
-  Future<String?> getPairedMacAddress() async {
-    return _storage.read(keyPairedMacAddress);
-  }
-
-  /// Guarda o actualiza la dirección MAC para Wake-on-LAN.
-  Future<void> savePairedMacAddress(String mac) async {
-    await _storage.write(keyPairedMacAddress, mac);
-  }
-
-  /// Recupera la IP de difusión de la subred local.
-  Future<String?> getPairedBroadcastIp() async {
-    return _storage.read(keyPairedBroadcastIp);
-  }
-
-  /// Guarda la IP de difusión para Wake-on-LAN.
-  Future<void> savePairedBroadcastIp(String ip) async {
-    await _storage.write(keyPairedBroadcastIp, ip);
-  }
-
-  /// Recupera la IP LAN local física del Host para Wake-on-LAN.
+  /// Recupera la IP LAN local del Host (opcional).
   Future<String?> getPairedLanIp() async {
     return _storage.read(keyPairedLanIp);
   }
 
-  /// Guarda la IP LAN local física del Host.
+  /// Guarda la IP LAN local del Host (opcional).
   Future<void> savePairedLanIp(String ip) async {
     await _storage.write(keyPairedLanIp, ip);
   }
@@ -239,8 +207,6 @@ class PairingClient {
   Future<void> unpair() async {
     await _storage.delete(keyPairedEndpoint);
     await _storage.delete(keyPairedHostDeviceId);
-    await _storage.delete(keyPairedMacAddress);
-    await _storage.delete(keyPairedBroadcastIp);
     await _storage.delete(keyPairedLanIp);
     await _storage.delete(keyPairedCertFingerprint);
   }

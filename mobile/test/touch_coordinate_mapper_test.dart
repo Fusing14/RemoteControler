@@ -233,5 +233,81 @@ void main() {
         isNull,
       );
     });
+
+    test(
+        'Precisión 1:1 en orientación horizontal (Landscape 2400x1080 con monitor 1920x1080)',
+        () {
+      // Teléfono moderno 20:9 rotado a horizontal: contenedor 2400x1080
+      // Monitor PC 16:9: imagen 1920x1080
+      // containScale = 1080 / 1080 = 1.0 -> renderedWidth = 1920, renderedHeight = 1080
+      // dx = (2400 - 1920) / 2 = 240.0, dy = 0.0
+      const containerW = 2400.0;
+      const containerH = 1080.0;
+      const imageW = 1920.0;
+      const imageH = 1080.0;
+
+      // Toques en las barras negras laterales (izquierda x=100, derecha x=2300) deben ignorarse
+      expect(
+        TouchCoordinateMapper.calculateNormalizedCoordinates(
+          touchX: 100.0,
+          touchY: 540.0,
+          containerWidth: containerW,
+          containerHeight: containerH,
+          imageWidth: imageW,
+          imageHeight: imageH,
+        ),
+        isNull,
+      );
+      expect(
+        TouchCoordinateMapper.calculateNormalizedCoordinates(
+          touchX: 2300.0,
+          touchY: 540.0,
+          containerWidth: containerW,
+          containerHeight: containerH,
+          imageWidth: imageW,
+          imageHeight: imageH,
+        ),
+        isNull,
+      );
+
+      // Esquina superior izquierda del monitor (x=240, y=0) -> (0.0, 0.0)
+      final topLeft = TouchCoordinateMapper.calculateNormalizedCoordinates(
+        touchX: 240.0,
+        touchY: 0.0,
+        containerWidth: containerW,
+        containerHeight: containerH,
+        imageWidth: imageW,
+        imageHeight: imageH,
+      );
+      expect(topLeft, isNotNull);
+      expect(topLeft!.x, closeTo(0.0, 0.001));
+      expect(topLeft.y, closeTo(0.0, 0.001));
+
+      // Centro exacto del monitor (x=1200, y=540) -> (0.5, 0.5)
+      final center = TouchCoordinateMapper.calculateNormalizedCoordinates(
+        touchX: 1200.0,
+        touchY: 540.0,
+        containerWidth: containerW,
+        containerHeight: containerH,
+        imageWidth: imageW,
+        imageHeight: imageH,
+      );
+      expect(center, isNotNull);
+      expect(center!.x, closeTo(0.5, 0.001));
+      expect(center.y, closeTo(0.5, 0.001));
+
+      // Esquina inferior derecha del monitor (x=2160, y=1080) -> (1.0, 1.0)
+      final bottomRight = TouchCoordinateMapper.calculateNormalizedCoordinates(
+        touchX: 2160.0,
+        touchY: 1080.0,
+        containerWidth: containerW,
+        containerHeight: containerH,
+        imageWidth: imageW,
+        imageHeight: imageH,
+      );
+      expect(bottomRight, isNotNull);
+      expect(bottomRight!.x, closeTo(1.0, 0.001));
+      expect(bottomRight.y, closeTo(1.0, 0.001));
+    });
   });
 }

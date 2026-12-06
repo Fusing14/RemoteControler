@@ -4,7 +4,7 @@ Configura el inicio automático mediante:
 1. Registro de Windows (HKCU\\...\\Run) con rutas absolutas entrecomilladas.
 2. Programador de Tareas (schtasks con elevación /RL HIGHEST en ONLOGON y ONSTART pre-login)
    para que el Host escuche peticiones de desbloqueo tanto en sesión iniciada como tras
-   un arranque en frío (Wake-on-LAN pre-login).
+   el arranque del sistema (pre-login).
 Mitiga CWE-78 (sin interpolación de rutas en PowerShell) y CWE-426/427 (Unquoted Service Paths).
 """
 
@@ -136,7 +136,7 @@ def enable_autostart(minimized: bool = True) -> bool:
     2. Si es Administrador:
        - Tarea programada 'SecureDeckHostAutoStart' (/SC ONLOGON /RL HIGHEST) para sesión interactiva elevada.
        - Tarea programada 'SecureDeckHostBootStart' (/SC ONSTART /RU SYSTEM /RL HIGHEST) para escuchar
-         en la pantalla de pre-login tras encender el PC por Wake-on-LAN.
+         en la pantalla de pre-login al iniciar Windows.
     """
     if sys.platform != "win32":
         return True
@@ -208,7 +208,7 @@ def enable_autostart(minimized: bool = True) -> bool:
             else:
                 logger.warning("Fallo al registrar SecureDeckHostAutoStart: %s", res_logon.stderr)
 
-            # 2b. Tarea ONSTART (pre-login tras Cold Boot / Wake-on-LAN) en modo headless
+            # 2b. Tarea ONSTART (pre-login al arrancar Windows) en modo headless
             boot_action = f'{quoted_cmd} /c "cd /d ""{project_root}"" && ""{sys.executable}"" -m host.main"'
             res_boot = subprocess.run(
                 [

@@ -93,7 +93,13 @@ def execute_app_command(payload: AppLaunchPayload) -> None:
         execute_game_launch("steam", str(payload.app_id))
     elif payload.platform == AppPlatform.SYSTEM:
         from host.core.discovery.app_scanner import launch_system_app
-        launch_system_app(target_path=payload.target_path, app_id=str(payload.app_id) if payload.app_id else None)
+        try:
+            launch_system_app(
+                target_path=payload.target_path,
+                app_id=str(payload.app_id) if payload.app_id else None,
+            )
+        except (ValueError, FileNotFoundError, RuntimeError, OSError) as e:
+            raise AppLaunchError(f"No se pudo abrir la aplicación solicitada: {e}") from e
     else:
         raise AppLaunchError(f"Plataforma de aplicación no soportada: {payload.platform}")
 

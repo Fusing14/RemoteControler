@@ -209,14 +209,17 @@ class _GamesScreenState extends State<GamesScreen> {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      _buildFilterChip('Todos', 'ALL'),
-                      const SizedBox(width: 8),
-                      _buildFilterChip('Steam', 'STEAM'),
-                      const SizedBox(width: 8),
-                      _buildFilterChip('Epic Games', 'EPIC'),
-                    ],
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        _buildFilterChip('Todos', 'ALL'),
+                        const SizedBox(width: 8),
+                        _buildFilterChip('Steam', 'STEAM'),
+                        const SizedBox(width: 8),
+                        _buildFilterChip('Epic Games', 'EPIC'),
+                      ],
+                    ),
                   ),
                 ],
               ),
