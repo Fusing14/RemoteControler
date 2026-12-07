@@ -26,6 +26,10 @@ build/
 *.priv
 *.p12
 *.pfx
+*.jks
+*.keystore
+key.properties
+mobile/android/key.properties
 *.dat
 *.db
 *.sqlite

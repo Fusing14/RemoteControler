@@ -15,6 +15,46 @@ if (localPropertiesFile.exists()) {
 def flutterVersionCode = localProperties.getProperty('flutter.versionCode') ?: '1'
 def flutterVersionName = localProperties.getProperty('flutter.versionName') ?: '1.0'
 
+// Carga de firma Release persistente desde mobile/android/key.properties o variables de entorno CI.
+// Si no está configurada, hace fallback seguro a signingConfigs.debug sin romper el build.
+def keystoreProperties = new Properties()
+def keystorePropertiesFile = rootProject.file('key.properties')
+if (keystorePropertiesFile.exists()) {
+    keystorePropertiesFile.withReader('UTF-8') { reader ->
+        keystoreProperties.load(reader)
+    }
+}
+
+def resolveKeystoreFile = { String rawPath ->
+    if (rawPath == null || rawPath.trim().isEmpty()) {
+        return null
+    }
+    def cleaned = rawPath.trim()
+    def directFile = new File(cleaned)
+    if (directFile.isAbsolute()) {
+        return directFile
+    }
+    def appRelative = file(cleaned)
+    if (appRelative.exists()) {
+        return appRelative
+    }
+    return rootProject.file(cleaned)
+}
+
+def releaseStorePath = keystoreProperties.getProperty('storeFile') ?: System.getenv('ANDROID_KEYSTORE_PATH')
+def releaseStorePassword = keystoreProperties.getProperty('storePassword') ?: System.getenv('ANDROID_KEYSTORE_PASSWORD')
+def releaseKeyAlias = keystoreProperties.getProperty('keyAlias') ?: System.getenv('ANDROID_KEY_ALIAS')
+def releaseKeyPassword = keystoreProperties.getProperty('keyPassword') ?: System.getenv('ANDROID_KEY_PASSWORD')
+def releaseStoreFile = resolveKeystoreFile(releaseStorePath)
+
+def hasReleaseSigning = (
+    releaseStoreFile != null &&
+    releaseStoreFile.exists() &&
+    releaseStorePassword != null && !releaseStorePassword.trim().isEmpty() &&
+    releaseKeyAlias != null && !releaseKeyAlias.trim().isEmpty() &&
+    releaseKeyPassword != null && !releaseKeyPassword.trim().isEmpty()
+)
+
 android {
     namespace "com.remotecontroler.securedeck"
     compileSdkVersion 34
@@ -38,11 +78,13 @@ android {
     }
 
     signingConfigs {
-        release {
-            storeFile file('securedeck-release.jks')
-            storePassword 'securedeck123'
-            keyAlias 'securedeck'
-            keyPassword 'securedeck123'
+        if (hasReleaseSigning) {
+            release {
+                storeFile releaseStoreFile
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
         }
     }
 
@@ -51,7 +93,7 @@ android {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            signingConfig signingConfigs.release
+            signingConfig hasReleaseSigning ? signingConfigs.release : signingConfigs.debug
         }
     }
 }
