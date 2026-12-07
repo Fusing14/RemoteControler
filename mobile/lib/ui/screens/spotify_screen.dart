@@ -201,7 +201,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
             : (rawData is Map
                 ? rawData.map((k, v) => MapEntry(k.toString(), v))
                 : const <String, dynamic>{});
-        final snap = SpotifyStatusSnapshot.fromMap(data);
+        final snap = SpotifyStatusSnapshot.fromJson(data);
         final trackChanged = snap.trackId != _lastTrackId;
 
         setState(() {
@@ -396,9 +396,9 @@ class _SpotifyScreenState extends State<SpotifyScreen>
       if (mounted) {
         setState(() => _isSendingAction = false);
         if (succeeded) {
-          // Breve respiro para que Spotify Web API refleje el cambio de pista
+          // Breve respiro para que Spotify Web API refleje el cambio de pista y cola
           if (action == 'next' || action == 'previous') {
-            await Future<void>.delayed(const Duration(milliseconds: 280));
+            await Future<void>.delayed(const Duration(milliseconds: 350));
           }
           if (mounted) {
             await _fetchStatus(force: true);

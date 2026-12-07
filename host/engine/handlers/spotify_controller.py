@@ -76,6 +76,7 @@ ALLOWED_SPOTIFY_ACTIONS = frozenset({
 
 SPOTIFY_PROCESS_NAMES = frozenset({"spotify.exe"})
 MAX_QUEUE_ITEMS = 15
+QUEUE_CACHE_TTL_SECONDS = 12.0
 MAX_LYRICS_CACHE_SIZE = 128
 MAX_LIKED_CACHE_SIZE = 256
 LIKED_CACHE_TTL_SECONDS = 120.0
@@ -91,6 +92,7 @@ _liked_cache: "OrderedDict[str, Tuple[float, Optional[bool]]]" = OrderedDict()
 _last_known_queue: Dict[str, Any] = {
     "track_id": None,
     "items": [],
+    "fetched_at": 0.0,
 }
 _last_known_playback: Dict[str, Any] = {
     "track_id": None,
@@ -238,6 +240,14 @@ def clear_spotify_credentials() -> None:
             pass
 
 
+def invalidate_queue_cache() -> None:
+    """Invalida la caché de cola en memoria para forzar recarga limpia en el siguiente poll."""
+    with _spotify_lock:
+        _last_known_queue["track_id"] = None
+        _last_known_queue["items"] = []
+        _last_known_queue["fetched_at"] = 0.0
+
+
 def clear_lyrics_cache() -> None:
     """Limpia las cachés en memoria de letras, favoritos y cola."""
     with _spotify_lock:
@@ -245,6 +255,7 @@ def clear_lyrics_cache() -> None:
         _liked_cache.clear()
         _last_known_queue["track_id"] = None
         _last_known_queue["items"] = []
+        _last_known_queue["fetched_at"] = 0.0
 
 
 def is_spotify_process_running() -> bool:
@@ -721,7 +732,7 @@ def _extract_artists_str(track_obj: Dict[str, Any]) -> str:
 
 
 def parse_spotify_queue(
-    raw_queue: Optional[Dict[str, Any]],
+    raw_queue: Optional[Any],
     max_items: int = MAX_QUEUE_ITEMS,
 ) -> List[Dict[str, Any]]:
     """
@@ -729,10 +740,17 @@ def parse_spotify_queue(
     las canciones añadidas manualmente como las siguientes pistas automáticas de la
     playlist, álbum o radio, sin descartar pistas sin carátula ni episodios.
     """
-    if not isinstance(raw_queue, dict):
+    if isinstance(raw_queue, list):
+        items = raw_queue
+    elif isinstance(raw_queue, dict):
+        raw_list = raw_queue.get("queue")
+        if not isinstance(raw_list, list):
+            raw_list = raw_queue.get("items")
+        items = raw_list if isinstance(raw_list, list) else []
+    else:
         return []
-    items = raw_queue.get("queue")
-    if not isinstance(items, list):
+
+    if not items:
         return []
 
     limit = max(1, min(int(max_items), 20))
@@ -742,12 +760,13 @@ def parse_spotify_queue(
             break
         if not isinstance(raw_entry, dict):
             continue
-        # Soportar tanto objetos track/episode directos como envoltorios {"track": {...}}
-        entry = (
-            raw_entry["track"]
-            if isinstance(raw_entry.get("track"), dict) and not raw_entry.get("name")
-            else raw_entry
-        )
+        # Soportar objetos track/episode directos y envoltorios {"track": {...}} o {"item": {...}}
+        if isinstance(raw_entry.get("track"), dict) and not raw_entry.get("name"):
+            entry = raw_entry["track"]
+        elif isinstance(raw_entry.get("item"), dict) and not raw_entry.get("name"):
+            entry = raw_entry["item"]
+        else:
+            entry = raw_entry
         title = str(entry.get("name") or "").strip()
         if not title:
             continue
@@ -1161,16 +1180,33 @@ def get_spotify_status() -> Dict[str, Any]:
     )
     can_check_liked = bool(current_track_id and item is not None and item.get("type", "track") == "track")
 
+    # Reutilizar caché de cola reciente (solo si tuvo elementos reales y coincide la pista)
+    # para evitar golpear `/me/player/queue` cada 1.8s y disparar HTTP 429 en Spotify.
+    now_mono = time.monotonic()
+    cached_queue_fresh: Optional[List[Dict[str, Any]]] = None
+    with _spotify_lock:
+        same_track_cache = (
+            current_track_id is not None
+            and _last_known_queue.get("track_id") == current_track_id
+        )
+        cached_items = list(_last_known_queue.get("items") or [])
+        cached_at = float(_last_known_queue.get("fetched_at") or 0.0)
+        if same_track_cache and cached_items and (now_mono - cached_at) < QUEUE_CACHE_TTL_SECONDS:
+            cached_queue_fresh = cached_items
+
     # Ejecutar cola, letras y estado de favorito EN PARALELO con aislamiento total de errores
     # para evitar acumular latencias secuenciales y nunca abortar SPOTIFY_STATUS por fallos parciales.
     def _fetch_queue_safe() -> Tuple[bool, Any, Optional[int]]:
+        if cached_queue_fresh is not None:
+            return True, None, 200
         try:
             return _spotify_api_call_with_refresh(
                 method="GET",
                 endpoint_path="/me/player/queue",
-                timeout_seconds=3.5,
+                timeout_seconds=5.5,
             )
-        except Exception:
+        except Exception as exc:
+            logger.warning("Excepción consultando Spotify /me/player/queue (track_id=%s): %s", current_track_id, exc)
             return False, None, None
 
     def _fetch_lyrics_safe() -> Dict[str, Any]:
@@ -1196,7 +1232,9 @@ def get_spotify_status() -> Dict[str, Any]:
         except Exception:
             return None
 
-    queue_payload: Optional[Dict[str, Any]] = None
+    queue_payload: Optional[Any] = None
+    queue_ok: bool = False
+    queue_http_status: Optional[int] = None
     lyrics_payload: Dict[str, Any] = _empty_lyrics()
     is_liked: Optional[bool] = None
 
@@ -1206,11 +1244,13 @@ def get_spotify_status() -> Dict[str, Any]:
         fut_liked = pool.submit(_fetch_liked_safe)
 
         try:
-            ok_queue, raw_queue, _ = fut_queue.result(timeout=4.0)
-            if ok_queue and isinstance(raw_queue, dict):
+            queue_ok, raw_queue, queue_http_status = fut_queue.result(timeout=6.0)
+            if queue_ok and isinstance(raw_queue, (dict, list)):
                 queue_payload = raw_queue
-        except Exception:
+        except Exception as exc:
+            logger.warning("Timeout o fallo esperando Spotify /me/player/queue (track_id=%s): %s", current_track_id, exc)
             queue_payload = None
+            queue_ok = False
 
         try:
             res_lyrics = fut_lyrics.result(timeout=3.0)
@@ -1227,12 +1267,39 @@ def get_spotify_status() -> Dict[str, Any]:
             is_liked = None
 
     fallback_queue: List[Dict[str, Any]] = []
-    if queue_payload is not None:
+    if cached_queue_fresh is not None:
+        fallback_queue = cached_queue_fresh
+        queue_payload = None
+    elif queue_payload is not None:
         parsed_q = parse_spotify_queue(queue_payload, max_items=MAX_QUEUE_ITEMS)
-        with _spotify_lock:
-            _last_known_queue["track_id"] = current_track_id
-            _last_known_queue["items"] = parsed_q
+        if parsed_q:
+            with _spotify_lock:
+                _last_known_queue["track_id"] = current_track_id
+                _last_known_queue["items"] = parsed_q
+                _last_known_queue["fetched_at"] = time.monotonic()
+        else:
+            # Diagnóstico seguro (sin tokens) cuando Spotify devuelve 0 elementos teniendo pista activa.
+            # No cacheamos [] para que el siguiente poll reintente limpiamente.
+            if current_track_id:
+                payload_keys = list(queue_payload.keys()) if isinstance(queue_payload, dict) else f"list(len={len(queue_payload)})"
+                logger.warning(
+                    "Spotify GET /me/player/queue devolvió 0 elementos con pista activa (HTTP=%s, track_id=%s, estructura=%s).",
+                    queue_http_status,
+                    current_track_id,
+                    payload_keys,
+                )
+            with _spotify_lock:
+                if _last_known_queue.get("track_id") == current_track_id and _last_known_queue.get("items"):
+                    fallback_queue = list(_last_known_queue.get("items") or [])
+                    queue_payload = None
     else:
+        # Error HTTP (ej. 429/403/5xx) o timeout: NUNCA cachear [] para permitir reintento en el siguiente poll
+        if current_track_id and not queue_ok:
+            logger.warning(
+                "Spotify GET /me/player/queue falló (HTTP=%s, track_id=%s); no se cachea cola vacía.",
+                queue_http_status,
+                current_track_id,
+            )
         with _spotify_lock:
             if _last_known_queue.get("track_id") == current_track_id:
                 fallback_queue = list(_last_known_queue.get("items") or [])
@@ -1346,6 +1413,7 @@ def execute_spotify_action(
             if status_act in (401, 404):
                 return _execute_basic_media_fallback(clean_action)
             raise SpotifyControllerError("No se pudo avanzar a la siguiente canción en Spotify.")
+        invalidate_queue_cache()
         return {"status": "success", "action": clean_action, "mode": "spotify_api"}
 
     if clean_action == "previous":
@@ -1354,6 +1422,7 @@ def execute_spotify_action(
             if status_act in (401, 404):
                 return _execute_basic_media_fallback(clean_action)
             raise SpotifyControllerError("No se pudo volver a la canción anterior en Spotify.")
+        invalidate_queue_cache()
         return {"status": "success", "action": clean_action, "mode": "spotify_api"}
 
     if clean_action == "toggle_shuffle":
@@ -1374,6 +1443,7 @@ def execute_spotify_action(
             raise SpotifyControllerError("No se pudo cambiar el modo aleatorio en Spotify.")
         with _spotify_lock:
             _last_known_playback["shuffle_state"] = next_shuffle
+        invalidate_queue_cache()
         return {
             "status": "success",
             "action": clean_action,
@@ -1399,6 +1469,7 @@ def execute_spotify_action(
             raise SpotifyControllerError("No se pudo cambiar el modo de repetición en Spotify.")
         with _spotify_lock:
             _last_known_playback["repeat_state"] = next_repeat
+        invalidate_queue_cache()
         return {
             "status": "success",
             "action": clean_action,

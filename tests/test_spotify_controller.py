@@ -451,6 +451,90 @@ class TestSpotifyStatusQueueLyricsAndFallback:
 
         spotify_controller.clear_lyrics_cache()
 
+    def test_queue_failure_never_caches_empty_and_next_poll_recovers(self):
+        """Si /me/player/queue falla (429/timeout), NO se cachea [] y el siguiente poll recupera la cola."""
+        spotify_controller.clear_lyrics_cache()
+        raw_player = {
+            "is_playing": True,
+            "progress_ms": 12000,
+            "shuffle_state": False,
+            "repeat_state": "off",
+            "device": {"name": "PC", "volume_percent": 60},
+            "item": {
+                "id": "trk_q_retry_1",
+                "name": "Current Song",
+                "duration_ms": 200000,
+                "artists": [{"name": "Current Artist"}],
+                "album": {"name": "Current Album", "images": []},
+            },
+        }
+        valid_queue_resp = {
+            "currently_playing": raw_player["item"],
+            "queue": [
+                {"id": "q_next_1", "name": "Next Track A", "artists": [{"name": "Artist A"}], "duration_ms": 180000},
+                {"item": {"name": "Next Track B", "duration_ms": 190000}},
+            ],
+        }
+        queue_attempts = {"count": 0}
+
+        def fake_api(method, endpoint_path, query=None, json_body=None, timeout_seconds=3.0):
+            if endpoint_path == "/me/player":
+                return True, raw_player, 200
+            if endpoint_path == "/me/player/queue":
+                queue_attempts["count"] += 1
+                if queue_attempts["count"] == 1:
+                    return False, None, 429  # Primer intento falla por 429
+                return True, valid_queue_resp, 200
+            if endpoint_path == "/me/tracks/contains":
+                return True, [True], 200
+            if endpoint_path == "/me/player/next" and method == "POST":
+                return True, None, 204
+            return False, None, 404
+
+        fake_creds = {
+            "client_id": "cid",
+            "client_secret": "sec",
+            "access_token": "tok",
+            "refresh_token": "ref",
+            "expires_at": time.time() + 3600,
+        }
+
+        with patch.object(spotify_controller, "is_spotify_process_running", return_value=True), \
+             patch.object(spotify_controller, "get_spotify_credentials", return_value=fake_creds), \
+             patch.object(spotify_controller, "_spotify_api_call_with_refresh", side_effect=fake_api), \
+             patch.object(spotify_controller, "_lrclib_fetch_raw", return_value=None):
+            # Poll 1: /queue devuelve 429 -> devuelve [] pero NO cachea vacío
+            st1 = spotify_controller.get_spotify_status()
+            assert st1["connected"] is True
+            assert st1["queue"] == []
+            assert queue_attempts["count"] == 1
+
+            # Poll 2: vuelve a intentar /queue y recupera las 2 canciones
+            st2 = spotify_controller.get_spotify_status()
+            assert len(st2["queue"]) == 2
+            assert [q["title"] for q in st2["queue"]] == ["Next Track A", "Next Track B"]
+            assert queue_attempts["count"] == 2
+
+            # Poll 3 (dentro de TTL): reutiliza caché de cola sin volver a golpear /queue
+            st3 = spotify_controller.get_spotify_status()
+            assert len(st3["queue"]) == 2
+            assert queue_attempts["count"] == 2
+
+            # Ejecutar 'next' invalida la caché de cola para recargarla en el siguiente poll
+            spotify_controller.execute_spotify_action("next")
+            st4 = spotify_controller.get_spotify_status()
+            assert len(st4["queue"]) == 2
+            assert queue_attempts["count"] == 3
+
+        # Verificar también parse_spotify_queue con lista directa sin envoltorio dict
+        direct_list = spotify_controller.parse_spotify_queue(
+            [{"name": "Direct Track", "duration_ms": 150000}]
+        )
+        assert len(direct_list) == 1
+        assert direct_list[0]["title"] == "Direct Track"
+        assert direct_list[0]["artist"] == "Artista desconocido"
+        spotify_controller.clear_lyrics_cache()
+
     def test_basic_fallback_without_credentials_uses_win32_media_keys(self):
         with patch.object(spotify_controller, "is_spotify_process_running", return_value=True), \
              patch.object(spotify_controller, "get_spotify_credentials", return_value=None), \

@@ -31,9 +31,11 @@ class _InputPadScreenState extends State<InputPadScreen>
   final TextEditingController _textController = TextEditingController();
   final FocusNode _textFocusNode = FocusNode();
 
-  // Acumulador de deltas con curva de aceleración y ticker de alta frecuencia (10ms -> ~100 Hz)
+  // Acumulador de deltas con curva de aceleración y ticker fluido (~83 Hz) sin saturar wss://
   final TouchpadDeltaCoalescer _coalescer = TouchpadDeltaCoalescer();
   Timer? _dispatchTicker;
+  StreamSubscription<DeckConnectionState>? _connStateSub;
+  DeckConnectionState _connectionState = DeckConnectionState.disconnected;
 
   // Seguimiento multi-touch en el trackpad
   int _activePointers = 0;
@@ -45,11 +47,21 @@ class _InputPadScreenState extends State<InputPadScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _connectionState = widget.controlClient.state;
+    _connStateSub = widget.controlClient.stateStream.listen((state) {
+      if (mounted) {
+        setState(() => _connectionState = state);
+      }
+    });
+    if (!widget.controlClient.isConnected) {
+      widget.controlClient.ensureConnected();
+    }
   }
 
   @override
   void dispose() {
     _stopDispatchTicker(flushRemaining: false);
+    _connStateSub?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _textController.dispose();
     _textFocusNode.dispose();
@@ -62,13 +74,15 @@ class _InputPadScreenState extends State<InputPadScreen>
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.hidden) {
       _stopDispatchTicker(flushRemaining: false);
+    } else if (state == AppLifecycleState.resumed) {
+      widget.controlClient.ensureConnected();
     }
   }
 
   void _ensureDispatchTicker() {
     if (_dispatchTicker != null) return;
     _dispatchTicker = Timer.periodic(
-      const Duration(milliseconds: 10),
+      const Duration(milliseconds: 12),
       (_) => _flushCoalescedInput(),
     );
   }
@@ -84,12 +98,16 @@ class _InputPadScreenState extends State<InputPadScreen>
   }
 
   void _flushCoalescedInput() {
+    if (!widget.controlClient.isConnected) {
+      _coalescer.clear();
+      return;
+    }
     final move = _coalescer.takePendingMove();
-    if (move != null) {
+    if (move != null && (move.dx != 0 || move.dy != 0)) {
       widget.controlClient.sendMouseMoveRelative(dx: move.dx, dy: move.dy);
     }
     final scroll = _coalescer.takePendingScroll();
-    if (scroll != null) {
+    if (scroll != null && (scroll.deltaY != 0 || scroll.deltaX != 0)) {
       widget.controlClient.sendMouseScroll(
         deltaY: scroll.deltaY,
         deltaX: scroll.deltaX,
@@ -124,6 +142,10 @@ class _InputPadScreenState extends State<InputPadScreen>
 
   void _sendClick(String button) {
     HapticFeedback.lightImpact();
+    if (!widget.controlClient.isConnected) {
+      widget.controlClient.ensureConnected();
+      return;
+    }
     _flushCoalescedInput();
     widget.controlClient.sendMouseMoveRelative(dx: 0, dy: 0, button: button);
   }
@@ -199,12 +221,29 @@ class _InputPadScreenState extends State<InputPadScreen>
                 const Icon(Icons.touch_app_rounded,
                     color: Color(0xFF06B6D4), size: 20),
                 const SizedBox(width: 8),
-                Text(
-                  'Trackpad y Teclado',
-                  style: TextStyle(
-                    fontSize: isLandscape ? 14 : 16,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.white,
+                Flexible(
+                  child: Text(
+                    'Trackpad y Teclado',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: isLandscape ? 14 : 16,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: _connectionState == DeckConnectionState.connected
+                        ? const Color(0xFF10B981)
+                        : (_connectionState == DeckConnectionState.disconnected
+                            ? const Color(0xFFEF4444)
+                            : const Color(0xFFF59E0B)),
                   ),
                 ),
               ],
@@ -240,6 +279,49 @@ class _InputPadScreenState extends State<InputPadScreen>
           body: SafeArea(
             child: Column(
               children: [
+                if (_connectionState != DeckConnectionState.connected)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 6),
+                    color: const Color(0xFFF59E0B).withOpacity(0.16),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.wifi_tethering_error_rounded,
+                            color: Color(0xFFF59E0B), size: 16),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _connectionState == DeckConnectionState.disconnected
+                                ? 'Conexión wss:// pausada. Pulsa Reconectar.'
+                                : 'Reconectando con el PC...',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Color(0xFFFDE68A),
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 4),
+                            minimumSize: const Size(0, 28),
+                          ),
+                          onPressed: () =>
+                              widget.controlClient.ensureConnected(),
+                          child: const Text(
+                            'Reconectar',
+                            style: TextStyle(
+                                fontSize: 11.5, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 if (_showKeyboardBar) _buildKeyboardInputBar(),
                 Expanded(
                   child: isLandscape

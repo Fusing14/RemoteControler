@@ -10,6 +10,7 @@ Soporta:
 import ctypes
 from ctypes import wintypes
 import logging
+import math
 import sys
 import threading
 import time
@@ -154,18 +155,34 @@ def _dispatch_win32_inputs(inputs: List[_INPUT], force_desktop_sync: bool = Fals
     return sent
 
 
+def _safe_clamped_int(value: Any, min_val: int, max_val: int) -> int:
+    """Convierte deltas numéricos (int/float/None) de forma segura sin lanzar por NaN/Inf/None."""
+    if value is None or isinstance(value, bool):
+        return 0
+    try:
+        numeric = float(value)
+        if not math.isfinite(numeric):
+            return 0
+        return max(min_val, min(max_val, int(round(numeric))))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def execute_mouse_move_relative(
     dx: int = 0,
     dy: int = 0,
     button: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Mueve el cursor de forma relativa acotado en [-500, 500] y opcionalmente hace clic en la posición actual."""
-    clamped_dx = max(-500, min(500, int(dx)))
-    clamped_dy = max(-500, min(500, int(dy)))
+    clamped_dx = _safe_clamped_int(dx, -500, 500)
+    clamped_dy = _safe_clamped_int(dy, -500, 500)
     btn = button.lower().strip() if isinstance(button, str) and button.strip() else None
 
     if btn is not None and btn not in ("left", "right", "middle", "double_left"):
         raise ValueError(f"Botón de ratón no permitido: '{button}'")
+
+    if clamped_dx == 0 and clamped_dy == 0 and btn is None:
+        return {"status": "success", "dx": 0, "dy": 0, "button": None}
 
     if sys.platform == "win32":
         if clamped_dx != 0 or clamped_dy != 0:
@@ -183,30 +200,36 @@ def execute_mouse_move_relative(
                 raise InputRemoteError(f"Error en desplazamiento relativo de ratón: {e}") from e
 
         if btn is not None:
-            _sync_input_desktop()
-            if btn == "left":
-                _send_mouse_event(MOUSEEVENTF_LEFTDOWN, dx=0, dy=0)
-                _send_mouse_event(MOUSEEVENTF_LEFTUP, dx=0, dy=0)
-            elif btn == "double_left":
-                _send_mouse_event(MOUSEEVENTF_LEFTDOWN, dx=0, dy=0)
-                _send_mouse_event(MOUSEEVENTF_LEFTUP, dx=0, dy=0)
-                time.sleep(0.015)
-                _send_mouse_event(MOUSEEVENTF_LEFTDOWN, dx=0, dy=0)
-                _send_mouse_event(MOUSEEVENTF_LEFTUP, dx=0, dy=0)
-            elif btn == "right":
-                _send_mouse_event(MOUSEEVENTF_RIGHTDOWN, dx=0, dy=0)
-                _send_mouse_event(MOUSEEVENTF_RIGHTUP, dx=0, dy=0)
-            elif btn == "middle":
-                _send_mouse_event(MOUSEEVENTF_MIDDLEDOWN, dx=0, dy=0)
-                _send_mouse_event(MOUSEEVENTF_MIDDLEUP, dx=0, dy=0)
+            try:
+                _sync_input_desktop()
+                if btn == "left":
+                    _send_mouse_event(MOUSEEVENTF_LEFTDOWN, dx=0, dy=0)
+                    _send_mouse_event(MOUSEEVENTF_LEFTUP, dx=0, dy=0)
+                elif btn == "double_left":
+                    _send_mouse_event(MOUSEEVENTF_LEFTDOWN, dx=0, dy=0)
+                    _send_mouse_event(MOUSEEVENTF_LEFTUP, dx=0, dy=0)
+                    time.sleep(0.015)
+                    _send_mouse_event(MOUSEEVENTF_LEFTDOWN, dx=0, dy=0)
+                    _send_mouse_event(MOUSEEVENTF_LEFTUP, dx=0, dy=0)
+                elif btn == "right":
+                    _send_mouse_event(MOUSEEVENTF_RIGHTDOWN, dx=0, dy=0)
+                    _send_mouse_event(MOUSEEVENTF_RIGHTUP, dx=0, dy=0)
+                elif btn == "middle":
+                    _send_mouse_event(MOUSEEVENTF_MIDDLEDOWN, dx=0, dy=0)
+                    _send_mouse_event(MOUSEEVENTF_MIDDLEUP, dx=0, dy=0)
+            except Exception as e:
+                raise InputRemoteError(f"Error al ejecutar clic '{btn}': {e}") from e
 
     return {"status": "success", "dx": clamped_dx, "dy": clamped_dy, "button": btn}
 
 
 def execute_mouse_scroll(delta_y: int = 0, delta_x: int = 0) -> Dict[str, Any]:
     """Envía eventos de rueda vertical y/o horizontal acotados en [-2400, 2400]."""
-    clamped_y = max(-2400, min(2400, int(delta_y)))
-    clamped_x = max(-2400, min(2400, int(delta_x)))
+    clamped_y = _safe_clamped_int(delta_y, -2400, 2400)
+    clamped_x = _safe_clamped_int(delta_x, -2400, 2400)
+
+    if clamped_y == 0 and clamped_x == 0:
+        return {"status": "success", "delta_y": 0, "delta_x": 0}
 
     if sys.platform == "win32":
         events: List[_INPUT] = []

@@ -64,6 +64,7 @@ class RemoteControlClient {
 
   int _reconnectAttempts = 0;
   bool _isDisposed = false;
+  final Set<String> _streamPacketsInFlight = <String>{};
 
   RemoteControlClient({
     required this.hostEndpoint,
@@ -475,13 +476,21 @@ class RemoteControlClient {
     int dy = 0,
     String? button,
   }) async {
+    final safeDx = dx.clamp(-500, 500);
+    final safeDy = dy.clamp(-500, 500);
+    final hasButton = button != null && button.isNotEmpty;
+    if (safeDx == 0 && safeDy == 0 && !hasButton) {
+      return;
+    }
     await sendStreamPacket(
       commandId: 'MOUSE_MOVE_RELATIVE',
       payload: {
-        'dx': dx.clamp(-500, 500),
-        'dy': dy.clamp(-500, 500),
-        if (button != null && button.isNotEmpty) 'button': button,
+        'dx': safeDx,
+        'dy': safeDy,
+        if (hasButton) 'button': button,
       },
+      // Los clics nunca se descartan; los micro-movimientos sí evitan apilar firmas concurrentes
+      dropIfInFlight: !hasButton,
     );
   }
 
@@ -490,12 +499,18 @@ class RemoteControlClient {
     int deltaY = 0,
     int deltaX = 0,
   }) async {
+    final safeY = deltaY.clamp(-2400, 2400);
+    final safeX = deltaX.clamp(-2400, 2400);
+    if (safeY == 0 && safeX == 0) {
+      return;
+    }
     await sendStreamPacket(
       commandId: 'MOUSE_SCROLL',
       payload: {
-        'delta_y': deltaY.clamp(-2400, 2400),
-        'delta_x': deltaX.clamp(-2400, 2400),
+        'delta_y': safeY,
+        'delta_x': safeX,
       },
+      dropIfInFlight: true,
     );
   }
 
@@ -590,24 +605,35 @@ class RemoteControlClient {
         timeout: const Duration(seconds: 8),
       );
 
-  /// Transmite paquetes de streaming continuo (ej. fragmentos de audio de micrófono PCM)
-  /// en modo 'fire-and-forget' sin bloquear _activeCommandCompleter ni requerir confirmación síncrona.
+  /// Transmite paquetes de streaming continuo (ej. puntero/scroll/micrófono PCM)
+  /// en modo 'fire-and-forget' sin bloquear _activeCommandCompleter ni saturar el socket.
   Future<void> sendStreamPacket({
     required String commandId,
     required Map<String, dynamic> payload,
+    bool dropIfInFlight = false,
   }) async {
-    if (_state != DeckConnectionState.connected || _channel == null) {
+    if (_isDisposed || _state != DeckConnectionState.connected || _channel == null) {
+      return;
+    }
+    if (dropIfInFlight && _streamPacketsInFlight.contains(commandId)) {
       return;
     }
 
+    _streamPacketsInFlight.add(commandId);
     try {
       final envelopeJson = await envelopeBuilder.buildSignedEnvelopeJson(
         commandId: commandId,
         payload: payload,
       );
-      _channel?.sink.add(envelopeJson);
+      final channel = _channel;
+      if (_isDisposed || _state != DeckConnectionState.connected || channel == null) {
+        return;
+      }
+      channel.sink.add(envelopeJson);
     } catch (_) {
-      // Ignorar caídas de paquetes individuales en streaming para evitar cortes de audio
+      // Ignorar caídas puntuales de paquetes de streaming sin colgar la UI ni provocar cierres en cascada
+    } finally {
+      _streamPacketsInFlight.remove(commandId);
     }
   }
 

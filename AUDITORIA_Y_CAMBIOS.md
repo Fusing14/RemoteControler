@@ -456,3 +456,35 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 - **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
   - Re-ejecución íntegra idéntica: `py_compile` + AST (**70 py / 48 dart OK, 0 violaciones**), `pytest tests -v` (**178/178 passed**), `dart format --output=none` (**0 errores**), `dart analyze` (**0 issues**) y **12 suites en `mobile/test/`** (**67/67 passed**).
   - Modificaciones durante la Vuelta 2: **0 líneas**.
+
+---
+
+## 17. Optimización de Fondo de Pantalla (Cero Delay), Fix de Cola de Spotify Vacía y Fix de Desconexión en Touchpad
+
+### 17.1 Cambios Implementados
+1. **Fondo de Pantalla Ultra-Fluido 60–120 FPS (`wallpaper_service.dart`, `app_background.dart`, `wallpaper_settings_sheet.dart`):**
+   - **Redimensionado y caché de imagen:** `ImagePicker.pickImage` acotado a `maxWidth: 1440`, `maxHeight: 1440`, `imageQuality: 88` (evitando decodificar fotos de 12–48 MP en RAM); persistencia exclusiva de la ruta local en `getApplicationDocumentsDirectory()` (cero Base64); `WallpaperConfig.computeCacheDimension` aplicado a `cacheWidth`/`cacheHeight` con `gaplessPlayback: true`.
+   - **Cero lag en sliders y previsualización:** `WallpaperSettingsSheet` usa un `ValueNotifier<WallpaperConfig>` local (`_draftNotifier`) + `_isDraggingSlider` (`FilterQuality.low` durante arrastre) envuelto en `RepaintBoundary`. Mover sliders actualiza únicamente memoria (0 I/O en `onChanged`, 0 reconstrucciones de `DeckScreen`) y persiste atómicamente solo en `onChangeEnd` (`WallpaperController.applyConfig`).
+   - **Aislamiento de renderizado y desenfoque GPU:** `AppBackground` cachea la verificación de existencia de archivo (sin `File.existsSync()` por frame), pasa `RepaintBoundary(child: child)` como hijo estático de `ValueListenableBuilder`, aísla la capa del fondo en su propio `RepaintBoundary` independiente del contenido desplazable y **no monta filtro de desenfoque cuando `blurSigma < 0.5`** (y usa `ImageFiltered` cacheado en GPU dentro del `RepaintBoundary` cuando `blurSigma >= 0.5`).
+2. **Diagnóstico y Reparación de Cola de Spotify Vacía (`spotify_controller.py`, `spotify_screen.dart`):**
+   - **Eliminación de rate-limit 429 en `/me/player/queue`:** Añadida caché TTL inteligente de `12s` (`QUEUE_CACHE_TTL_SECONDS`) únicamente para respuestas exitosas con elementos reales, invalidada inmediatamente al cambiar pista o ejecutar `next`/`previous`/`toggle_shuffle`/`cycle_repeat`.
+   - **Nunca cachear fallos como cola vacía:** Si `/me/player/queue` devuelve timeout, `429`, `403`, `5xx` o `0` elementos teniendo pista activa, **no se guarda `[]` en caché** (reintentando en el siguiente poll) y se emite log diagnóstico seguro sin tokens.
+   - Timeout ampliado a `5.5s` (`fut_queue.result(timeout=6.0)`), soporte ampliado en `parse_spotify_queue` (listas directas, envoltorios `{"track": ...}` y `{"item": ...}`, pistas sin carátula/artista) y espera de `350ms` tras `next`/`previous` antes de refrescar en `spotify_screen.dart`.
+3. **Blindaje contra Desconexión en el Touchpad (`server.py`, `input_remote.py`, `control_client.dart`, `input_pad_screen.dart`):**
+   - **Cuota dedicada de puntero sin falsos baneos:** Nuevo `pointer_rate_limiter` (`320 req/s`, burst `500`) exclusivo para `MOUSE_MOVE_RELATIVE` y `MOUSE_SCROLL` (manteniendo verificación Ed25519 + anti-replay intacta y límites estrictos en el resto de comandos). `rate_limiter.record_failure(...)` ahora penaliza únicamente violaciones de seguridad/protocolo (`UNTRUSTED_DEVICE`, `INVALID_SIGNATURE`, `REPLAY_ATTACK`, `CLOCK_SKEW`, `MALFORMED_PAYLOAD`, `INVALID_ENVELOPE`), evitando baneos IP de 5 minutos y cierres `1008` por errores Win32 transitorios (`EXECUTION_ERROR`).
+   - **Defensas en `input_remote.py`:** `_safe_clamped_int` tolera `0`, `None`, floats y `NaN`/`Inf` sin lanzar excepciones no capturadas; deltas cero actúan como no-op limpio.
+   - **Transporte y UX móvil:** `control_client.dart` añade guarda `dropIfInFlight` en `sendStreamPacket`, doble verificación de socket conectado antes y después de firmar, y supresión de deltas cero. `input_pad_screen.dart` escucha `stateStream`, muestra indicador en vivo en la AppBar y barra no intrusiva de reconexión ante micro-caídas en `wss://`.
+
+### 17.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
+- **Tests añadidos:**
+  - [test_spotify_controller.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_spotify_controller.py): fallo `429` de `/me/player/queue` no cachea vacío y el siguiente poll recupera la cola, reutilización TTL, invalidación al pulsar `next` y parseo de listas/envoltorios `item`.
+  - [test_realtime_performance.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_realtime_performance.py): ráfaga de 260 eventos Touchpad sin desconexión, 5 `InputRemoteError` transitorios sin ban IP y deltas límite (`0`, `None`, `float`, `NaN`, `Inf`).
+  - [brand_wallpaper_discord_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/brand_wallpaper_discord_test.dart) y [quick_settings_and_tls_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/quick_settings_and_tls_test.dart): umbral `hasActiveBlur` (`>= 0.5`), `computeCacheDimension` acotado a `1440px`, parseo de cola Spotify y preservación de cola tras `copyWith` optimista.
+- **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
+  - `py_compile` + auditoría AST Zero-Trust / Flutter 3.19 / Contratos: **70 archivos Python y 48 Dart lib OK** (`0` `shell=True`, `0` `os.system()`, `0` violaciones, `31/31` comandos mapeados).
+  - `pytest tests -v`: **180/180 passed**.
+  - `dart format --output=none lib test`: **0 errores**; `dart analyze`: **No issues found!**; **12 suites en `mobile/test/`**: **69/69 passed**.
+  - Modificaciones durante la Vuelta 1: **0 líneas**.
+- **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
+  - Re-ejecución íntegra idéntica: `py_compile` + AST (**70 py / 48 dart OK, 0 violaciones**), `pytest tests -v` (**180/180 passed**), `dart format --output=none` (**0 errores**), `dart analyze` (**No issues found!**) y **12 suites en `mobile/test/`** (**69/69 passed**).
+  - Modificaciones durante la Vuelta 2: **0 líneas**.

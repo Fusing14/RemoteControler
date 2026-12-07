@@ -125,6 +125,33 @@ void main() {
       final service = WallpaperService(storage: _InMemoryStorage());
       expect(() => service.setWallpaperPath('   '), throwsArgumentError);
     });
+
+    test(
+        'Optimización de rendimiento: umbral blur >= 0.5 y cálculo seguro de cacheWidth',
+        () {
+      expect(const WallpaperConfig(blurSigma: 0.0).hasActiveBlur, isFalse);
+      expect(const WallpaperConfig(blurSigma: 0.4).hasActiveBlur, isFalse);
+      expect(const WallpaperConfig(blurSigma: 0.5).hasActiveBlur, isTrue);
+      expect(const WallpaperConfig(blurSigma: 12.0).hasActiveBlur, isTrue);
+
+      // Escalado por DPR acotado a maxImageDimension (1440px)
+      expect(
+        WallpaperConfig.computeCacheDimension(400, 3.0),
+        equals(1200),
+      );
+      expect(
+        WallpaperConfig.computeCacheDimension(1080, 3.0),
+        equals(WallpaperConfig.maxImageDimension),
+      );
+      expect(
+        WallpaperConfig.computeCacheDimension(double.nan, 2.0),
+        equals(720),
+      );
+      expect(
+        WallpaperConfig.computeCacheDimension(20, 1.0),
+        equals(128),
+      );
+    });
   });
 
   group('DiscordStatusSnapshot y DiscordIncomingCall (Regla estricta de llamada)',

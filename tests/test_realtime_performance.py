@@ -100,6 +100,67 @@ class TestTouchpadFastPathAndZeroTrust:
                 assert bad_resp["status"] == "REJECTED"
                 assert spy_audit.call_count == 2
 
+    def test_touchpad_260_packet_burst_and_transient_error_never_disconnect_or_ban(self, tmp_path: Path):
+        """Una ráfaga intensa de 260 eventos Touchpad o un InputRemoteError transitorio no desconecta ni banea la IP."""
+        from host.engine.handlers import input_remote
+
+        store = TrustedDeviceStore(vault_dir=tmp_path / "vault_burst")
+        anti_replay = AntiReplayValidator(max_clock_skew_seconds=30, nonce_ttl_seconds=60)
+        dispatcher = CommandDispatcher(store, anti_replay)
+        pairing = PairingManager(store)
+        rl = RateLimiter(max_rate_per_second=10.0, bucket_capacity=15.0, max_failures=3)
+        audit = AuditLogger(audit_dir=tmp_path / "audit_burst")
+
+        priv, pub = generate_ed25519_keypair()
+        pub_bytes = public_key_to_raw_bytes(pub)
+        dev_id = compute_device_id(pub_bytes)
+        store.register_device(dev_id, pub_bytes, label="Burst Touchpad")
+
+        app = create_app(
+            dispatcher=dispatcher,
+            device_store=store,
+            pairing_manager=pairing,
+            rate_limiter=rl,
+            audit_logger=audit,
+            allow_loopback=True,
+        )
+        client = TestClient(app)
+
+        # 1. Ráfaga de 260 movimientos + scrolls debe procesarse sin cerrar el WebSocket ni banear
+        with patch("host.engine.handlers.input_remote._dispatch_win32_inputs", return_value=1):
+            with client.websocket_connect("/ws/control") as ws:
+                for _ in range(220):
+                    ws.send_text(json.dumps(_make_signed(priv, dev_id, CommandCatalog.MOUSE_MOVE_RELATIVE, {"dx": 4, "dy": -3})))
+                for _ in range(40):
+                    ws.send_text(json.dumps(_make_signed(priv, dev_id, CommandCatalog.MOUSE_SCROLL, {"delta_y": 120, "delta_x": 0})))
+                ws.send_text(json.dumps(_make_signed(priv, dev_id, CommandCatalog.HOST_INFO, {})))
+                resp = json.loads(ws.receive_text())
+                assert resp["status"] == "SUCCESS"
+                assert resp["command_id"] == "HOST_INFO"
+
+        # 2. 5 errores Win32 transitorios seguidos en MOUSE_MOVE_RELATIVE NO deben banear la IP ni cerrar el WS
+        with patch(
+            "host.engine.handlers.input_remote._dispatch_win32_inputs",
+            side_effect=input_remote.InputRemoteError("UAC transient"),
+        ):
+            with client.websocket_connect("/ws/control") as ws:
+                for _ in range(5):
+                    ws.send_text(json.dumps(_make_signed(priv, dev_id, CommandCatalog.MOUSE_MOVE_RELATIVE, {"dx": 2, "dy": 2})))
+                ws.send_text(json.dumps(_make_signed(priv, dev_id, CommandCatalog.HOST_INFO, {})))
+                resp = json.loads(ws.receive_text())
+                assert resp["status"] == "SUCCESS"
+                assert resp["command_id"] == "HOST_INFO"
+                is_banned, _ = rl.is_banned(dev_id)
+                assert is_banned is False
+
+        # 3. Deltas cero, None, floats y NaN en input_remote no lanzan excepciones
+        with patch("host.engine.handlers.input_remote._dispatch_win32_inputs", return_value=1):
+            assert input_remote.execute_mouse_move_relative(0, 0)["dx"] == 0
+            assert input_remote.execute_mouse_move_relative(float("nan"), None)["dx"] == 0
+            assert input_remote.execute_mouse_move_relative(999.7, -999.2)["dx"] == 500
+            assert input_remote.execute_mouse_scroll(0, 0)["delta_y"] == 0
+            assert input_remote.execute_mouse_scroll(float("inf"), -3000)["delta_x"] == -2400
+
 
 class TestScreenCaptureHighFpsOptimization:
     """Verifica la reutilización de mss.mss() por hilo y la codificación JPEG 4:2:0."""

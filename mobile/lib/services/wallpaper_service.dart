@@ -1,13 +1,22 @@
 /// Servicio de persistencia del fondo de pantalla personalizado de la app.
-/// Guarda ruta local privada, nivel de oscurecimiento (velo oscuro para legibilidad)
-/// y desenfoque opcional usando SecureStorageAdapter (puro Dart, testeable sin Flutter).
+/// Guarda únicamente la ruta local del archivo optimizado (nunca Base64),
+/// nivel de oscurecimiento y desenfoque opcional usando SecureStorageAdapter
+/// (puro Dart, testeable sin Flutter).
 library;
 
 import 'dart:convert';
+import 'dart:math' as math;
 
 import '../crypto/key_manager.dart';
 
 class WallpaperConfig {
+  static const int maxImageDimension = 1440;
+  static const int pickerImageQuality = 88;
+  static const double minDimOpacity = 0.25;
+  static const double maxDimOpacity = 0.92;
+  static const double minActiveBlurSigma = 0.5;
+  static const double maxBlurSigma = 12.0;
+
   final String? imagePath;
   final double dimOpacity;
   final double blurSigma;
@@ -27,6 +36,28 @@ class WallpaperConfig {
   bool get hasCustomWallpaper =>
       imagePath != null && imagePath!.trim().isNotEmpty;
 
+  /// Solo activa desenfoque real cuando sigma >= 0.5 para evitar montar
+  /// filtros GPU innecesarios en el árbol de widgets.
+  bool get hasActiveBlur => blurSigma >= minActiveBlurSigma;
+
+  /// Calcula un `cacheWidth`/`cacheHeight` óptimo para decodificar imágenes
+  /// sin cargar fotos de 12-48 MP completas en RAM.
+  static int computeCacheDimension(
+    double logicalExtent,
+    double devicePixelRatio, {
+    int maxPx = maxImageDimension,
+  }) {
+    if (!logicalExtent.isFinite || logicalExtent <= 0) {
+      return math.min(720, maxPx);
+    }
+    final safeDpr =
+        (devicePixelRatio.isFinite && devicePixelRatio > 0)
+            ? devicePixelRatio.clamp(1.0, 3.0)
+            : 1.0;
+    final raw = (logicalExtent * safeDpr).round();
+    return raw.clamp(128, maxPx);
+  }
+
   WallpaperConfig copyWith({
     String? imagePath,
     bool clearImage = false,
@@ -35,8 +66,9 @@ class WallpaperConfig {
   }) {
     return WallpaperConfig(
       imagePath: clearImage ? null : (imagePath ?? this.imagePath),
-      dimOpacity: (dimOpacity ?? this.dimOpacity).clamp(0.25, 0.92),
-      blurSigma: (blurSigma ?? this.blurSigma).clamp(0.0, 12.0),
+      dimOpacity:
+          (dimOpacity ?? this.dimOpacity).clamp(minDimOpacity, maxDimOpacity),
+      blurSigma: (blurSigma ?? this.blurSigma).clamp(0.0, maxBlurSigma),
     );
   }
 
@@ -52,8 +84,8 @@ class WallpaperConfig {
     final rawBlur = (json['blur_sigma'] as num?)?.toDouble() ?? 0.0;
     return WallpaperConfig(
       imagePath: (rawPath != null && rawPath.isNotEmpty) ? rawPath : null,
-      dimOpacity: rawDim.clamp(0.25, 0.92),
-      blurSigma: rawBlur.clamp(0.0, 12.0),
+      dimOpacity: rawDim.clamp(minDimOpacity, maxDimOpacity),
+      blurSigma: rawBlur.clamp(0.0, maxBlurSigma),
     );
   }
 }

@@ -86,14 +86,27 @@ def create_app(
 
     device_store.register_revocation_callback(_on_device_revoked)
 
-    # Rate Limiter específico para streaming/input continuo de alta frecuencia
-    # (120 Hz trackpad + 60 FPS pantalla + audio 20ms solo para dispositivos ya autorizados)
+    # Rate Limiter específico para streaming continuo (60 FPS pantalla + audio 20ms solo dispositivos autorizados)
     stream_rate_limiter = RateLimiter(
         max_rate_per_second=180.0,
         bucket_capacity=220.0,
         max_failures=rate_limiter.max_failures,
         base_ban_duration_seconds=rate_limiter.base_ban_duration,
     )
+
+    # Cuota dedicada más holgada exclusivamente para eventos de puntero/scroll del Touchpad (~100-120 Hz + ráfagas)
+    # manteniendo intacta la verificación criptográfica Ed25519/Anti-Replay y los límites estrictos del resto.
+    pointer_rate_limiter = RateLimiter(
+        max_rate_per_second=320.0,
+        bucket_capacity=500.0,
+        max_failures=rate_limiter.max_failures,
+        base_ban_duration_seconds=rate_limiter.base_ban_duration,
+    )
+
+    POINTER_INPUT_COMMANDS = frozenset({
+        CommandCatalog.MOUSE_MOVE_RELATIVE,
+        CommandCatalog.MOUSE_SCROLL,
+    })
 
     HIGH_FREQ_STREAM_COMMANDS = frozenset({
         CommandCatalog.MIC_AUDIO_CHUNK,
@@ -108,6 +121,17 @@ def create_app(
     FIRE_AND_FORGET_COMMANDS = frozenset({
         CommandCatalog.MOUSE_MOVE_RELATIVE,
         CommandCatalog.MOUSE_SCROLL,
+    })
+
+    # Solo los fallos criptográficos/de seguridad acumulan strikes hacia ban IP/dispositivo;
+    # un error transitorio de ejecución Win32 (ej. ventana UAC) jamás debe banear ni desconectar el Touchpad.
+    SECURITY_FAILURE_CODES = frozenset({
+        "UNTRUSTED_DEVICE",
+        "INVALID_SIGNATURE",
+        "REPLAY_ATTACK",
+        "CLOCK_SKEW",
+        "MALFORMED_PAYLOAD",
+        "INVALID_ENVELOPE",
     })
 
     @app.middleware("http")
@@ -410,11 +434,16 @@ def create_app(
                     }))
                     continue
 
-                # E. Control de Tasa inteligente: límite fluido de streaming/input solo para dispositivos ya autorizados
+                # E. Control de Tasa inteligente: cuota holgada de puntero/scroll y streaming solo para dispositivos autorizados
+                is_pointer_cmd = envelope.command_id in POINTER_INPUT_COMMANDS
                 is_high_freq_cmd = envelope.command_id in HIGH_FREQ_STREAM_COMMANDS
                 is_trusted_device = device_store.is_device_trusted(dev_id)
 
-                if is_high_freq_cmd and is_trusted_device:
+                if is_pointer_cmd and is_trusted_device:
+                    if not pointer_rate_limiter.check_rate_limit(dev_id):
+                        # En fire-and-forget del Touchpad, descartar frame excedente sin cerrar ni saturar el WS
+                        continue
+                elif is_high_freq_cmd and is_trusted_device:
                     if not stream_rate_limiter.check_rate_limit(dev_id):
                         await websocket.send_text(json.dumps({
                             "status": ExecutionStatus.REJECTED.value,
@@ -454,8 +483,9 @@ def create_app(
                     if envelope.command_id in FIRE_AND_FORGET_COMMANDS:
                         continue
                 else:
-                    rate_limiter.record_failure(dev_id)
-                    rate_limiter.record_failure(client_ip)
+                    if (result.error_code or "") in SECURITY_FAILURE_CODES:
+                        rate_limiter.record_failure(dev_id)
+                        rate_limiter.record_failure(client_ip)
                     audit_logger.log_event(
                         event_type="COMMAND_REJECTED",
                         result_status=result.error_code or "REJECTED",
@@ -464,6 +494,9 @@ def create_app(
                         client_ip=client_ip,
                         details={"message": result.message}
                     )
+                    # En comandos fire-and-forget de puntero con error transitorio no de seguridad, no saturar el WS
+                    if is_pointer_cmd and (result.error_code or "") not in SECURITY_FAILURE_CODES:
+                        continue
 
                 # Enviar resultado al cliente
                 await websocket.send_text(result.model_dump_json())

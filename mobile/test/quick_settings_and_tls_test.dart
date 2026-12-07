@@ -54,6 +54,42 @@ void main() {
       expect(snap.lyrics.available, isTrue);
       expect(snap.lyrics.lines.length, equals(1));
       expect(snap.lyrics.lines.first.timeMs, equals(15001));
+
+      // copyWith optimista (ej. play/pause o like) nunca debe pisar la cola existente
+      final optimistic = snap.copyWith(isPlaying: false, isLiked: true);
+      expect(optimistic.queue.length, equals(1));
+      expect(optimistic.queue.first.title, equals('Next Track'));
+    });
+
+    test('Parsea cola de Spotify con pistas sin carátula ni track_id', () {
+      final snap = SpotifyStatusSnapshot.fromJson({
+        'connected': true,
+        'configured': true,
+        'has_active_track': true,
+        'title': 'Actual',
+        'artist': 'Artista',
+        'queue': [
+          {
+            'track_id': null,
+            'title': 'Siguiente Automática',
+            'artist': 'Playlist Artist',
+            'album': null,
+            'album_art_url': null,
+            'duration_ms': 215000,
+          },
+          {
+            'track_id': 'trk_2',
+            'title': 'Pista 2',
+            'artist': 'Artista 2',
+            'album_art_url': 'https://i.scdn.co/image/ok.jpg',
+            'duration_ms': 180000,
+          },
+        ],
+      });
+      expect(snap.queue.length, equals(2));
+      expect(snap.queue[0].title, equals('Siguiente Automática'));
+      expect(snap.queue[0].albumArtUrl, isNull);
+      expect(snap.queue[1].albumArtUrl, equals('https://i.scdn.co/image/ok.jpg'));
     });
   });
 
