@@ -38,7 +38,6 @@ class _DiscordScreenState extends State<DiscordScreen>
   String? _errorMessage;
   DiscordStatusSnapshot? _status;
   int? _selectedTargetPid;
-  String? _selectedWindowTitle;
   bool _isStreamActiveLocal = false;
 
   static const Color _discordBlurple = Color(0xFF5865F2);
@@ -104,7 +103,6 @@ class _DiscordScreenState extends State<DiscordScreen>
           _isLoading = false;
           _errorMessage = null;
           _selectedTargetPid = validWin?.pid;
-          _selectedWindowTitle = validWin?.title;
           if (!snap.discordRunning || (snap.rpcConnected && !snap.inVoiceChannel)) {
             _isStreamActiveLocal = false;
           }
@@ -1253,7 +1251,6 @@ class _DiscordScreenState extends State<DiscordScreen>
                     HapticFeedback.selectionClick();
                     setState(() {
                       _selectedTargetPid = null;
-                      _selectedWindowTitle = null;
                     });
                   },
                 ),
@@ -1271,7 +1268,6 @@ class _DiscordScreenState extends State<DiscordScreen>
                         HapticFeedback.selectionClick();
                         setState(() {
                           _selectedTargetPid = win.pid;
-                          _selectedWindowTitle = win.title;
                         });
                       },
                     ),
