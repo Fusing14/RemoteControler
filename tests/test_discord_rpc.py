@@ -545,11 +545,186 @@ class TestDiscordGuiModal:
                         _walk(child)
 
                 _walk(dlg)
-                assert len(entries) == 3
+                assert len(entries) == 4
                 assert entries[1][1] == "*"
                 assert entries[2][0] == discord_rpc.DISCORD_DEFAULT_REDIRECT_URI
+                assert entries[3][0] == discord_rpc.DEFAULT_STREAM_HOTKEY
                 for required_btn in ("Ver", "Guardar", "Autorizar con Discord", "Eliminar credenciales", "Cerrar"):
                     assert required_btn in buttons
                 dlg.destroy()
         finally:
             root.destroy()
+
+
+class TestDiscordScreenShareAndStreamConfig:
+    """Pruebas unitarias de Go Live (toggle_stream), focus_discord, stream_config y validación estricta."""
+
+    def test_validate_and_parse_stream_hotkey_whitelist(self):
+        norm, vks = discord_rpc.validate_and_parse_stream_hotkey("  Shift + Ctrl + F9 ")
+        assert norm == "ctrl+shift+f9"
+        assert vks == (0xA2, 0xA0, 0x78)
+
+        norm2, vks2 = discord_rpc.validate_and_parse_stream_hotkey("alt+s")
+        assert norm2 == "alt+s"
+        assert vks2 == (0xA4, 0x53)
+
+        # Combos inválidos, comandos shell o teclas fuera de lista blanca deben rechazarse
+        for bad in (
+            "",
+            "f9",
+            "ctrl+ctrl+f9",
+            "ctrl+f13",
+            "win+f9",
+            "ctrl+shift+f9; calc.exe",
+            "f9+ctrl",
+            "ctrl+shift+a+b",
+        ):
+            with pytest.raises(ValueError):
+                discord_rpc.validate_and_parse_stream_hotkey(bad)
+
+    def test_set_stream_config_persistence_and_pydantic_validation(self, tmp_path):
+        from pydantic import ValidationError
+        from host.engine.contracts.commands import DiscordActionPayload
+
+        cfg_file = tmp_path / "discord_stream_config.json"
+        with patch.object(discord_rpc, "get_discord_stream_config_path", return_value=cfg_file):
+            # Valores por defecto
+            initial = discord_rpc.get_discord_stream_config()
+            assert initial == {
+                "stream_hotkey": "ctrl+shift+f9",
+                "preferred_quality": "1080p",
+                "preferred_fps": 60,
+                "stream_audio": True,
+            }
+
+            # Guardar configuración válida incluso con Discord cerrado
+            res = discord_rpc.execute_discord_action(
+                action="set_stream_config",
+                stream_hotkey="Alt+F10",
+                preferred_quality="source",
+                preferred_fps=30,
+                stream_audio=False,
+            )
+            assert res["status"] == "success"
+            assert res["stream_config"] == {
+                "stream_hotkey": "alt+f10",
+                "preferred_quality": "source",
+                "preferred_fps": 30,
+                "stream_audio": False,
+            }
+            assert cfg_file.exists()
+            assert discord_rpc.get_discord_stream_config() == res["stream_config"]
+
+        # Validación Pydantic estricta (extra="forbid" y whitelists cerradas)
+        valid_payload = DiscordActionPayload(
+            action="set_stream_config",
+            stream_hotkey="ctrl+shift+f10",
+            preferred_quality="720p",
+            preferred_fps=15,
+            stream_audio=True,
+        )
+        assert valid_payload.preferred_fps == 15
+
+        with pytest.raises(ValidationError):
+            DiscordActionPayload(action="set_stream_config")  # sin campos
+
+        with pytest.raises(ValidationError):
+            DiscordActionPayload(action="set_stream_config", preferred_quality="4k")
+
+        with pytest.raises(ValidationError):
+            DiscordActionPayload(action="set_stream_config", preferred_fps=120)
+
+        with pytest.raises(ValidationError):
+            DiscordActionPayload(action="set_stream_config", stream_hotkey="rm -rf /")
+
+        with pytest.raises(ValidationError):
+            DiscordActionPayload(action="toggle_mute", target_pid=1234)
+
+        with pytest.raises(ValidationError):
+            DiscordActionPayload(action="toggle_stream", unknown_extra="nope")  # type: ignore[call-arg]
+
+    def test_toggle_stream_focuses_target_waits_120ms_and_sends_hotkey(self, tmp_path):
+        cfg_file = tmp_path / "discord_stream_config.json"
+        call_order = []
+
+        def fake_focus(target_pid=None, window_title=None):
+            call_order.append(("focus", target_pid, window_title))
+            return {"hwnd": 9001, "pid": target_pid or 4242, "title": "Valorant"}
+
+        def fake_sleep(seconds):
+            call_order.append(("sleep", round(seconds, 3)))
+
+        def fake_send_raw(vks):
+            call_order.append(("send_raw", vks))
+
+        with patch.object(discord_rpc, "get_discord_stream_config_path", return_value=cfg_file), \
+             patch.object(discord_rpc, "is_discord_process_running", return_value=True), \
+             patch.object(discord_rpc, "_focus_target_window_win32", side_effect=fake_focus), \
+             patch.object(discord_rpc.time, "sleep", side_effect=fake_sleep), \
+             patch.object(discord_rpc, "_send_raw_hotkey_win32", side_effect=fake_send_raw):
+            res = discord_rpc.execute_discord_action("toggle_stream", target_pid=4242, window_title="Valorant")
+            assert res["status"] == "success"
+            assert res["target_pid"] == 4242
+            assert res["target_title"] == "Valorant"
+            assert call_order == [
+                ("focus", 4242, "Valorant"),
+                ("sleep", 0.12),
+                ("send_raw", (0xA2, 0xA0, 0x78)),
+            ]
+
+            # Sin ventana destino -> envía directamente sobre la ventana activa sin esperar ni reenfocar
+            call_order.clear()
+            res_active = discord_rpc.execute_discord_action("toggle_stream")
+            assert res_active["target_pid"] is None
+            assert res_active["target_title"] == "Ventana activa actual"
+            assert call_order == [("send_raw", (0xA2, 0xA0, 0x78))]
+
+    def test_focus_discord_and_status_includes_stream_config_and_windows(self, tmp_path):
+        cfg_file = tmp_path / "discord_stream_config.json"
+        sample_windows = [
+            {"pid": 1111, "title": "Visual Studio Code", "process_name": "Code.exe"},
+            {"pid": 2222, "title": "Google Chrome", "process_name": "chrome.exe"},
+        ]
+
+        with patch.object(discord_rpc, "get_discord_stream_config_path", return_value=cfg_file), \
+             patch.object(discord_rpc, "is_discord_process_running", return_value=True), \
+             patch.object(discord_rpc, "get_discord_rpc_credentials", return_value=None), \
+             patch.object(discord_rpc, "list_streamable_windows", return_value=sample_windows):
+            status = discord_rpc.get_discord_status()
+            assert status["stream_config"]["stream_hotkey"] == "ctrl+shift+f9"
+            assert status["stream_windows"] == sample_windows
+            assert status["noise_suppression"] is True
+            assert status["echo_cancellation"] is True
+
+        # focus_discord cuando Discord no tiene ventana visible (bandeja) devuelve error controlado
+        with patch.object(discord_rpc, "is_discord_process_running", return_value=True), \
+             patch.object(discord_rpc, "_find_discord_window_hwnd", return_value=None):
+            with pytest.raises(discord_rpc.DiscordRpcError):
+                discord_rpc.execute_discord_action("focus_discord")
+
+        # toggle_noise_suppression y toggle_echo_cancellation por RPC
+        captured_cmds = []
+
+        def fake_rpc_exchange(creds, commands, timeout_seconds=1.5):
+            captured_cmds.extend(commands)
+            out = []
+            for cmd, args in commands:
+                if cmd == "GET_VOICE_SETTINGS":
+                    out.append({"cmd": cmd, "evt": None, "data": {"noise_suppression": True, "echo_cancellation": False}})
+                elif cmd == "SET_VOICE_SETTINGS":
+                    out.append({"cmd": cmd, "evt": None, "data": {
+                        "noise_suppression": args.get("noise_suppression", True),
+                        "echo_cancellation": args.get("echo_cancellation", False),
+                    }})
+            return out
+
+        with patch.object(discord_rpc, "is_discord_process_running", return_value=True), \
+             patch.object(discord_rpc, "get_discord_rpc_credentials", return_value={"client_id": "123"}), \
+             patch.object(discord_rpc, "_rpc_session_exchange", side_effect=fake_rpc_exchange):
+            res_ns = discord_rpc.execute_discord_action("toggle_noise_suppression")
+            assert res_ns["noise_suppression"] is False
+            assert ("SET_VOICE_SETTINGS", {"noise_suppression": False}) in captured_cmds
+
+            res_ec = discord_rpc.execute_discord_action("toggle_echo_cancellation")
+            assert res_ec["echo_cancellation"] is True
+            assert ("SET_VOICE_SETTINGS", {"echo_cancellation": True}) in captured_cmds

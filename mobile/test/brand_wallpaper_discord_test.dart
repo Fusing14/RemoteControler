@@ -24,7 +24,8 @@ class _InMemoryStorage implements SecureStorageAdapter {
 
 void main() {
   group('BrandCatalog (Iconos de Marca Oficiales)', () {
-    test('Identifica marcas populares por nombre y por URL con colores oficiales',
+    test(
+        'Identifica marcas populares por nombre y por URL con colores oficiales',
         () {
       final yt = BrandCatalog.resolve(
         name: 'YouTube',
@@ -68,7 +69,8 @@ void main() {
       expect(whatsapp.id, equals(BrandId.whatsapp));
     });
 
-    test('Genera monograma limpio y color determinista para apps/webs desconocidas',
+    test(
+        'Genera monograma limpio y color determinista para apps/webs desconocidas',
         () {
       final customApp = BrandCatalog.resolve(
         name: 'Mi Herramienta',
@@ -91,7 +93,8 @@ void main() {
   });
 
   group('WallpaperService (Fondo de Pantalla Personalizado)', () {
-    test('Devuelve configuración por defecto y persiste ruta + opacidad + blur acotados',
+    test(
+        'Devuelve configuración por defecto y persiste ruta + opacidad + blur acotados',
         () async {
       final storage = _InMemoryStorage();
       final service = WallpaperService(storage: storage);
@@ -154,9 +157,11 @@ void main() {
     });
   });
 
-  group('DiscordStatusSnapshot y DiscordIncomingCall (Regla estricta de llamada)',
+  group(
+      'DiscordStatusSnapshot y DiscordIncomingCall (Regla estricta de llamada)',
       () {
-    test('Banner de llamada entrante permanece inactivo cuando no hay llamada real',
+    test(
+        'Banner de llamada entrante permanece inactivo cuando no hay llamada real',
         () {
       final snap = DiscordStatusSnapshot.fromMap({
         'discord_running': true,
@@ -197,7 +202,8 @@ void main() {
       expect(snap.incomingCall.active, isFalse);
     });
 
-    test('Banner de llamada entrante se activa SOLO cuando active == true y hay caller/canal',
+    test(
+        'Banner de llamada entrante se activa SOLO cuando active == true y hay caller/canal',
         () {
       final inactiveMissingCaller = DiscordIncomingCall.fromMap({
         'active': true,
@@ -214,7 +220,8 @@ void main() {
       expect(activeCall.channelId, equals('dm-999'));
     });
 
-    test('Tolera IDs numéricos/nulos y copyWith aplica actualizaciones optimistas limpias',
+    test(
+        'Tolera IDs numéricos/nulos y copyWith aplica actualizaciones optimistas limpias',
         () {
       final snap = DiscordStatusSnapshot.fromMap({
         'discord_running': true,
@@ -262,6 +269,75 @@ void main() {
       expect(disconnected.channelId, isNull);
       expect(disconnected.participants, isEmpty);
       expect(disconnected.incomingCall.active, isFalse);
+    });
+
+    test(
+        'Parsea stream_config, stream_windows y audio avanzado (noise/echo) con defaults seguros',
+        () {
+      // Defaults cuando el host no envía stream_config / stream_windows
+      final defaultSnap = DiscordStatusSnapshot.fromMap({
+        'discord_running': false,
+      });
+      expect(defaultSnap.streamConfig.streamHotkey, equals('ctrl+shift+f9'));
+      expect(defaultSnap.streamConfig.formattedHotkey, equals('Ctrl+Shift+F9'));
+      expect(defaultSnap.streamConfig.preferredQuality, equals('1080p'));
+      expect(defaultSnap.streamConfig.preferredFps, equals(60));
+      expect(defaultSnap.streamConfig.streamAudio, isTrue);
+      expect(defaultSnap.streamWindows, isEmpty);
+      expect(defaultSnap.noiseSuppression, isTrue);
+      expect(defaultSnap.echoCancellation, isTrue);
+
+      // Parseo completo desde respuesta real del Host
+      final fullSnap = DiscordStatusSnapshot.fromMap({
+        'discord_running': true,
+        'rpc_connected': true,
+        'rpc_configured': true,
+        'mute': false,
+        'deaf': false,
+        'noise_suppression': false,
+        'echo_cancellation': true,
+        'in_voice_channel': true,
+        'stream_config': {
+          'stream_hotkey': 'alt+f10',
+          'preferred_quality': 'source',
+          'preferred_fps': 30,
+          'stream_audio': false,
+        },
+        'stream_windows': [
+          {
+            'pid': 4242,
+            'title': 'Counter-Strike 2',
+            'process_name': 'cs2.exe',
+          },
+          {
+            'pid': 0, // inválido -> debe filtrarse
+            'title': 'Ignorar',
+            'process_name': 'bad.exe',
+          },
+        ],
+      });
+
+      expect(fullSnap.noiseSuppression, isFalse);
+      expect(fullSnap.echoCancellation, isTrue);
+      expect(fullSnap.streamConfig.streamHotkey, equals('alt+f10'));
+      expect(fullSnap.streamConfig.formattedHotkey, equals('Alt+F10'));
+      expect(fullSnap.streamConfig.qualityLabel, equals('Fuente'));
+      expect(fullSnap.streamConfig.preferredFps, equals(30));
+      expect(fullSnap.streamConfig.streamAudio, isFalse);
+      expect(fullSnap.streamWindows.length, equals(1));
+      expect(fullSnap.streamWindows.first.pid, equals(4242));
+      expect(fullSnap.streamWindows.first.shortProcessName, equals('cs2'));
+
+      expect(
+        DiscordStatusSnapshot.allowedActions,
+        containsAll([
+          'toggle_stream',
+          'focus_discord',
+          'set_stream_config',
+          'toggle_noise_suppression',
+          'toggle_echo_cancellation',
+        ]),
+      );
     });
   });
 }

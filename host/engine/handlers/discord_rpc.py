@@ -53,6 +53,52 @@ ALLOWED_DISCORD_ACTIONS = {
     "disconnect",
     "accept_call",
     "reject_call",
+    "toggle_stream",
+    "focus_discord",
+    "set_stream_config",
+    "toggle_noise_suppression",
+    "toggle_echo_cancellation",
+}
+
+DEFAULT_STREAM_HOTKEY = "ctrl+shift+f9"
+ALLOWED_STREAM_QUALITIES = ("720p", "1080p", "source")
+ALLOWED_STREAM_FPS = (15, 30, 60)
+
+# Lista blanca estricta de modificadores y teclas para atajos Go Live (Win32 VK codes)
+STREAM_HOTKEY_MODIFIER_VKS: Dict[str, int] = {
+    "ctrl": 0xA2,   # VK_LCONTROL
+    "shift": 0xA0,  # VK_LSHIFT
+    "alt": 0xA4,    # VK_LMENU
+}
+
+STREAM_HOTKEY_KEY_VKS: Dict[str, int] = {
+    **{f"f{i}": 0x6F + i for i in range(1, 13)},                    # f1..f12
+    **{chr(c): c - 32 for c in range(ord("a"), ord("z") + 1)},      # a..z
+    **{str(d): 0x30 + d for d in range(0, 10)},                     # 0..9
+}
+
+_STREAM_EXCLUDED_PROCESSES = {
+    "discord.exe",
+    "discordptb.exe",
+    "discordcanary.exe",
+    "textinputhost.exe",
+    "applicationframehost.exe",
+    "shellexperiencehost.exe",
+    "searchhost.exe",
+    "searchapp.exe",
+    "startmenuexperiencehost.exe",
+    "lockapp.exe",
+    "systemsettings.exe",
+}
+
+_STREAM_EXCLUDED_TITLES = {
+    "program manager",
+    "default ime",
+    "msctfime ui",
+    "windows input experience",
+    "microsoft text input application",
+    "configuración",
+    "settings",
 }
 
 # Opcodes del protocolo binario Discord Local IPC
@@ -148,6 +194,136 @@ def get_discord_config_path() -> Path:
     appdata = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
     base = Path(appdata) / "RemoteControler" / "vault" if appdata else Path.home() / ".remotecontroler" / "vault"
     return base / "discord_rpc.dat"
+
+
+def get_discord_stream_config_path() -> Path:
+    """Ruta local segura para preferencias no secretas de transmisión Go Live de Discord."""
+    return get_discord_config_path().parent / "discord_stream_config.json"
+
+
+def validate_and_parse_stream_hotkey(hotkey: str) -> Tuple[str, Tuple[int, ...]]:
+    """
+    Valida un atajo Go Live contra la lista blanca cerrada de modificadores (ctrl, shift, alt)
+    y teclas (f1..f12, a..z, 0..9). Devuelve (atajo_normalizado, tupla_vk_codes).
+    """
+    if not isinstance(hotkey, str):
+        raise ValueError("El atajo de transmisión debe ser una cadena de texto.")
+    cleaned = hotkey.strip().lower()
+    if not cleaned or len(cleaned) > 32:
+        raise ValueError("El atajo de transmisión está vacío o supera la longitud permitida.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise ValueError("El atajo de transmisión contiene caracteres de control no permitidos.")
+
+    parts = [p.strip() for p in cleaned.split("+")]
+    if len(parts) < 2 or len(parts) > 4 or any(not p for p in parts):
+        raise ValueError(
+            "Atajo inválido. Usa al menos un modificador (ctrl, shift, alt) + una tecla (ej. ctrl+shift+f9)."
+        )
+
+    modifiers_seen: List[str] = []
+    main_key: Optional[str] = None
+
+    for token in parts:
+        if token in STREAM_HOTKEY_MODIFIER_VKS:
+            if main_key is not None:
+                raise ValueError("Los modificadores deben ir antes de la tecla principal (ej. ctrl+shift+f9).")
+            if token in modifiers_seen:
+                raise ValueError(f"Modificador duplicado en el atajo: '{token}'.")
+            modifiers_seen.append(token)
+        elif token in STREAM_HOTKEY_KEY_VKS:
+            if main_key is not None:
+                raise ValueError("El atajo solo puede contener una tecla principal además de los modificadores.")
+            main_key = token
+        else:
+            raise ValueError(
+                f"Tecla o modificador no permitido en lista blanca: '{token}'. "
+                "Solo se admiten ctrl, shift, alt + f1..f12, a..z o 0..9."
+            )
+
+    if not modifiers_seen or main_key is None:
+        raise ValueError(
+            "El atajo debe combinar al menos un modificador (ctrl, shift, alt) y una tecla válida (ej. ctrl+shift+f9)."
+        )
+
+    canonical_order = [m for m in ("ctrl", "shift", "alt") if m in modifiers_seen]
+    normalized = "+".join([*canonical_order, main_key])
+    vk_codes = tuple([*(STREAM_HOTKEY_MODIFIER_VKS[m] for m in canonical_order), STREAM_HOTKEY_KEY_VKS[main_key]])
+    return normalized, vk_codes
+
+
+def _default_stream_config() -> Dict[str, Any]:
+    return {
+        "stream_hotkey": DEFAULT_STREAM_HOTKEY,
+        "preferred_quality": "1080p",
+        "preferred_fps": 60,
+        "stream_audio": True,
+    }
+
+
+def get_discord_stream_config() -> Dict[str, Any]:
+    """Lee la configuración local de transmisión Go Live (valores por defecto seguros si no existe)."""
+    cfg = _default_stream_config()
+    path = get_discord_stream_config_path()
+    if not path.exists():
+        return cfg
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return cfg
+        if isinstance(raw.get("stream_hotkey"), str):
+            try:
+                norm_hk, _ = validate_and_parse_stream_hotkey(raw["stream_hotkey"])
+                cfg["stream_hotkey"] = norm_hk
+            except ValueError:
+                pass
+        if raw.get("preferred_quality") in ALLOWED_STREAM_QUALITIES:
+            cfg["preferred_quality"] = str(raw["preferred_quality"])
+        fps_val = raw.get("preferred_fps")
+        if not isinstance(fps_val, bool) and fps_val in ALLOWED_STREAM_FPS:
+            cfg["preferred_fps"] = int(fps_val)
+        if isinstance(raw.get("stream_audio"), bool):
+            cfg["stream_audio"] = bool(raw["stream_audio"])
+    except Exception as exc:
+        logger.warning(f"No se pudo leer configuración de transmisión de Discord: {exc}")
+    return cfg
+
+
+def set_discord_stream_config(
+    stream_hotkey: Optional[str] = None,
+    preferred_quality: Optional[str] = None,
+    preferred_fps: Optional[int] = None,
+    stream_audio: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Valida y persiste de forma atómica las preferencias no secretas de transmisión Go Live."""
+    cfg = get_discord_stream_config()
+
+    if stream_hotkey is not None:
+        norm_hk, _ = validate_and_parse_stream_hotkey(stream_hotkey)
+        cfg["stream_hotkey"] = norm_hk
+
+    if preferred_quality is not None:
+        clean_q = str(preferred_quality).strip().lower()
+        if clean_q not in ALLOWED_STREAM_QUALITIES:
+            raise ValueError(f"Calidad no permitida: '{preferred_quality}'. Usa 720p, 1080p o source.")
+        cfg["preferred_quality"] = clean_q
+
+    if preferred_fps is not None:
+        if isinstance(preferred_fps, bool) or preferred_fps not in ALLOWED_STREAM_FPS:
+            raise ValueError(f"FPS no permitidos: '{preferred_fps}'. Usa 15, 30 o 60.")
+        cfg["preferred_fps"] = int(preferred_fps)
+
+    if stream_audio is not None:
+        if not isinstance(stream_audio, bool):
+            raise ValueError("stream_audio debe ser booleano.")
+        cfg["stream_audio"] = stream_audio
+
+    path = get_discord_stream_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(".tmp")
+    tmp_path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp_path.replace(path)
+    enforce_restrictive_acls(path)
+    return cfg
 
 
 def set_discord_rpc_credentials(
@@ -1319,13 +1495,10 @@ def _find_discord_window_hwnd() -> Optional[int]:
     return found_hwnd[0] if found_hwnd else None
 
 
-def _send_discord_fallback_hotkey(vk_codes: Tuple[int, ...]) -> None:
+def _send_raw_hotkey_win32(vk_codes: Tuple[int, ...]) -> None:
     """
-    Fallback seguro vía Win32 SendInput con hardware ScanCodes (MapVirtualKeyW).
-    Si Discord tiene una ventana visible en segundo plano (no minimizada), enfoca
-    momentáneamente la ventana de Discord, envía el atajo con ScanCodes reales y
-    restaura el foco a la ventana anterior. Si está minimizado a la bandeja, emite
-    el atajo global directamente para los Global Keybinds de Discord.
+    Envía una combinación de teclas mediante Win32 SendInput con hardware ScanCodes reales
+    sobre la ventana actualmente enfocada, sin cambiar de foco ni usar shell=True.
     """
     if sys.platform != "win32":
         return
@@ -1340,6 +1513,261 @@ def _send_discord_fallback_hotkey(vk_codes: Tuple[int, ...]) -> None:
     user32 = ctypes.windll.user32
     user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
     user32.MapVirtualKeyW.restype = wintypes.UINT
+
+    events: List[_INPUT] = []
+    for vk in vk_codes:
+        scan = int(user32.MapVirtualKeyW(int(vk), 0) or 0)
+        down = _INPUT()
+        down.type = INPUT_KEYBOARD
+        down.union.ki.wVk = vk
+        down.union.ki.wScan = scan
+        down.union.ki.dwFlags = 0
+        down.union.ki.time = 0
+        down.union.ki.dwExtraInfo = 0
+        events.append(down)
+
+    for vk in reversed(vk_codes):
+        scan = int(user32.MapVirtualKeyW(int(vk), 0) or 0)
+        up = _INPUT()
+        up.type = INPUT_KEYBOARD
+        up.union.ki.wVk = vk
+        up.union.ki.wScan = scan
+        up.union.ki.dwFlags = KEYEVENTF_KEYUP
+        up.union.ki.time = 0
+        up.union.ki.dwExtraInfo = 0
+        events.append(up)
+
+    _sync_input_desktop()
+    _dispatch_win32_inputs(events)
+
+
+def _get_process_name_cached(pid: int, cache: Dict[int, str]) -> str:
+    if pid in cache:
+        return cache[pid]
+    name = ""
+    try:
+        name = str(psutil.Process(pid).name() or "").strip()
+    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+        name = ""
+    cache[pid] = name
+    return name
+
+
+def list_streamable_windows(max_items: int = 16) -> List[Dict[str, Any]]:
+    """
+    Devuelve una lista compacta de ventanas de usuario visibles aptas para compartir en Discord Go Live:
+    [{"pid": int, "title": str, "process_name": str}].
+    Filtra ventanas ocultas, tool windows, sistema y la propia ventana de SecureDeck/Discord.
+    """
+    if sys.platform != "win32":
+        return []
+
+    user32 = ctypes.windll.user32
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    GWL_EXSTYLE = -20
+    WS_EX_TOOLWINDOW = 0x00000080
+
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.GetWindowLongW.restype = ctypes.c_long
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+
+    current_pid = os.getpid()
+    proc_cache: Dict[int, str] = {}
+    seen_keys: Set[Tuple[int, str]] = set()
+    windows: List[Dict[str, Any]] = []
+
+    def _enum_cb(hwnd: int, _lparam: int) -> bool:
+        try:
+            if len(windows) >= max_items:
+                return False
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            ex_style = int(user32.GetWindowLongW(hwnd, GWL_EXSTYLE) or 0)
+            if ex_style & WS_EX_TOOLWINDOW:
+                return True
+
+            length = int(user32.GetWindowTextLengthW(hwnd) or 0)
+            if length <= 0:
+                return True
+            buf = ctypes.create_unicode_buffer(min(length + 1, 256))
+            user32.GetWindowTextW(hwnd, buf, len(buf))
+            title = buf.value.strip()
+            if not title:
+                return True
+            title_lower = title.lower()
+            if title_lower in _STREAM_EXCLUDED_TITLES or title_lower.startswith("securedeck"):
+                return True
+
+            pid_dw = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_dw))
+            pid = int(pid_dw.value)
+            if pid <= 0 or pid == current_pid:
+                return True
+
+            proc_name = _get_process_name_cached(pid, proc_cache)
+            if proc_name.lower() in _STREAM_EXCLUDED_PROCESSES:
+                return True
+
+            clean_title = title[:80]
+            dedup_key = (pid, clean_title.lower())
+            if dedup_key in seen_keys:
+                return True
+            seen_keys.add(dedup_key)
+
+            windows.append({
+                "pid": pid,
+                "title": clean_title,
+                "process_name": proc_name or f"PID {pid}",
+            })
+        except Exception:
+            pass
+        return True
+
+    try:
+        user32.EnumWindows(WNDENUMPROC(_enum_cb), 0)
+    except Exception:
+        return []
+
+    return windows
+
+
+def _focus_target_window_win32(
+    target_pid: Optional[int] = None,
+    window_title: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Localiza una ventana visible por PID y/o título y la trae a primer plano mediante
+    ShowWindow(SW_RESTORE) + SetForegroundWindow sin usar shell=True.
+    """
+    if sys.platform != "win32":
+        return None
+
+    clean_title_query = (window_title or "").strip().lower()
+    if target_pid is None and not clean_title_query:
+        return None
+
+    user32 = ctypes.windll.user32
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    SW_RESTORE = 9
+
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+
+    best_match: List[Dict[str, Any]] = []
+
+    def _enum_cb(hwnd: int, _lparam: int) -> bool:
+        try:
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            pid_dw = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_dw))
+            pid = int(pid_dw.value)
+            if pid <= 0:
+                return True
+
+            length = int(user32.GetWindowTextLengthW(hwnd) or 0)
+            if length <= 0:
+                return True
+            buf = ctypes.create_unicode_buffer(min(length + 1, 256))
+            user32.GetWindowTextW(hwnd, buf, len(buf))
+            title = buf.value.strip()
+            if not title:
+                return True
+            title_lower = title.lower()
+
+            if target_pid is not None and pid != target_pid:
+                return True
+            if clean_title_query and clean_title_query not in title_lower:
+                return True
+
+            best_match.append({"hwnd": int(hwnd), "pid": pid, "title": title[:80]})
+            return False
+        except Exception:
+            return True
+
+    try:
+        user32.EnumWindows(WNDENUMPROC(_enum_cb), 0)
+    except Exception:
+        return None
+
+    if not best_match:
+        return None
+
+    match = best_match[0]
+    hwnd = match["hwnd"]
+    try:
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, SW_RESTORE)
+        user32.SetForegroundWindow(hwnd)
+    except Exception as exc:
+        logger.warning(f"No se pudo enfocar ventana destino (PID {match['pid']}): {exc}")
+    return match
+
+
+def focus_discord_window() -> Dict[str, Any]:
+    """Trae la ventana principal de Discord a primer plano en Windows (restaurándola si está minimizada)."""
+    if not is_discord_process_running():
+        raise DiscordRpcError("Discord no está abierto actualmente en el PC.")
+
+    hwnd = _find_discord_window_hwnd()
+    if not hwnd:
+        raise DiscordRpcError(
+            "No se encontró una ventana visible de Discord (puede estar minimizado en la bandeja del sistema)."
+        )
+
+    if sys.platform == "win32":
+        user32 = ctypes.windll.user32
+        SW_RESTORE = 9
+        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.ShowWindow.restype = wintypes.BOOL
+        user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        user32.SetForegroundWindow.restype = wintypes.BOOL
+        try:
+            user32.ShowWindow(hwnd, SW_RESTORE)
+            user32.SetForegroundWindow(hwnd)
+        except Exception as exc:
+            raise DiscordRpcError(f"No se pudo enfocar la ventana de Discord: {exc}")
+
+    return {
+        "status": "success",
+        "mode": "win32",
+        "action": "focus_discord",
+        "focused": True,
+        "message": "Ventana de Discord abierta en primer plano en tu PC.",
+    }
+
+
+def _send_discord_fallback_hotkey(vk_codes: Tuple[int, ...]) -> None:
+    """
+    Fallback seguro vía Win32 SendInput con hardware ScanCodes (MapVirtualKeyW).
+    Si Discord tiene una ventana visible en segundo plano (no minimizada), enfoca
+    momentáneamente la ventana de Discord, envía el atajo con ScanCodes reales y
+    restaura el foco a la ventana anterior. Si está minimizado a la bandeja, emite
+    el atajo global directamente para los Global Keybinds de Discord.
+    """
+    if sys.platform != "win32":
+        return
+
+    user32 = ctypes.windll.user32
     user32.GetForegroundWindow.argtypes = []
     user32.GetForegroundWindow.restype = wintypes.HWND
     user32.SetForegroundWindow.argtypes = [wintypes.HWND]
@@ -1360,31 +1788,7 @@ def _send_discord_fallback_hotkey(vk_codes: Tuple[int, ...]) -> None:
             switched_focus = False
 
     try:
-        events: List[_INPUT] = []
-        for vk in vk_codes:
-            scan = int(user32.MapVirtualKeyW(int(vk), 0) or 0)
-            down = _INPUT()
-            down.type = INPUT_KEYBOARD
-            down.union.ki.wVk = vk
-            down.union.ki.wScan = scan
-            down.union.ki.dwFlags = 0
-            down.union.ki.time = 0
-            down.union.ki.dwExtraInfo = 0
-            events.append(down)
-
-        for vk in reversed(vk_codes):
-            scan = int(user32.MapVirtualKeyW(int(vk), 0) or 0)
-            up = _INPUT()
-            up.type = INPUT_KEYBOARD
-            up.union.ki.wVk = vk
-            up.union.ki.wScan = scan
-            up.union.ki.dwFlags = KEYEVENTF_KEYUP
-            up.union.ki.time = 0
-            up.union.ki.dwExtraInfo = 0
-            events.append(up)
-
-        _sync_input_desktop()
-        _dispatch_win32_inputs(events)
+        _send_raw_hotkey_win32(vk_codes)
     finally:
         if switched_focus and prev_hwnd:
             time.sleep(0.04)
@@ -1398,15 +1802,19 @@ def get_discord_status() -> Dict[str, Any]:
     """
     Obtiene el estado en tiempo real de Discord:
     - discord_running, rpc_connected, rpc_configured
-    - mute, deaf
+    - mute, deaf, noise_suppression, echo_cancellation
     - in_voice_channel, channel_name, channel_id, participants
     - incoming_call ({active, caller_name, channel_id})
+    - stream_config ({stream_hotkey, preferred_quality, preferred_fps, stream_audio})
+    - stream_windows ([{pid, title, process_name}])
     """
     global _cached_incoming_call
 
     discord_running = is_discord_process_running()
     creds = get_discord_rpc_credentials()
     rpc_configured = bool(creds and creds.get("client_id"))
+    stream_config = get_discord_stream_config()
+    stream_windows = list_streamable_windows()
 
     with _state_lock:
         incoming = parse_incoming_call_payload(_cached_incoming_call)
@@ -1423,11 +1831,15 @@ def get_discord_status() -> Dict[str, Any]:
             "rpc_configured": rpc_configured,
             "mute": False,
             "deaf": False,
+            "noise_suppression": True,
+            "echo_cancellation": True,
             "in_voice_channel": False,
             "channel_name": None,
             "channel_id": None,
             "participants": [],
             "incoming_call": {"active": False, "caller_name": None, "channel_id": None},
+            "stream_config": stream_config,
+            "stream_windows": stream_windows,
             "setup_hint": "Abre Discord en el PC para activar el controlador.",
         }
 
@@ -1474,11 +1886,15 @@ def get_discord_status() -> Dict[str, Any]:
                     "rpc_configured": True,
                     "mute": bool(vs_data.get("mute", False)),
                     "deaf": bool(vs_data.get("deaf", False)),
+                    "noise_suppression": bool(vs_data.get("noise_suppression", True)),
+                    "echo_cancellation": bool(vs_data.get("echo_cancellation", True)),
                     "in_voice_channel": parsed_channel["in_voice_channel"],
                     "channel_name": parsed_channel["channel_name"],
                     "channel_id": parsed_channel["channel_id"],
                     "participants": parsed_channel["participants"],
                     "incoming_call": incoming,
+                    "stream_config": stream_config,
+                    "stream_windows": stream_windows,
                     "setup_hint": None,
                 }
 
@@ -1502,19 +1918,34 @@ def get_discord_status() -> Dict[str, Any]:
         "rpc_configured": rpc_configured,
         "mute": fb_mute,
         "deaf": fb_deaf,
+        "noise_suppression": True,
+        "echo_cancellation": True,
         "in_voice_channel": False,
         "channel_name": None,
         "channel_id": None,
         "participants": [],
         "incoming_call": incoming,
+        "stream_config": stream_config,
+        "stream_windows": stream_windows,
         "setup_hint": hint,
     }
 
 
-def execute_discord_action(action: str, channel_id: Optional[str] = None) -> Dict[str, Any]:
+def execute_discord_action(
+    action: str,
+    channel_id: Optional[str] = None,
+    target_pid: Optional[int] = None,
+    window_title: Optional[str] = None,
+    stream_hotkey: Optional[str] = None,
+    preferred_quality: Optional[str] = None,
+    preferred_fps: Optional[int] = None,
+    stream_audio: Optional[bool] = None,
+) -> Dict[str, Any]:
     """
     Ejecuta una acción de Discord validada contra ALLOWED_DISCORD_ACTIONS:
     - toggle_mute, toggle_deaf, disconnect, accept_call, reject_call
+    - toggle_stream, focus_discord, set_stream_config
+    - toggle_noise_suppression, toggle_echo_cancellation
     """
     global _fallback_muted, _fallback_deafened, _cached_incoming_call
 
@@ -1522,9 +1953,59 @@ def execute_discord_action(action: str, channel_id: Optional[str] = None) -> Dic
     if clean_action not in ALLOWED_DISCORD_ACTIONS:
         raise ValueError(f"Acción de Discord no permitida por la lista blanca: '{action}'")
 
+    # Preferencias locales de transmisión (se pueden guardar incluso con Discord cerrado)
+    if clean_action == "set_stream_config":
+        if all(x is None for x in (stream_hotkey, preferred_quality, preferred_fps, stream_audio)):
+            raise ValueError("Debes indicar al menos un parámetro de configuración de transmisión.")
+        updated_cfg = set_discord_stream_config(
+            stream_hotkey=stream_hotkey,
+            preferred_quality=preferred_quality,
+            preferred_fps=preferred_fps,
+            stream_audio=stream_audio,
+        )
+        return {
+            "status": "success",
+            "mode": "local_config",
+            "action": clean_action,
+            "stream_config": updated_cfg,
+            "message": (
+                f"Configuración guardada: {updated_cfg['preferred_quality']} • "
+                f"{updated_cfg['preferred_fps']} FPS • {updated_cfg['stream_hotkey'].upper()}."
+            ),
+        }
+
     discord_running = is_discord_process_running()
     if not discord_running:
         raise DiscordRpcError("Discord no está abierto actualmente en el PC.")
+
+    if clean_action == "focus_discord":
+        return focus_discord_window()
+
+    if clean_action == "toggle_stream":
+        cfg = get_discord_stream_config()
+        norm_hotkey, vk_codes = validate_and_parse_stream_hotkey(cfg["stream_hotkey"])
+        focused_target: Optional[Dict[str, Any]] = None
+        if target_pid is not None or (window_title and window_title.strip()):
+            focused_target = _focus_target_window_win32(
+                target_pid=target_pid,
+                window_title=window_title,
+            )
+            if focused_target is None:
+                raise DiscordRpcError(
+                    "No se encontró la ventana seleccionada para transmitir. Actualiza la lista de ventanas."
+                )
+            time.sleep(0.12)
+        _send_raw_hotkey_win32(vk_codes)
+        target_label = focused_target["title"] if focused_target else "Ventana activa actual"
+        return {
+            "status": "success",
+            "mode": "stream_hotkey",
+            "action": clean_action,
+            "stream_hotkey": norm_hotkey,
+            "target_pid": focused_target["pid"] if focused_target else None,
+            "target_title": target_label,
+            "message": f"Atajo Go Live ({norm_hotkey.upper()}) enviado sobre: {target_label}.",
+        }
 
     creds = get_discord_rpc_credentials()
 
@@ -1564,6 +2045,33 @@ def execute_discord_action(action: str, channel_id: Optional[str] = None) -> Dic
                         "action": clean_action,
                         "mute": final_mute,
                         "deaf": final_deaf,
+                    }
+
+        elif clean_action in ("toggle_noise_suppression", "toggle_echo_cancellation"):
+            field_name = "noise_suppression" if clean_action == "toggle_noise_suppression" else "echo_cancellation"
+            cur = _rpc_session_exchange(creds, [("GET_VOICE_SETTINGS", {})], timeout_seconds=1.5)
+            if cur and isinstance(cur[0], dict) and cur[0].get("evt") != "ERROR":
+                vs_data = cur[0].get("data") if isinstance(cur[0].get("data"), dict) else {}
+                cur_val = bool(vs_data.get(field_name, True))
+                target_val = not cur_val
+                upd = _rpc_session_exchange(
+                    creds,
+                    [("SET_VOICE_SETTINGS", {field_name: target_val})],
+                    timeout_seconds=1.5,
+                )
+                if upd and isinstance(upd[0], dict) and upd[0].get("evt") != "ERROR":
+                    upd_data = upd[0].get("data") if isinstance(upd[0].get("data"), dict) else {}
+                    final_ns = bool(upd_data.get("noise_suppression", target_val if field_name == "noise_suppression" else vs_data.get("noise_suppression", True)))
+                    final_ec = bool(upd_data.get("echo_cancellation", target_val if field_name == "echo_cancellation" else vs_data.get("echo_cancellation", True)))
+                    label = "Supresión de ruido" if field_name == "noise_suppression" else "Cancelación de eco"
+                    state_txt = "activada" if (final_ns if field_name == "noise_suppression" else final_ec) else "desactivada"
+                    return {
+                        "status": "success",
+                        "mode": "rpc",
+                        "action": clean_action,
+                        "noise_suppression": final_ns,
+                        "echo_cancellation": final_ec,
+                        "message": f"{label} {state_txt} en Discord.",
                     }
 
         elif clean_action == "disconnect":

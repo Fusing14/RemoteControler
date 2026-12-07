@@ -488,3 +488,35 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 - **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
   - Re-ejecución íntegra idéntica: `py_compile` + AST (**70 py / 48 dart OK, 0 violaciones**), `pytest tests -v` (**180/180 passed**), `dart format --output=none` (**0 errores**), `dart analyze` (**No issues found!**) y **12 suites en `mobile/test/`** (**69/69 passed**).
   - Modificaciones durante la Vuelta 2: **0 líneas**.
+
+---
+
+## 18. Compartir Pantalla (Go Live) y Configuración de Transmisión en Discord (Host + Mobile)
+
+### 18.1 Cambios Implementados
+1. **Host Python / Windows (`discord_rpc.py`, `commands.py`, `dispatcher.py`, `gui.py`):**
+   - **Contratos Zero-Trust (`commands.py`, `dispatcher.py`):** Ampliación de `AllowedDiscordAction` y `DiscordActionPayload` (manteniendo `extra="forbid"` y listas blancas cerradas) con:
+     - `toggle_stream` (opcional `target_pid` y/o `window_title` sin caracteres de control): si se especifica ventana/app destino, la localiza y trae al frente de forma segura mediante Win32 (`ShowWindow(SW_RESTORE)` + `SetForegroundWindow`), espera `120ms` y emite el atajo Go Live configurado mediante `SendInput` con ScanCodes reales (`_send_raw_hotkey_win32`, `0` `shell=True`). Si no se indica destino, dispara el atajo sobre la ventana activa actual.
+     - `focus_discord`: restaura y enfoca la ventana principal de Discord en primer plano (`focus_discord_window`).
+     - `set_stream_config`: valida y persiste atómicamente con ACLs restrictivas en `discord_stream_config.json` (preferencias no secretas): `stream_hotkey` contra lista blanca cerrada (`ctrl`/`shift`/`alt` + `f1..f12`/`a..z`/`0..9`, por defecto `ctrl+shift+f9`), `preferred_quality` (`720p` | `1080p` | `source`), `preferred_fps` (`15` | `30` | `60`) y `stream_audio` (`bool`).
+     - `toggle_noise_suppression` y `toggle_echo_cancellation`: alternan en vivo `noise_suppression` y `echo_cancellation` mediante Discord RPC `SET_VOICE_SETTINGS`.
+   - **Estado enriquecido en `DISCORD_STATUS`:** Incluye `stream_config`, `stream_windows` (lista compacta de ventanas de usuario visibles filtrando tool windows, sistema y Discord/SecureDeck), `noise_suppression` y `echo_cancellation`.
+   - **Host GUI (`host/ui/gui.py`):** El modal **Configuración de Discord RPC (DPAPI)** añade el campo editable **Atajo de Go Live (Alternar transmisión)** pre-rellenado con el valor persistido (`ctrl+shift+f9` por defecto) y nota guía para sincronizarlo con *Discord → Ajustes → Atajos de teclado → Alternar transmisión*.
+2. **Cliente Móvil Flutter / Dart (`remote_models.dart`, `control_client.dart`, `discord_screen.dart`, `discord_stream_sheet.dart`):**
+   - **Modelos y cliente (`remote_models.dart`, `control_client.dart`):** Nuevos modelos `DiscordStreamConfig` y `DiscordStreamWindow`, integración en `DiscordStatusSnapshot` (incluyendo `noiseSuppression` y `echoCancellation`) y soporte completo de parámetros opcionales en `sendDiscordAction`.
+   - **Tarjeta "Compartir Pantalla (Go Live)" (`discord_screen.dart`):** Visible y limpia en vertical y horizontal, con selector rápido de fuente (`Ventana activa actual` + `stream_windows`), botón principal **Compartir / Detener** con feedback háptico e indicador visual, y botón **Configurar**.
+   - **Panel de Configuración de Transmisión (`discord_stream_sheet.dart`):** Bottom sheet con selección de calidad (`720p`, `1080p`, `Fuente`), FPS (`15`, `30`, `60`), switch de audio de aplicación, presets seguros + editor de atajo Go Live (`set_stream_config`), controles directos de audio en directo (**Supresión ruido**, **Cancel. eco**, **Micro**), botón **Abrir ventana de Discord en PC** (`focus_discord`) y nota explicativa del atajo nativo.
+
+### 18.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
+- **Tests añadidos/actualizados:**
+  - [test_discord_rpc.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_discord_rpc.py): validación estricta de `validate_and_parse_stream_hotkey`, persistencia `set_stream_config` + rechazos Pydantic (`extra="forbid"`, calidad/FPS/atajo inválidos), orden exacto `focus → sleep(0.12) → SendInput` en `toggle_stream`, `focus_discord`, `stream_config`/`stream_windows` en `DISCORD_STATUS`, toggles RPC `noise_suppression`/`echo_cancellation` y verificación de 4 campos `Entry` en `TestDiscordGuiModal`.
+  - [test_protocol.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_protocol.py): endurecimiento determinista de `test_tampered_signature` evitando colisión 1/64 cuando la firma aleatoria comenzaba por `'A'`.
+  - [brand_wallpaper_discord_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/brand_wallpaper_discord_test.dart): parseo de `stream_config`, `stream_windows`, `noise_suppression`, `echo_cancellation`, defaults seguros y `allowedActions`.
+- **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
+  - `py_compile` + auditoría AST Zero-Trust / Flutter 3.19: **70 archivos Python y 49 archivos Dart lib OK** (`0` `shell=True`, `0` `os.system()`, `0` `.withValues(`, `0` `WidgetStateProperty`, `0` `MaterialPageRoute(`, `0` `// TODO`).
+  - `pytest tests -v`: **184/184 passed**.
+  - `dart format --output=none lib test`: **0 errores**; `dart analyze`: **No issues found!**; **12 suites en `mobile/test/`**: **70/70 passed**.
+  - Modificaciones durante la Vuelta 1: **0 líneas**.
+- **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
+  - Re-ejecución íntegra idéntica: `py_compile` + AST (**70 py / 49 dart OK, 0 violaciones**), `pytest tests -v` (**184/184 passed**), `dart format --output=none` (**0 errores**), `dart analyze` (**No issues found!**) y **12 suites en `mobile/test/`** (**70/70 passed**).
+  - Modificaciones durante la Vuelta 2: **0 líneas**.

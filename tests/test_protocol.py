@@ -122,8 +122,9 @@ def test_tampered_signature(client_keypair, allowlist, anti_replay):
     payload = {"action": PowerAction.SLEEP.value, "force": False}
     envelope = create_signed_envelope(client_priv, client_pub, CommandCatalog.SYS_POWER, payload)
 
-    # Corromper un byte de la firma
-    corrupted_sig = "A" + envelope.signature[1:]
+    # Corromper el primer carácter de la firma de forma determinista
+    corrupted_prefix = "B" if envelope.signature.startswith("A") else "A"
+    corrupted_sig = corrupted_prefix + envelope.signature[1:]
 
     pinned_pub_key = allowlist[envelope.device_id]
     with pytest.raises(InvalidSignatureError):

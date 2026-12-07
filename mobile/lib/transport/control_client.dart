@@ -136,7 +136,8 @@ class RemoteControlClient {
   Future<void> connect() async {
     if (_isDisposed) return;
 
-    if (!CertificatePinningVerifier.hasValidFingerprint(pinnedCertFingerprint)) {
+    if (!CertificatePinningVerifier.hasValidFingerprint(
+        pinnedCertFingerprint)) {
       _requiresRepair = true;
       _lastConnectionError =
           'Falta la huella TLS del Host. Vuelve a vincular este ordenador escaneando el código QR.';
@@ -542,16 +543,34 @@ class RemoteControlClient {
         timeout: const Duration(seconds: 5),
       );
 
-  /// Ejecuta una acción validada de Discord ('toggle_mute', 'toggle_deaf', 'disconnect', 'accept_call', 'reject_call').
+  /// Ejecuta una acción validada de Discord ('toggle_mute', 'toggle_deaf', 'disconnect',
+  /// 'accept_call', 'reject_call', 'toggle_stream', 'focus_discord', 'set_stream_config',
+  /// 'toggle_noise_suppression', 'toggle_echo_cancellation').
   Future<Map<String, dynamic>> sendDiscordAction(
     String action, {
     String? channelId,
+    int? targetPid,
+    String? windowTitle,
+    String? streamHotkey,
+    String? preferredQuality,
+    int? preferredFps,
+    bool? streamAudio,
   }) async =>
       await sendCommand(
         commandId: 'DISCORD_ACTION',
         payload: {
           'action': action,
-          if (channelId != null && channelId.isNotEmpty) 'channel_id': channelId,
+          if (channelId != null && channelId.isNotEmpty)
+            'channel_id': channelId,
+          if (targetPid != null && targetPid > 0) 'target_pid': targetPid,
+          if (windowTitle != null && windowTitle.trim().isNotEmpty)
+            'window_title': windowTitle.trim(),
+          if (streamHotkey != null && streamHotkey.trim().isNotEmpty)
+            'stream_hotkey': streamHotkey.trim(),
+          if (preferredQuality != null && preferredQuality.trim().isNotEmpty)
+            'preferred_quality': preferredQuality.trim(),
+          if (preferredFps != null) 'preferred_fps': preferredFps,
+          if (streamAudio != null) 'stream_audio': streamAudio,
         },
         timeout: const Duration(seconds: 5),
       );
@@ -574,7 +593,8 @@ class RemoteControlClient {
         commandId: 'SPOTIFY_ACTION',
         payload: {
           'action': action,
-          if (positionMs != null) 'position_ms': positionMs < 0 ? 0 : positionMs,
+          if (positionMs != null)
+            'position_ms': positionMs < 0 ? 0 : positionMs,
           if (volumePercent != null)
             'volume_percent': volumePercent.clamp(0, 100),
         },
@@ -612,7 +632,9 @@ class RemoteControlClient {
     required Map<String, dynamic> payload,
     bool dropIfInFlight = false,
   }) async {
-    if (_isDisposed || _state != DeckConnectionState.connected || _channel == null) {
+    if (_isDisposed ||
+        _state != DeckConnectionState.connected ||
+        _channel == null) {
       return;
     }
     if (dropIfInFlight && _streamPacketsInFlight.contains(commandId)) {
@@ -626,7 +648,9 @@ class RemoteControlClient {
         payload: payload,
       );
       final channel = _channel;
-      if (_isDisposed || _state != DeckConnectionState.connected || channel == null) {
+      if (_isDisposed ||
+          _state != DeckConnectionState.connected ||
+          channel == null) {
         return;
       }
       channel.sink.add(envelopeJson);

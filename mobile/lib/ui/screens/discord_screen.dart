@@ -7,6 +7,7 @@ import '../../transport/control_client.dart';
 import '../utils/app_motion.dart';
 import '../widgets/app_background.dart';
 import '../widgets/brand_icon.dart';
+import '../widgets/discord_stream_sheet.dart';
 
 /// Controlador completo de Discord accesible desde el Deck principal.
 /// - Banner condicional estricto de Llamada Entrante: SOLO visible cuando incomingCall.active == true.
@@ -35,6 +36,9 @@ class _DiscordScreenState extends State<DiscordScreen>
   int _stateEpoch = 0;
   String? _errorMessage;
   DiscordStatusSnapshot? _status;
+  int? _selectedTargetPid;
+  String? _selectedWindowTitle;
+  bool _isStreamActiveLocal = false;
 
   static const Color _discordBlurple = Color(0xFF5865F2);
 
@@ -135,6 +139,10 @@ class _DiscordScreenState extends State<DiscordScreen>
           deafened: nextDeaf,
           muted: nextDeaf ? true : current.muted,
         );
+      case 'toggle_noise_suppression':
+        return current.copyWith(noiseSuppression: !current.noiseSuppression);
+      case 'toggle_echo_cancellation':
+        return current.copyWith(echoCancellation: !current.echoCancellation);
       case 'disconnect':
         return current.copyWith(
           inVoiceChannel: false,
@@ -153,8 +161,17 @@ class _DiscordScreenState extends State<DiscordScreen>
     }
   }
 
-  Future<void> _sendAction(String action, {String? channelId}) async {
-    if (_isSendingAction) return;
+  Future<bool> _sendAction(
+    String action, {
+    String? channelId,
+    int? targetPid,
+    String? windowTitle,
+    String? streamHotkey,
+    String? preferredQuality,
+    int? preferredFps,
+    bool? streamAudio,
+  }) async {
+    if (_isSendingAction) return false;
     HapticFeedback.mediumImpact();
     _stopPolling();
     final previousStatus = _status;
@@ -174,17 +191,41 @@ class _DiscordScreenState extends State<DiscordScreen>
       final res = await widget.controlClient.sendDiscordAction(
         action,
         channelId: channelId,
+        targetPid: targetPid,
+        windowTitle: windowTitle,
+        streamHotkey: streamHotkey,
+        preferredQuality: preferredQuality,
+        preferredFps: preferredFps,
+        streamAudio: streamAudio,
       );
       final status = res['status'] as String?;
       if (status == 'SUCCESS') {
         succeeded = true;
         final data = res['data'] as Map<String, dynamic>? ?? const {};
         if (mounted && _status != null) {
+          final rawStreamCfg = data['stream_config'];
+          final updatedStreamCfg = rawStreamCfg is Map<String, dynamic>
+              ? DiscordStreamConfig.fromMap(rawStreamCfg)
+              : _status!.streamConfig;
           setState(() {
+            if (action == 'toggle_stream') {
+              _isStreamActiveLocal = !_isStreamActiveLocal;
+            } else if (action == 'disconnect') {
+              _isStreamActiveLocal = false;
+            }
             _status = _status!.copyWith(
-              muted: data['mute'] is bool ? data['mute'] as bool : _status!.muted,
-              deafened:
-                  data['deaf'] is bool ? data['deaf'] as bool : _status!.deafened,
+              muted:
+                  data['mute'] is bool ? data['mute'] as bool : _status!.muted,
+              deafened: data['deaf'] is bool
+                  ? data['deaf'] as bool
+                  : _status!.deafened,
+              noiseSuppression: data['noise_suppression'] is bool
+                  ? data['noise_suppression'] as bool
+                  : _status!.noiseSuppression,
+              echoCancellation: data['echo_cancellation'] is bool
+                  ? data['echo_cancellation'] as bool
+                  : _status!.echoCancellation,
+              streamConfig: updatedStreamCfg,
               inVoiceChannel: data['disconnected'] == true
                   ? false
                   : _status!.inVoiceChannel,
@@ -202,7 +243,7 @@ class _DiscordScreenState extends State<DiscordScreen>
             SnackBar(
               backgroundColor: const Color(0xFF1E2436),
               content: Text(msg, style: const TextStyle(color: Colors.white)),
-              duration: const Duration(milliseconds: 1600),
+              duration: const Duration(milliseconds: 1800),
             ),
           );
         }
@@ -254,6 +295,28 @@ class _DiscordScreenState extends State<DiscordScreen>
         }
       }
     }
+    return succeeded;
+  }
+
+  Future<void> _openStreamSettingsSheet(DiscordStatusSnapshot snap) async {
+    await showDiscordStreamSettingsSheet(
+      context: context,
+      snapshot: snap,
+      onSaveConfig: ({
+        required String streamHotkey,
+        required String preferredQuality,
+        required int preferredFps,
+        required bool streamAudio,
+      }) =>
+          _sendAction(
+        'set_stream_config',
+        streamHotkey: streamHotkey,
+        preferredQuality: preferredQuality,
+        preferredFps: preferredFps,
+        streamAudio: streamAudio,
+      ),
+      onQuickAction: (action) => _sendAction(action),
+    );
   }
 
   @override
@@ -298,8 +361,8 @@ class _DiscordScreenState extends State<DiscordScreen>
               ),
               actions: [
                 IconButton(
-                  icon: const Icon(Icons.refresh_rounded,
-                      color: Colors.white70),
+                  icon:
+                      const Icon(Icons.refresh_rounded, color: Colors.white70),
                   tooltip: 'Actualizar estado',
                   onPressed: _fetchStatus,
                 ),
@@ -442,6 +505,8 @@ class _DiscordScreenState extends State<DiscordScreen>
                       const SizedBox(height: 10),
                     ],
                     _buildChannelAndParticipantsCard(snap),
+                    const SizedBox(height: 10),
+                    _buildScreenShareCard(snap, compact: true),
                   ],
                 ),
               ),
@@ -474,6 +539,8 @@ class _DiscordScreenState extends State<DiscordScreen>
                   const SizedBox(height: 12),
                 ],
                 _buildChannelAndParticipantsCard(snap),
+                const SizedBox(height: 12),
+                _buildScreenShareCard(snap),
               ],
             ),
           ),
@@ -829,9 +896,8 @@ class _DiscordScreenState extends State<DiscordScreen>
   }
 
   Widget _buildParticipantRow(DiscordParticipant p) {
-    final initials = p.name.trim().isNotEmpty
-        ? p.name.trim()[0].toUpperCase()
-        : '?';
+    final initials =
+        p.name.trim().isNotEmpty ? p.name.trim()[0].toUpperCase() : '?';
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 5),
@@ -909,6 +975,313 @@ class _DiscordScreenState extends State<DiscordScreen>
                   color: Color(0xFFEF4444), size: 18),
             ),
         ],
+      ),
+    );
+  }
+
+  /// Tarjeta dedicada a Compartir Pantalla (Go Live) y selección rápida de ventana.
+  Widget _buildScreenShareCard(
+    DiscordStatusSnapshot s, {
+    bool compact = false,
+  }) {
+    final cfg = s.streamConfig;
+    final hasSelectedInList = _selectedTargetPid != null &&
+        s.streamWindows.any((w) => w.pid == _selectedTargetPid);
+    final activePid = hasSelectedInList ? _selectedTargetPid : null;
+    final activeTitle = hasSelectedInList ? _selectedWindowTitle : null;
+    final canShare = s.discordRunning && !_isSendingAction;
+    final accentColor = _isStreamActiveLocal
+        ? const Color(0xFF10B981)
+        : const Color(0xFF38BDF8);
+
+    return Container(
+      padding: EdgeInsets.all(compact ? 12 : 14),
+      decoration: BoxDecoration(
+        color: const Color(0xFF141824).withOpacity(0.90),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: _isStreamActiveLocal
+              ? const Color(0xFF10B981).withOpacity(0.55)
+              : const Color(0xFF1E2436),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: accentColor.withOpacity(0.18),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Icon(
+                  _isStreamActiveLocal
+                      ? Icons.stop_screen_share_rounded
+                      : Icons.screen_share_rounded,
+                  color: accentColor,
+                  size: 20,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Flexible(
+                          child: Text(
+                            'COMPARTIR PANTALLA (GO LIVE)',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: Color(0xFF94A3B8),
+                              fontSize: 10,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.9,
+                            ),
+                          ),
+                        ),
+                        if (_isStreamActiveLocal) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF10B981).withOpacity(0.22),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: const Text(
+                              'EN VIVO',
+                              style: TextStyle(
+                                color: Color(0xFF34D399),
+                                fontSize: 9,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${cfg.qualityLabel} • ${cfg.preferredFps} FPS • ${cfg.formattedHotkey}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: 'Configurar transmisión',
+                icon: const Icon(Icons.settings_rounded,
+                    color: Color(0xFF94A3B8), size: 20),
+                onPressed: () => _openStreamSettingsSheet(s),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 10),
+
+          // Selector rápido de fuente (Ventana activa actual + ventanas visibles del PC)
+          const Text(
+            'FUENTE DE TRANSMISIÓN',
+            style: TextStyle(
+              color: Color(0xFF64748B),
+              fontSize: 10,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.8,
+            ),
+          ),
+          const SizedBox(height: 6),
+          SizedBox(
+            height: 36,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              children: [
+                _buildSourceChip(
+                  label: 'Ventana activa actual',
+                  icon: Icons.desktop_windows_rounded,
+                  selected: activePid == null,
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    setState(() {
+                      _selectedTargetPid = null;
+                      _selectedWindowTitle = null;
+                    });
+                  },
+                ),
+                ...s.streamWindows.map((win) {
+                  final isSelected = activePid == win.pid;
+                  return Padding(
+                    padding: const EdgeInsets.only(left: 7),
+                    child: _buildSourceChip(
+                      label: win.title,
+                      subtitle: win.shortProcessName,
+                      icon: Icons.web_asset_rounded,
+                      selected: isSelected,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() {
+                          _selectedTargetPid = win.pid;
+                          _selectedWindowTitle = win.title;
+                        });
+                      },
+                    ),
+                  );
+                }),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 12),
+
+          // Botón principal Go Live + Botón Configurar transmisión
+          Row(
+            children: [
+              Expanded(
+                flex: 3,
+                child: SizedBox(
+                  height: compact ? 44 : 48,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: _isStreamActiveLocal
+                          ? const Color(0xFF10B981)
+                          : _discordBlurple,
+                      disabledBackgroundColor: const Color(0xFF1E2436),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(13),
+                      ),
+                    ),
+                    icon: Icon(
+                      _isStreamActiveLocal
+                          ? Icons.stop_screen_share_rounded
+                          : Icons.screen_share_rounded,
+                      color: canShare ? Colors.white : Colors.white38,
+                      size: 19,
+                    ),
+                    label: Text(
+                      _isStreamActiveLocal
+                          ? 'Detener / Alternar'
+                          : 'Compartir / Detener',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: canShare ? Colors.white : Colors.white38,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                    onPressed: canShare
+                        ? () => _sendAction(
+                              'toggle_stream',
+                              targetPid: activePid,
+                              windowTitle: activeTitle,
+                            )
+                        : null,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 2,
+                child: SizedBox(
+                  height: compact ? 44 : 48,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(
+                        color: _discordBlurple.withOpacity(0.55),
+                      ),
+                      backgroundColor: const Color(0xFF1A1F30).withOpacity(0.8),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(13),
+                      ),
+                    ),
+                    icon: const Icon(Icons.tune_rounded,
+                        color: Color(0xFF818CF8), size: 17),
+                    label: const Text(
+                      'Configurar',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                    onPressed: () => _openStreamSettingsSheet(s),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSourceChip({
+    required String label,
+    String? subtitle,
+    required IconData icon,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final displayText = (subtitle != null &&
+            subtitle.isNotEmpty &&
+            !label.toLowerCase().contains(subtitle.toLowerCase()))
+        ? '$subtitle · $label'
+        : label;
+    return SubtleTapScale(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: AppMotion.duration(context, AppMotion.micro),
+        curve: AppMotion.standardCurve,
+        constraints: const BoxConstraints(maxWidth: 190),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected
+              ? _discordBlurple.withOpacity(0.28)
+              : const Color(0xFF0F131E).withOpacity(0.92),
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(
+            color: selected ? _discordBlurple : const Color(0xFF232B40),
+            width: selected ? 1.4 : 1.0,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 14,
+              color:
+                  selected ? const Color(0xFF818CF8) : const Color(0xFF94A3B8),
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                displayText,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: selected ? Colors.white : const Color(0xFFCBD5E1),
+                  fontSize: 11.5,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

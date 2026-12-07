@@ -133,8 +133,7 @@ class TouchpadDeltaCoalescer {
   double _pendingScrollY = 0.0;
   double _pendingScrollX = 0.0;
 
-  bool get hasPendingMove =>
-      _pendingDx.round() != 0 || _pendingDy.round() != 0;
+  bool get hasPendingMove => _pendingDx.round() != 0 || _pendingDy.round() != 0;
 
   bool get hasPendingScroll =>
       _pendingScrollY.round() != 0 || _pendingScrollX.round() != 0;
@@ -243,7 +242,8 @@ class AudioJitterBuffer<T> {
   }
 
   void _evictStale(int nowMs) {
-    while (_queue.isNotEmpty && (nowMs - _queue.first.timestampMs) > maxChunkAgeMs) {
+    while (_queue.isNotEmpty &&
+        (nowMs - _queue.first.timestampMs) > maxChunkAgeMs) {
       _queue.removeAt(0);
       _droppedCount++;
     }
@@ -340,8 +340,8 @@ class SystemStatsSnapshot {
           ((net['upload_kbps'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1e9),
       netDownloadKbps:
           ((net['download_kbps'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1e9),
-      uptimeSeconds: ((data['uptime_seconds'] as num?)?.toInt() ?? 0)
-          .clamp(0, 1000000000),
+      uptimeSeconds:
+          ((data['uptime_seconds'] as num?)?.toInt() ?? 0).clamp(0, 1000000000),
     );
   }
 
@@ -405,7 +405,8 @@ class DiscordIncomingCall {
     this.channelId,
   });
 
-  static const DiscordIncomingCall inactive = DiscordIncomingCall(active: false);
+  static const DiscordIncomingCall inactive =
+      DiscordIncomingCall(active: false);
 
   factory DiscordIncomingCall.fromMap(Map<String, dynamic>? map) {
     if (map == null || map['active'] != true) {
@@ -425,6 +426,133 @@ class DiscordIncomingCall {
   }
 }
 
+/// Preferencias locales de transmisión Go Live de Discord almacenadas en el Host.
+class DiscordStreamConfig {
+  final String streamHotkey;
+  final String preferredQuality;
+  final int preferredFps;
+  final bool streamAudio;
+
+  const DiscordStreamConfig({
+    required this.streamHotkey,
+    required this.preferredQuality,
+    required this.preferredFps,
+    required this.streamAudio,
+  });
+
+  static const String defaultHotkey = 'ctrl+shift+f9';
+  static const List<String> allowedQualities = ['720p', '1080p', 'source'];
+  static const List<int> allowedFps = [15, 30, 60];
+  static const List<String> hotkeyPresets = [
+    'ctrl+shift+f9',
+    'ctrl+shift+f10',
+    'alt+f9',
+    'ctrl+alt+f9',
+    'ctrl+shift+s',
+  ];
+
+  static const DiscordStreamConfig defaults = DiscordStreamConfig(
+    streamHotkey: defaultHotkey,
+    preferredQuality: '1080p',
+    preferredFps: 60,
+    streamAudio: true,
+  );
+
+  String get qualityLabel {
+    switch (preferredQuality) {
+      case '720p':
+        return '720p';
+      case 'source':
+        return 'Fuente';
+      case '1080p':
+      default:
+        return '1080p';
+    }
+  }
+
+  String get formattedHotkey => formatHotkeyLabel(streamHotkey);
+
+  static String formatHotkeyLabel(String raw) {
+    final cleaned = raw.trim();
+    if (cleaned.isEmpty) return 'Ctrl+Shift+F9';
+    return cleaned.split('+').map((token) {
+      final t = token.trim().toLowerCase();
+      if (t == 'ctrl') return 'Ctrl';
+      if (t == 'shift') return 'Shift';
+      if (t == 'alt') return 'Alt';
+      return t.toUpperCase();
+    }).join('+');
+  }
+
+  DiscordStreamConfig copyWith({
+    String? streamHotkey,
+    String? preferredQuality,
+    int? preferredFps,
+    bool? streamAudio,
+  }) {
+    return DiscordStreamConfig(
+      streamHotkey: streamHotkey ?? this.streamHotkey,
+      preferredQuality: preferredQuality ?? this.preferredQuality,
+      preferredFps: preferredFps ?? this.preferredFps,
+      streamAudio: streamAudio ?? this.streamAudio,
+    );
+  }
+
+  factory DiscordStreamConfig.fromMap(Map<String, dynamic>? map) {
+    if (map == null) return DiscordStreamConfig.defaults;
+    final rawHotkey = map['stream_hotkey']?.toString().trim().toLowerCase();
+    final rawQuality =
+        map['preferred_quality']?.toString().trim().toLowerCase();
+    final rawFps = _safeInt(map['preferred_fps'], fallback: 60);
+    return DiscordStreamConfig(
+      streamHotkey: (rawHotkey != null && rawHotkey.isNotEmpty)
+          ? rawHotkey
+          : defaultHotkey,
+      preferredQuality:
+          (rawQuality != null && allowedQualities.contains(rawQuality))
+              ? rawQuality
+              : '1080p',
+      preferredFps: allowedFps.contains(rawFps) ? rawFps : 60,
+      streamAudio:
+          map['stream_audio'] is bool ? map['stream_audio'] as bool : true,
+    );
+  }
+}
+
+/// Ventana visible en el PC apta para seleccionarse como fuente de transmisión Go Live.
+class DiscordStreamWindow {
+  final int pid;
+  final String title;
+  final String processName;
+
+  const DiscordStreamWindow({
+    required this.pid,
+    required this.title,
+    required this.processName,
+  });
+
+  String get shortProcessName {
+    final trimmed = processName.trim();
+    if (trimmed.toLowerCase().endsWith('.exe')) {
+      return trimmed.substring(0, trimmed.length - 4);
+    }
+    return trimmed.isNotEmpty ? trimmed : 'App';
+  }
+
+  factory DiscordStreamWindow.fromMap(Map<String, dynamic> map) {
+    final pid = _safeInt(map['pid']);
+    final rawTitle = map['title']?.toString().trim() ?? '';
+    final rawProc = map['process_name']?.toString().trim() ?? '';
+    return DiscordStreamWindow(
+      pid: pid,
+      title: rawTitle.isNotEmpty
+          ? rawTitle
+          : (rawProc.isNotEmpty ? rawProc : 'Ventana $pid'),
+      processName: rawProc.isNotEmpty ? rawProc : 'PID $pid',
+    );
+  }
+}
+
 /// Instantánea completa de estado del controlador de Discord (`DISCORD_STATUS`).
 class DiscordStatusSnapshot {
   final bool discordRunning;
@@ -432,11 +560,15 @@ class DiscordStatusSnapshot {
   final bool rpcConfigured;
   final bool muted;
   final bool deafened;
+  final bool noiseSuppression;
+  final bool echoCancellation;
   final bool inVoiceChannel;
   final String? channelName;
   final String? channelId;
   final List<DiscordParticipant> participants;
   final DiscordIncomingCall incomingCall;
+  final DiscordStreamConfig streamConfig;
+  final List<DiscordStreamWindow> streamWindows;
   final String? setupHint;
 
   const DiscordStatusSnapshot({
@@ -445,11 +577,15 @@ class DiscordStatusSnapshot {
     required this.rpcConfigured,
     required this.muted,
     required this.deafened,
+    this.noiseSuppression = true,
+    this.echoCancellation = true,
     required this.inVoiceChannel,
     this.channelName,
     this.channelId,
     required this.participants,
     required this.incomingCall,
+    this.streamConfig = DiscordStreamConfig.defaults,
+    this.streamWindows = const [],
     this.setupHint,
   });
 
@@ -459,6 +595,8 @@ class DiscordStatusSnapshot {
     bool? rpcConfigured,
     bool? muted,
     bool? deafened,
+    bool? noiseSuppression,
+    bool? echoCancellation,
     bool? inVoiceChannel,
     String? channelName,
     bool clearChannelName = false,
@@ -466,6 +604,8 @@ class DiscordStatusSnapshot {
     bool clearChannelId = false,
     List<DiscordParticipant>? participants,
     DiscordIncomingCall? incomingCall,
+    DiscordStreamConfig? streamConfig,
+    List<DiscordStreamWindow>? streamWindows,
     String? setupHint,
     bool clearSetupHint = false,
   }) {
@@ -475,12 +615,15 @@ class DiscordStatusSnapshot {
       rpcConfigured: rpcConfigured ?? this.rpcConfigured,
       muted: muted ?? this.muted,
       deafened: deafened ?? this.deafened,
+      noiseSuppression: noiseSuppression ?? this.noiseSuppression,
+      echoCancellation: echoCancellation ?? this.echoCancellation,
       inVoiceChannel: inVoiceChannel ?? this.inVoiceChannel,
-      channelName:
-          clearChannelName ? null : (channelName ?? this.channelName),
+      channelName: clearChannelName ? null : (channelName ?? this.channelName),
       channelId: clearChannelId ? null : (channelId ?? this.channelId),
       participants: participants ?? this.participants,
       incomingCall: incomingCall ?? this.incomingCall,
+      streamConfig: streamConfig ?? this.streamConfig,
+      streamWindows: streamWindows ?? this.streamWindows,
       setupHint: clearSetupHint ? null : (setupHint ?? this.setupHint),
     );
   }
@@ -491,25 +634,47 @@ class DiscordStatusSnapshot {
     'disconnect',
     'accept_call',
     'reject_call',
+    'toggle_stream',
+    'focus_discord',
+    'set_stream_config',
+    'toggle_noise_suppression',
+    'toggle_echo_cancellation',
   };
 
   factory DiscordStatusSnapshot.fromMap(Map<String, dynamic> data) {
     final rawList = data['participants'] as List<dynamic>? ?? const [];
-    final rawIncoming = data['incoming_call'] as Map<String, dynamic>?;
+    final rawIncoming = _safeMap(data['incoming_call']);
+    final rawStreamConfig = _safeMap(data['stream_config']);
+    final rawStreamWindows =
+        data['stream_windows'] as List<dynamic>? ?? const [];
     return DiscordStatusSnapshot(
       discordRunning: data['discord_running'] == true,
       rpcConnected: data['rpc_connected'] == true,
       rpcConfigured: data['rpc_configured'] == true,
       muted: data['mute'] == true,
       deafened: data['deaf'] == true,
+      noiseSuppression: data['noise_suppression'] is bool
+          ? data['noise_suppression'] as bool
+          : true,
+      echoCancellation: data['echo_cancellation'] is bool
+          ? data['echo_cancellation'] as bool
+          : true,
       inVoiceChannel: data['in_voice_channel'] == true,
       channelName: data['channel_name']?.toString(),
       channelId: data['channel_id']?.toString(),
       participants: rawList
+          .map(_safeMap)
           .whereType<Map<String, dynamic>>()
           .map(DiscordParticipant.fromMap)
           .toList(),
       incomingCall: DiscordIncomingCall.fromMap(rawIncoming),
+      streamConfig: DiscordStreamConfig.fromMap(rawStreamConfig),
+      streamWindows: rawStreamWindows
+          .map(_safeMap)
+          .whereType<Map<String, dynamic>>()
+          .map(DiscordStreamWindow.fromMap)
+          .where((w) => w.pid > 0)
+          .toList(),
       setupHint: data['setup_hint']?.toString(),
     );
   }
@@ -564,9 +729,8 @@ class SpotifyQueueItem {
       title: rawTitle.isNotEmpty ? rawTitle : 'Pista sin título',
       artist: rawArtist.isNotEmpty ? rawArtist : 'Artista desconocido',
       album: (rawAlbum != null && rawAlbum.isNotEmpty) ? rawAlbum : null,
-      albumArtUrl: (rawArt != null && rawArt.startsWith('https://'))
-          ? rawArt
-          : null,
+      albumArtUrl:
+          (rawArt != null && rawArt.startsWith('https://')) ? rawArt : null,
       durationMs: rawDuration < 0 ? 0 : rawDuration,
     );
   }
@@ -636,9 +800,8 @@ class SpotifyLyrics {
       available: true,
       synced: isSynced,
       lines: parsedLines,
-      plain: plain.isNotEmpty
-          ? plain
-          : parsedLines.map((l) => l.text).join('\n'),
+      plain:
+          plain.isNotEmpty ? plain : parsedLines.map((l) => l.text).join('\n'),
     );
   }
 
@@ -794,7 +957,8 @@ class SpotifyStatusSnapshot {
     final rawQueueVal = data['queue'];
     final rawQueue = rawQueueVal is List ? rawQueueVal : const [];
     final rawLyrics = _safeMap(data['lyrics']);
-    final rawRepeat = (data['repeat_state']?.toString() ?? 'off').trim().toLowerCase();
+    final rawRepeat =
+        (data['repeat_state']?.toString() ?? 'off').trim().toLowerCase();
     final safeRepeat =
         (rawRepeat == 'off' || rawRepeat == 'context' || rawRepeat == 'track')
             ? rawRepeat
@@ -823,18 +987,19 @@ class SpotifyStatusSnapshot {
       isPlaying: data['is_playing'] == true,
       hasActiveTrack: data['has_active_track'] == true ||
           (rawTitle != null && rawTitle.isNotEmpty),
-      trackId: (rawTrackId != null && rawTrackId.isNotEmpty) ? rawTrackId : null,
+      trackId:
+          (rawTrackId != null && rawTrackId.isNotEmpty) ? rawTrackId : null,
       title: (rawTitle != null && rawTitle.isNotEmpty) ? rawTitle : null,
       artist: (rawArtist != null && rawArtist.isNotEmpty) ? rawArtist : null,
       album: (rawAlbum != null && rawAlbum.isNotEmpty) ? rawAlbum : null,
-      albumArtUrl: (rawArt != null && rawArt.startsWith('https://'))
-          ? rawArt
-          : null,
+      albumArtUrl:
+          (rawArt != null && rawArt.startsWith('https://')) ? rawArt : null,
       progressMs: safeProgress,
       durationMs: safeDuration,
       shuffleState: data['shuffle_state'] == true,
       repeatState: safeRepeat,
-      volumePercent: _safeInt(data['volume_percent'], fallback: 50).clamp(0, 100),
+      volumePercent:
+          _safeInt(data['volume_percent'], fallback: 50).clamp(0, 100),
       deviceName:
           (rawDevice != null && rawDevice.isNotEmpty) ? rawDevice : null,
       isLiked: data['is_liked'] is bool ? data['is_liked'] as bool : null,
@@ -881,7 +1046,8 @@ class QuickToggleState {
     if (map == null) {
       return const QuickToggleState(available: false, enabled: false);
     }
-    final rawSub = subtitleKey != null ? map[subtitleKey]?.toString().trim() : null;
+    final rawSub =
+        subtitleKey != null ? map[subtitleKey]?.toString().trim() : null;
     return QuickToggleState(
       available: map['available'] == true,
       enabled: map['enabled'] == true,
@@ -981,7 +1147,8 @@ class QuickSettingsSnapshot {
     final rawOutput = data['output_device']?.toString().trim();
     return QuickSettingsSnapshot(
       bluetooth: QuickToggleState.fromMap(_safeMap(data['bluetooth'])),
-      wifi: QuickToggleState.fromMap(_safeMap(data['wifi']), subtitleKey: 'ssid'),
+      wifi:
+          QuickToggleState.fromMap(_safeMap(data['wifi']), subtitleKey: 'ssid'),
       brightness: QuickBrightnessState.fromMap(_safeMap(data['brightness'])),
       nightLight: QuickToggleState.fromMap(_safeMap(data['night_light'])),
       volumeMuted: data['volume_muted'] == true,

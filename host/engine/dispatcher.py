@@ -335,6 +335,12 @@ class CommandDispatcher:
                 extra_data = execute_discord_action(
                     action=parsed_payload.action,
                     channel_id=parsed_payload.channel_id,
+                    target_pid=parsed_payload.target_pid,
+                    window_title=parsed_payload.window_title,
+                    stream_hotkey=parsed_payload.stream_hotkey,
+                    preferred_quality=parsed_payload.preferred_quality,
+                    preferred_fps=parsed_payload.preferred_fps,
+                    stream_audio=parsed_payload.stream_audio,
                 )
             elif envelope.command_id == CommandCatalog.SPOTIFY_STATUS:
                 assert isinstance(parsed_payload, SpotifyStatusPayload)

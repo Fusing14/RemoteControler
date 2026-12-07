@@ -28,14 +28,17 @@ from host.core.audit.logger import AuditLogger
 from host.engine.dispatcher import CommandDispatcher
 from host.engine.handlers.audio_stream import release_audio_stream
 from host.engine.handlers.discord_rpc import (
+    DEFAULT_STREAM_HOTKEY,
     DISCORD_DEFAULT_REDIRECT_URI,
     authorize_discord_rpc,
     clear_discord_rpc_credentials,
     disconnect_discord_rpc,
     get_discord_rpc_credentials,
     get_discord_status,
+    get_discord_stream_config,
     has_discord_rpc_credentials,
     set_discord_rpc_credentials,
+    set_discord_stream_config,
 )
 from host.engine.handlers.spotify_controller import (
     SPOTIFY_DEFAULT_REDIRECT_URI,
@@ -562,10 +565,16 @@ class HostDashboardApp:
                 logger.warning("No se pudieron leer credenciales previas de Discord RPC: %s", cred_err)
                 existing = {}
 
+            try:
+                stream_cfg = get_discord_stream_config()
+            except Exception as sc_err:
+                logger.warning("No se pudo leer configuración de transmisión de Discord: %s", sc_err)
+                stream_cfg = {"stream_hotkey": DEFAULT_STREAM_HOTKEY}
+
             dlg = tk.Toplevel(self.root)
             dlg.title("Configuración de Discord RPC (DPAPI)")
-            dlg.geometry("540x460")
-            dlg.minsize(510, 440)
+            dlg.geometry("540x560")
+            dlg.minsize(510, 535)
             dlg.configure(bg=CARD_BG)
             dlg.transient(self.root)
             dlg.grab_set()
@@ -687,8 +696,40 @@ class HostDashboardApp:
                 highlightbackground=CARD_BORDER,
                 highlightcolor=ACCENT_PRIMARY,
             )
-            entry_redirect.pack(fill="x", ipady=5, pady=(0, 12))
+            entry_redirect.pack(fill="x", ipady=5, pady=(0, 10))
             entry_redirect.insert(0, str(existing.get("redirect_uri") or DISCORD_DEFAULT_REDIRECT_URI))
+
+            # Campo Atajo de Go Live (Alternar transmisión)
+            tk.Label(
+                content,
+                text="Atajo de Go Live (Alternar transmisión):",
+                font=("Segoe UI", 9, "bold"),
+                fg=TEXT_PRIMARY,
+                bg=CARD_BG,
+            ).pack(anchor="w", pady=(2, 2))
+            entry_stream_hotkey = tk.Entry(
+                content,
+                font=("Consolas", 10),
+                bg="#0F1117",
+                fg=TEXT_PRIMARY,
+                insertbackground=TEXT_PRIMARY,
+                relief="flat",
+                highlightthickness=1,
+                highlightbackground=CARD_BORDER,
+                highlightcolor=ACCENT_PRIMARY,
+            )
+            entry_stream_hotkey.pack(fill="x", ipady=5, pady=(0, 3))
+            entry_stream_hotkey.insert(0, str(stream_cfg.get("stream_hotkey") or DEFAULT_STREAM_HOTKEY))
+
+            tk.Label(
+                content,
+                text="Debe coincidir con Discord → Ajustes → Atajos de teclado → Alternar transmisión.",
+                font=("Segoe UI", 8),
+                fg=TEXT_SECONDARY,
+                bg=CARD_BG,
+                justify="left",
+                wraplength=470,
+            ).pack(anchor="w", pady=(0, 10))
 
             # Área de estado / error visible dentro del propio modal
             status_frame = tk.Frame(
@@ -733,21 +774,31 @@ class HostDashboardApp:
                     cid = entry_id.get().strip()
                     csec = entry_secret.get().strip() or None
                     redirect = entry_redirect.get().strip() or DISCORD_DEFAULT_REDIRECT_URI
-                    if not cid:
-                        _set_modal_status("Error: El campo Client ID no puede estar vacío.", COLOR_DANGER)
-                        return
-                    set_discord_rpc_credentials(
-                        client_id=cid,
-                        client_secret=csec,
-                        redirect_uri=redirect,
-                    )
-                    self._update_discord_status_label()
-                    _set_modal_status(
-                        "Credenciales cifradas y guardadas con Windows DPAPI correctamente.",
-                        COLOR_SUCCESS,
-                    )
+                    raw_hotkey = entry_stream_hotkey.get().strip() or DEFAULT_STREAM_HOTKEY
+
+                    saved_stream = set_discord_stream_config(stream_hotkey=raw_hotkey)
+                    entry_stream_hotkey.delete(0, tk.END)
+                    entry_stream_hotkey.insert(0, str(saved_stream["stream_hotkey"]))
+
+                    if cid:
+                        set_discord_rpc_credentials(
+                            client_id=cid,
+                            client_secret=csec,
+                            redirect_uri=redirect,
+                        )
+                        self._update_discord_status_label()
+                        _set_modal_status(
+                            f"Credenciales DPAPI y atajo Go Live ({saved_stream['stream_hotkey'].upper()}) guardados.",
+                            COLOR_SUCCESS,
+                        )
+                    else:
+                        self._update_discord_status_label()
+                        _set_modal_status(
+                            f"Atajo Go Live guardado ({saved_stream['stream_hotkey'].upper()}). Añade Client ID si deseas RPC.",
+                            COLOR_SUCCESS,
+                        )
                 except Exception as exc:
-                    logger.error("Error guardando credenciales Discord RPC: %s", exc, exc_info=True)
+                    logger.error("Error guardando configuración de Discord: %s", exc, exc_info=True)
                     _set_modal_status(f"Error al guardar: {exc}", COLOR_DANGER)
 
             def _save_and_authorize() -> None:
@@ -755,12 +806,17 @@ class HostDashboardApp:
                     cid = entry_id.get().strip()
                     csec = entry_secret.get().strip()
                     redirect = entry_redirect.get().strip() or DISCORD_DEFAULT_REDIRECT_URI
+                    raw_hotkey = entry_stream_hotkey.get().strip() or DEFAULT_STREAM_HOTKEY
                     if not cid or not csec:
                         _set_modal_status(
                             "Introduce Client ID y Client Secret para autorizar con Discord.",
                             COLOR_WARNING,
                         )
                         return
+
+                    saved_stream = set_discord_stream_config(stream_hotkey=raw_hotkey)
+                    entry_stream_hotkey.delete(0, tk.END)
+                    entry_stream_hotkey.insert(0, str(saved_stream["stream_hotkey"]))
 
                     btn_auth.config(state="disabled", text="Autorizando...")
                     btn_save.config(state="disabled")

@@ -508,7 +508,48 @@ AllowedDiscordAction = Literal[
     "disconnect",
     "accept_call",
     "reject_call",
+    "toggle_stream",
+    "focus_discord",
+    "set_stream_config",
+    "toggle_noise_suppression",
+    "toggle_echo_cancellation",
 ]
+
+AllowedStreamQuality = Literal["720p", "1080p", "source"]
+AllowedStreamFps = Literal[15, 30, 60]
+
+_ALLOWED_STREAM_MODIFIERS = {"ctrl", "shift", "alt"}
+_ALLOWED_STREAM_KEYS = {
+    *{f"f{i}" for i in range(1, 13)},
+    *{chr(c) for c in range(ord("a"), ord("z") + 1)},
+    *{str(d) for d in range(0, 10)},
+}
+
+
+def _validate_discord_stream_hotkey_field(hotkey: str) -> None:
+    cleaned = hotkey.strip().lower()
+    if not cleaned or len(cleaned) > 32:
+        raise ValueError("stream_hotkey debe tener entre 2 y 32 caracteres.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise ValueError("stream_hotkey contiene caracteres de control no permitidos.")
+    parts = [p.strip() for p in cleaned.split("+")]
+    if len(parts) < 2 or len(parts) > 4 or any(not p for p in parts):
+        raise ValueError("stream_hotkey inválido. Usa modificadores (ctrl, shift, alt) + tecla (ej. ctrl+shift+f9).")
+    mods: set[str] = set()
+    main_key: Optional[str] = None
+    for token in parts:
+        if token in _ALLOWED_STREAM_MODIFIERS:
+            if main_key is not None or token in mods:
+                raise ValueError("stream_hotkey mal formado o con modificadores duplicados.")
+            mods.add(token)
+        elif token in _ALLOWED_STREAM_KEYS:
+            if main_key is not None:
+                raise ValueError("stream_hotkey solo puede incluir una tecla principal.")
+            main_key = token
+        else:
+            raise ValueError(f"Token no permitido en stream_hotkey: '{token}'.")
+    if not mods or main_key is None:
+        raise ValueError("stream_hotkey requiere al menos un modificador y una tecla permitida.")
 
 
 class DiscordActionPayload(BaseModel):
@@ -523,6 +564,60 @@ class DiscordActionPayload(BaseModel):
         pattern=r"^[a-zA-Z0-9_\-]+$",
         description="ID opcional de canal al aceptar una llamada entrante.",
     )
+    target_pid: Optional[int] = Field(
+        default=None,
+        ge=1,
+        le=4194304,
+        description="PID opcional de la ventana objetivo para toggle_stream.",
+    )
+    window_title: Optional[str] = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        description="Título opcional de la ventana objetivo para toggle_stream.",
+    )
+    stream_hotkey: Optional[str] = Field(
+        default=None,
+        min_length=2,
+        max_length=32,
+        description="Atajo Go Live validado contra lista blanca (ej. ctrl+shift+f9).",
+    )
+    preferred_quality: Optional[AllowedStreamQuality] = Field(
+        default=None,
+        description="Calidad preferida de referencia para transmisión ('720p', '1080p', 'source').",
+    )
+    preferred_fps: Optional[AllowedStreamFps] = Field(
+        default=None,
+        description="FPS preferidos de referencia para transmisión (15, 30, 60).",
+    )
+    stream_audio: Optional[bool] = Field(
+        default=None,
+        description="Preferencia de audio de aplicación durante la transmisión.",
+    )
+
+    @model_validator(mode="after")
+    def validate_discord_action(self) -> "DiscordActionPayload":
+        if self.window_title is not None:
+            if any(ord(ch) < 32 or ord(ch) == 127 for ch in self.window_title):
+                raise ValueError("window_title contiene caracteres de control no permitidos.")
+
+        has_target = self.target_pid is not None or self.window_title is not None
+        if self.action != "toggle_stream" and has_target:
+            raise ValueError("target_pid y window_title solo están permitidos cuando action es 'toggle_stream'.")
+
+        has_config = any(
+            v is not None
+            for v in (self.stream_hotkey, self.preferred_quality, self.preferred_fps, self.stream_audio)
+        )
+        if self.action == "set_stream_config":
+            if not has_config:
+                raise ValueError("set_stream_config requiere al menos un parámetro de configuración.")
+            if self.stream_hotkey is not None:
+                _validate_discord_stream_hotkey_field(self.stream_hotkey)
+        elif has_config:
+            raise ValueError("Los parámetros de transmisión solo están permitidos cuando action es 'set_stream_config'.")
+
+        return self
 
 
 class SpotifyStatusPayload(BaseModel):
