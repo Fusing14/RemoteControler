@@ -53,17 +53,34 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && \
-             [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && \
-             [ -n "${ANDROID_KEY_ALIAS:-}" ] && \
-             [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
+          set -euo pipefail
+          has_b64=0; has_sp=0; has_al=0; has_kp=0
+          [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && has_b64=1
+          [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && has_sp=1
+          [ -n "${ANDROID_KEY_ALIAS:-}" ] && has_al=1
+          [ -n "${ANDROID_KEY_PASSWORD:-}" ] && has_kp=1
+          total=$((has_b64 + has_sp + has_al + has_kp))
+
+          if [ "${total}" -eq 4 ]; then
             KEYSTORE_FILE="${RUNNER_TEMP}/securedeck-release.keystore"
             printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n ' | base64 --decode > "${KEYSTORE_FILE}"
             chmod 600 "${KEYSTORE_FILE}"
+
+            CLEAN_STORE_PASS="$(printf '%s' "${ANDROID_KEYSTORE_PASSWORD}" | tr -d '\r\n')"
+            CLEAN_ALIAS="$(printf '%s' "${ANDROID_KEY_ALIAS}" | tr -d '\r\n')"
+
+            # Verificar que el keystore decodificado y el alias son legibles antes de compilar
+            keytool -list -keystore "${KEYSTORE_FILE}" -storepass "${CLEAN_STORE_PASS}" -alias "${CLEAN_ALIAS}" > /dev/null
+
             echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
-            echo "Android Release signing enabled (persistent keystore decoded to temporary file)."
-          else
+            echo "RELEASE_SIGNING_REQUIRED=true" >> "${GITHUB_ENV}"
+            echo "Android Release signing ENABLED and verified (alias='${CLEAN_ALIAS}')."
+          elif [ "${total}" -eq 0 ]; then
+            echo "RELEASE_SIGNING_REQUIRED=false" >> "${GITHUB_ENV}"
             echo "Android Release signing secrets not configured; falling back cleanly to debug signing."
+          else
+            echo "::error::Incomplete Android Release signing secrets (${total}/4 set). Configure all 4: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD."
+            exit 1
           fi
 
       - name: Build Release APK
@@ -74,6 +91,50 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: flutter build apk --release --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }}
 
+      - name: Verify APK Signature and Name Release Asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_SRC="mobile/build/app/outputs/flutter-apk/app-release.apk"
+          APK_NAMED="mobile/build/app/outputs/flutter-apk/SecureDeck-v1.0.${GITHUB_RUN_NUMBER}.apk"
+
+          if [ ! -f "${APK_SRC}" ]; then
+            echo "::error::Generated APK not found at ${APK_SRC}"
+            exit 1
+          fi
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$(find "${SDK_ROOT}/build-tools" -maxdepth 2 -type f -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+
+          if [ -n "${APKSIGNER}" ] && [ -x "${APKSIGNER}" ]; then
+            echo "Verifying APK signature with apksigner: ${APKSIGNER}"
+            CERT_INFO="$("${APKSIGNER}" verify --print-certs "${APK_SRC}")"
+          else
+            echo "apksigner not found; verifying APK certificate with keytool"
+            CERT_INFO="$(keytool -printcert -jarfile "${APK_SRC}")"
+          fi
+
+          echo "===== APK SIGNING CERTIFICATE ====="
+          echo "${CERT_INFO}"
+          echo "==================================="
+
+          if [ "${RELEASE_SIGNING_REQUIRED:-false}" = "true" ]; then
+            if printf '%s' "${CERT_INFO}" | grep -qi "Android Debug"; then
+              echo "::error::CRITICAL: Release signing secrets are configured, but APK was signed with 'Android Debug'! Aborting release."
+              exit 1
+            fi
+            if ! printf '%s' "${CERT_INFO}" | grep -q "CN=SecureDeck"; then
+              echo "::error::CRITICAL: APK certificate does not match expected CN=SecureDeck! Aborting release."
+              exit 1
+            fi
+            echo "VERIFIED: APK is signed with production certificate (CN=SecureDeck)."
+          else
+            echo "WARNING: Release signing secrets were not set; APK is debug-signed."
+          fi
+
+          cp -f "${APK_SRC}" "${APK_NAMED}"
+          echo "RELEASE_APK_FILE=${APK_NAMED}" >> "${GITHUB_ENV}"
+
       - name: Clean Up Temporary Keystore
         if: always()
         shell: bash
@@ -82,8 +143,8 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SecureDeck-Release-APK
-          path: mobile/build/app/outputs/flutter-apk/app-release.apk
+          name: SecureDeck-v1.0.${{ github.run_number }}-APK
+          path: ${{ env.RELEASE_APK_FILE }}
           if-no-files-found: error
 
       - name: Determine Release Metadata
@@ -93,10 +154,10 @@ jobs:
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             echo "tag_name=${GITHUB_REF_NAME}" >> "${GITHUB_OUTPUT}"
-            echo "release_name=${GITHUB_REF_NAME}" >> "${GITHUB_OUTPUT}"
+            echo "release_name=SecureDeck ${GITHUB_REF_NAME}" >> "${GITHUB_OUTPUT}"
           else
             echo "tag_name=v1.0.${GITHUB_RUN_NUMBER}" >> "${GITHUB_OUTPUT}"
-            echo "release_name=Release v1.0.${GITHUB_RUN_NUMBER}" >> "${GITHUB_OUTPUT}"
+            echo "release_name=SecureDeck v1.0.${GITHUB_RUN_NUMBER}" >> "${GITHUB_OUTPUT}"
           fi
 
       - name: Create or Update GitHub Release
@@ -107,7 +168,8 @@ jobs:
           name: ${{ steps.release_meta.outputs.release_name }}
           draft: false
           prerelease: false
+          make_latest: 'true'
           generate_release_notes: true
-          files: mobile/build/app/outputs/flutter-apk/app-release.apk
+          files: ${{ env.RELEASE_APK_FILE }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

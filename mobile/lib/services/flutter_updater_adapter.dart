@@ -1,10 +1,11 @@
-/// Adaptador nativo de Flutter para UpdaterService (PackageInfo + MethodChannel).
+/// Adaptador nativo de Flutter para UpdaterService (PackageInfo + path_provider + MethodChannel).
 library;
 
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'updater_service.dart';
 
@@ -26,11 +27,32 @@ class FlutterUpdaterPlatformAdapter implements UpdaterPlatformAdapter {
   }
 
   @override
+  Future<Directory> getDownloadDirectory() async {
+    try {
+      return await getTemporaryDirectory();
+    } catch (_) {
+      return Directory.systemTemp;
+    }
+  }
+
+  @override
   Future<String?> installApk(String filePath) async {
     return await _installerChannel.invokeMethod<String>(
       'installApk',
       {'filePath': filePath},
     );
+  }
+
+  @override
+  Future<void> openInstallPermissionSettings() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _installerChannel.invokeMethod('openInstallPermissionSettings');
+    } catch (e) {
+      debugPrint(
+        '[UpdaterService] No se pudo abrir ajustes de fuentes desconocidas: $e',
+      );
+    }
   }
 
   @override

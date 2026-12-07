@@ -520,3 +520,31 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 - **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
   - Re-ejecución íntegra idéntica: `py_compile` + AST (**70 py / 49 dart OK, 0 violaciones**), `pytest tests -v` (**184/184 passed**), `dart format --output=none` (**0 errores**), `dart analyze` (**No issues found!**) y **12 suites en `mobile/test/`** (**70/70 passed**).
   - Modificaciones durante la Vuelta 2: **0 líneas**.
+
+---
+
+## 19. Sistema de Auto-Actualización In-App Real (GitHub Releases + Firma Release Verificada)
+
+### 19.1 Cambios Implementados
+1. **Firma Release Verificada y Bloqueo contra Debug Accidental (`.github/workflows/build_apk.yml`, `mobile/android/app/build.gradle`):**
+   - **Pre-validación estricta en CI:** Si los 4 secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) están definidos, se decodifica el keystore en `${RUNNER_TEMP}`, se verifica con `keytool -list` antes de compilar y se exporta `RELEASE_SIGNING_REQUIRED=true`. Si falta parcialmente alguno de los 4 secrets, el workflow aborta con error explícito; si los 4 están ausentes (ej. forks sin secrets), conserva fallback limpio a `debug`.
+   - **Endurecimiento en `build.gradle`:** Limpieza segura de saltos `\r\n` en secrets, `v1SigningEnabled true` / `v2SigningEnabled true` en `signingConfigs.release`, y `GradleException` inmediata si `RELEASE_SIGNING_REQUIRED=true` y no está lista la firma Release (impidiendo caer silenciosamente en `signingConfigs.debug`).
+   - **Verificación post-build con `apksigner` / `keytool`:** Se inspecciona el certificado real del APK compilado e imprime en el log de CI. Si `RELEASE_SIGNING_REQUIRED=true` y aparece `Android Debug` o falta `CN=SecureDeck`, el job falla explícitamente para no publicar nunca un APK incompatible.
+   - **Versionado estrictamente creciente:** `--build-name=1.0.${{ github.run_number }}` y `--build-number=${{ github.run_number }}`.
+2. **Publicación Automática en GitHub Releases (`.github/workflows/build_apk.yml`):**
+   - Cada push a `main` renombra el APK verificado a `SecureDeck-v1.0.${{ github.run_number }}.apk`, sube el artefacto y publica/actualiza la GitHub Release con tag `v1.0.${{ github.run_number }}`, `make_latest: 'true'` y el `.apk` adjunto como asset descargable.
+3. **Auto-Actualizador In-App Reparado (`updater_service.dart`, `flutter_updater_adapter.dart`, `deck_dialogs.dart`, `MainActivity.kt`, `AndroidManifest.xml`, `file_paths.xml`):**
+   - **Comparación numérica completa (`version` + `buildNumber`):** `UpdaterService.checkForUpdate()` consulta `https://api.github.com/repos/Fusing14/RemoteControler/releases/latest`, prioriza assets `SecureDeck-*.apk` (con fallback a `app-release.apk` y cualquier `.apk` HTTPS) y compara tanto SemVer numérico (`1.0.10 > 1.0.9`) como `buildNumber` contra `v1.0.X` → build `X` (`v1.0.45` > `buildNumber: 44`, evitando bucles cuando ya está en `45`).
+   - **Descarga segura en caché + validación APK + `FileProvider`:** Descarga en streaming al directorio temporal/caché de la app (`path_provider.getTemporaryDirectory()` → `context.cacheDir`, cubierto directamente por `file_paths.xml`), valida cabecera PKZIP (`PK\x03\x04`) y abre el instalador nativo Android con `FileProvider` (`${applicationId}.fileprovider` + `REQUEST_INSTALL_PACKAGES`).
+   - **UX de permisos y red sin re-descargas:** Mensajes claros ante red caída, HTTP `404`/`403`/`429` o permiso faltante de *"Instalar aplicaciones desconocidas"*, con botones directos **"Abrir Ajustes"** (`openInstallPermissionSettings` en `MainActivity.kt`) y **"Reintentar instalación"** reutilizando el APK ya descargado en caché.
+
+### 19.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
+- **Tests añadidos/ampliados:**
+  - [updater_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/updater_test.dart) (**13 tests**): comparación numérica `1.0.9` vs `1.0.10`, `v1.0.45` vs `buildNumber: 44` (y no-bucle en `45`/`46`), priorización `SecureDeck-v1.0.45.apk`, error claro en HTTP `404`, flujo completo streaming PKZIP → `PERMISSION_REQUIRED` → `openInstallPermissionSettings` → `retryInstallLastDownloadedApk` y rechazo de descargas HTML corruptas.
+- **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
+  - Auditoría YAML/XML/Gradle/Flutter 3.19: **`build_apk.yml`, `build.gradle`, `AndroidManifest.xml`, `file_paths.xml` y 49 archivos Dart lib OK** (`0` violaciones).
+  - `dart format --output=none lib test`: **0 errores**; `dart analyze`: **No issues found!**; **12 suites en `mobile/test/`**: **74/74 passed**.
+  - Modificaciones durante la Vuelta 1: **0 líneas**.
+- **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
+  - Re-ejecución íntegra idéntica: auditoría YAML/XML/Gradle/Dart (**0 violaciones**), `dart format --output=none` (**0 errores**), `dart analyze` (**No issues found!**) y **12 suites en `mobile/test/`** (**74/74 passed**).
+  - Modificaciones durante la Vuelta 2: **0 líneas**.

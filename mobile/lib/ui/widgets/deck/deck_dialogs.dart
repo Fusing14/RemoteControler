@@ -31,8 +31,7 @@ void showDeckCriticalConfirmDialog(
             Navigator.pop(ctx);
             onConfirm();
           },
-          child:
-              const Text('Ejecutar', style: TextStyle(color: Colors.white)),
+          child: const Text('Ejecutar', style: TextStyle(color: Colors.white)),
         ),
       ],
     ),
@@ -58,8 +57,7 @@ void showDeckUnlockPcDialog(
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: const Row(
             children: [
-              Icon(Icons.lock_open_rounded,
-                  color: Color(0xFF06B6D4), size: 26),
+              Icon(Icons.lock_open_rounded, color: Color(0xFF06B6D4), size: 26),
               SizedBox(width: 10),
               Text(
                 'Desbloquear PC',
@@ -279,8 +277,8 @@ void showDeckUpdateAvailableDialog(
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(
                   backgroundColor: Color(0xFFEF4444),
-                  content: Text(
-                      'Error: La URL de descarga no es válida o segura.'),
+                  content:
+                      Text('Error: La URL de descarga no es válida o segura.'),
                 ),
               );
             }
@@ -304,7 +302,9 @@ void showDeckOtaProgressDialog(
       double progress = 0.0;
       String statusText = 'Iniciando descarga...';
       bool hasError = false;
+      bool needsInstallPermission = false;
       bool isDialogActive = true;
+      bool started = false;
       StreamSubscription<OtaEvent>? otaSub;
 
       return StatefulBuilder(
@@ -325,76 +325,127 @@ void showDeckOtaProgressDialog(
             }
           }
 
-          try {
-            otaSub ??= updaterService.startOtaUpdate(downloadUrl).listen(
-              (event) {
-                switch (event.status) {
-                  case OtaStatus.DOWNLOADING:
-                    final val = int.tryParse(event.value ?? '0') ?? 0;
-                    safeSetState(() {
-                      progress = val / 100.0;
-                      statusText = 'Descargando actualización: $val%';
-                    });
-                    break;
-                  case OtaStatus.INSTALLING:
-                    safeSetState(() {
-                      progress = 1.0;
-                      statusText =
-                          'Abriendo instalador de Android... Sigue las instrucciones del sistema.';
-                    });
-                    Future.delayed(const Duration(seconds: 2), closeDialog);
-                    break;
-                  case OtaStatus.PERMISSION_NOT_GRANTED_ERROR:
-                    safeSetState(() {
-                      hasError = true;
-                      statusText =
-                          'Permiso denegado. Habilita "Instalar apps desconocidas" para SecureDeck en Ajustes de Android.';
-                    });
-                    break;
-                  case OtaStatus.ALREADY_RUNNING_ERROR:
-                    safeSetState(() {
-                      hasError = true;
-                      statusText = 'Ya hay una actualización en curso.';
-                    });
-                    break;
-                  case OtaStatus.INTERNAL_ERROR:
-                    safeSetState(() {
-                      hasError = true;
-                      statusText =
-                          'Error al actualizar: ${event.value ?? event.status.name}';
-                    });
-                    break;
-                }
-              },
-              onError: (err, _) {
+          void handleOtaEvent(OtaEvent event) {
+            switch (event.status) {
+              case OtaStatus.DOWNLOADING:
+                final val = int.tryParse(event.value ?? '0') ?? 0;
+                safeSetState(() {
+                  hasError = false;
+                  needsInstallPermission = false;
+                  progress = val / 100.0;
+                  statusText = 'Descargando actualización: $val%';
+                });
+                break;
+              case OtaStatus.INSTALLING:
+                safeSetState(() {
+                  hasError = false;
+                  needsInstallPermission = false;
+                  progress = 1.0;
+                  statusText =
+                      'Abriendo instalador de Android... Sigue las instrucciones del sistema.';
+                });
+                Future.delayed(const Duration(seconds: 2), closeDialog);
+                break;
+              case OtaStatus.PERMISSION_NOT_GRANTED_ERROR:
                 safeSetState(() {
                   hasError = true;
-                  statusText = 'Error en la actualización: $err';
+                  needsInstallPermission = true;
+                  progress = 1.0;
+                  statusText = event.value ??
+                      'Permiso requerido. Habilita "Instalar aplicaciones desconocidas" para SecureDeck en Ajustes de Android y pulsa Reintentar instalación.';
                 });
-              },
-              cancelOnError: true,
-            );
-          } catch (e) {
-            safeSetState(() {
-              hasError = true;
-              statusText = 'Error al iniciar descarga: $e';
-            });
+                break;
+              case OtaStatus.ALREADY_RUNNING_ERROR:
+                safeSetState(() {
+                  hasError = true;
+                  needsInstallPermission = false;
+                  statusText = 'Ya hay una actualización en curso.';
+                });
+                break;
+              case OtaStatus.INTERNAL_ERROR:
+                safeSetState(() {
+                  hasError = true;
+                  needsInstallPermission = false;
+                  statusText =
+                      'Error al actualizar: ${event.value ?? event.status.name}';
+                });
+                break;
+            }
           }
+
+          void startDownload({bool resetUi = true}) {
+            otaSub?.cancel();
+            if (resetUi) {
+              safeSetState(() {
+                progress = 0.0;
+                hasError = false;
+                needsInstallPermission = false;
+                statusText = 'Conectando con GitHub Releases...';
+              });
+            }
+            try {
+              otaSub = updaterService.startOtaUpdate(downloadUrl).listen(
+                handleOtaEvent,
+                onError: (err, _) {
+                  safeSetState(() {
+                    hasError = true;
+                    needsInstallPermission = false;
+                    statusText = 'Error en la actualización: $err';
+                  });
+                },
+                cancelOnError: true,
+              );
+            } catch (e) {
+              safeSetState(() {
+                hasError = true;
+                needsInstallPermission = false;
+                statusText = 'Error al iniciar descarga: $e';
+              });
+            }
+          }
+
+          Future<void> retryInstall() async {
+            safeSetState(() {
+              hasError = false;
+              needsInstallPermission = false;
+              statusText = 'Abriendo instalador de Android...';
+            });
+            final event = await updaterService.retryInstallLastDownloadedApk();
+            handleOtaEvent(event);
+          }
+
+          if (!started) {
+            started = true;
+            startDownload(resetUi: false);
+          }
+
+          final accentColor = needsInstallPermission
+              ? const Color(0xFFF59E0B)
+              : (hasError ? const Color(0xFFEF4444) : const Color(0xFF6366F1));
 
           return AlertDialog(
             backgroundColor: const Color(0xFF161A23),
             shape:
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            title: const Row(
+            title: Row(
               children: [
-                Icon(Icons.system_update_alt, color: Color(0xFF6366F1)),
-                SizedBox(width: 12),
-                Text(
-                  'Instalando actualización',
-                  style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold),
+                Icon(
+                  needsInstallPermission
+                      ? Icons.admin_panel_settings_rounded
+                      : Icons.system_update_alt,
+                  color: accentColor,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    needsInstallPermission
+                        ? 'Permiso requerido'
+                        : 'Instalando actualización',
+                    style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold),
+                  ),
                 ),
               ],
             ),
@@ -405,28 +456,71 @@ void showDeckOtaProgressDialog(
                 Text(
                   statusText,
                   style: TextStyle(
-                    color: hasError
-                        ? const Color(0xFFEF4444)
-                        : const Color(0xFFCBD5E1),
+                    color: needsInstallPermission
+                        ? const Color(0xFFFDE68A)
+                        : (hasError
+                            ? const Color(0xFFEF4444)
+                            : const Color(0xFFCBD5E1)),
                     fontSize: 13,
+                    height: 1.35,
                   ),
                 ),
                 const SizedBox(height: 16),
                 LinearProgressIndicator(
                   value: (progress > 0 && progress <= 1.0 && !hasError)
                       ? progress
-                      : null,
+                      : (hasError ? 1.0 : null),
                   backgroundColor: const Color(0xFF0F1117),
-                  valueColor: AlwaysStoppedAnimation<Color>(
-                    hasError
-                        ? const Color(0xFFEF4444)
-                        : const Color(0xFF6366F1),
-                  ),
+                  valueColor: AlwaysStoppedAnimation<Color>(accentColor),
                 ),
               ],
             ),
             actions: [
-              if (hasError || progress >= 1.0)
+              if (needsInstallPermission) ...[
+                TextButton(
+                  onPressed: closeDialog,
+                  child: const Text('Cerrar',
+                      style: TextStyle(color: Colors.white54)),
+                ),
+                TextButton(
+                  onPressed: () =>
+                      updaterService.openInstallPermissionSettings(),
+                  child: const Text(
+                    'Abrir Ajustes',
+                    style: TextStyle(color: Color(0xFFF59E0B)),
+                  ),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF6366F1),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8)),
+                  ),
+                  onPressed: retryInstall,
+                  child: const Text(
+                    'Reintentar instalación',
+                    style: TextStyle(color: Colors.white),
+                  ),
+                ),
+              ] else if (hasError) ...[
+                TextButton(
+                  onPressed: closeDialog,
+                  child: const Text('Cerrar',
+                      style: TextStyle(color: Colors.white54)),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF6366F1),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8)),
+                  ),
+                  onPressed: startDownload,
+                  child: const Text(
+                    'Reintentar',
+                    style: TextStyle(color: Colors.white),
+                  ),
+                ),
+              ] else if (progress >= 1.0)
                 TextButton(
                   onPressed: closeDialog,
                   child: const Text('Cerrar',

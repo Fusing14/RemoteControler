@@ -41,10 +41,17 @@ def resolveKeystoreFile = { String rawPath ->
     return rootProject.file(cleaned)
 }
 
-def releaseStorePath = keystoreProperties.getProperty('storeFile') ?: System.getenv('ANDROID_KEYSTORE_PATH')
-def releaseStorePassword = keystoreProperties.getProperty('storePassword') ?: System.getenv('ANDROID_KEYSTORE_PASSWORD')
-def releaseKeyAlias = keystoreProperties.getProperty('keyAlias') ?: System.getenv('ANDROID_KEY_ALIAS')
-def releaseKeyPassword = keystoreProperties.getProperty('keyPassword') ?: System.getenv('ANDROID_KEY_PASSWORD')
+def cleanSecret = { String raw ->
+    if (raw == null) {
+        return null
+    }
+    return raw.replaceAll(/[\r\n]+$/, '')
+}
+
+def releaseStorePath = cleanSecret(keystoreProperties.getProperty('storeFile') ?: System.getenv('ANDROID_KEYSTORE_PATH'))
+def releaseStorePassword = cleanSecret(keystoreProperties.getProperty('storePassword') ?: System.getenv('ANDROID_KEYSTORE_PASSWORD'))
+def releaseKeyAlias = cleanSecret(keystoreProperties.getProperty('keyAlias') ?: System.getenv('ANDROID_KEY_ALIAS'))
+def releaseKeyPassword = cleanSecret(keystoreProperties.getProperty('keyPassword') ?: System.getenv('ANDROID_KEY_PASSWORD'))
 def releaseStoreFile = resolveKeystoreFile(releaseStorePath)
 
 def hasReleaseSigning = (
@@ -53,6 +60,18 @@ def hasReleaseSigning = (
     releaseStorePassword != null && !releaseStorePassword.trim().isEmpty() &&
     releaseKeyAlias != null && !releaseKeyAlias.trim().isEmpty() &&
     releaseKeyPassword != null && !releaseKeyPassword.trim().isEmpty()
+)
+
+def releaseSigningRequired = (System.getenv('RELEASE_SIGNING_REQUIRED') ?: '').trim().equalsIgnoreCase('true')
+if (releaseSigningRequired && !hasReleaseSigning) {
+    throw new GradleException(
+        "RELEASE_SIGNING_REQUIRED=true pero faltan credenciales o el keystore no existe en '${releaseStorePath}'. " +
+        "Abortando compilación para impedir firma debug accidental."
+    )
+}
+
+println "[SecureDeck Gradle] Release signing mode: " + (
+    hasReleaseSigning ? "PRODUCTION RELEASE (alias='${releaseKeyAlias}')" : "DEBUG FALLBACK"
 )
 
 android {
@@ -84,6 +103,8 @@ android {
                 storePassword releaseStorePassword
                 keyAlias releaseKeyAlias
                 keyPassword releaseKeyPassword
+                v1SigningEnabled true
+                v2SigningEnabled true
             }
         }
     }

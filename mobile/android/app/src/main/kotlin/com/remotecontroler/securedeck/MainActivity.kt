@@ -51,6 +51,10 @@ class MainActivity : FlutterActivity() {
         // 1. Canal de instalación nativa con AndroidX FileProvider
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, INSTALLER_CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
+                "openInstallPermissionSettings" -> {
+                    openUnknownAppSourcesSettings()
+                    result.success(true)
+                }
                 "installApk" -> {
                     val filePath = call.argument<String>("filePath")
                     if (filePath.isNullOrEmpty()) {
@@ -59,19 +63,15 @@ class MainActivity : FlutterActivity() {
                     }
 
                     val sourceFile = File(filePath)
-                    if (!sourceFile.exists()) {
-                        result.error("FILE_NOT_FOUND", "El archivo APK no existe en $filePath", null)
+                    if (!sourceFile.exists() || sourceFile.length() <= 0L) {
+                        result.error("FILE_NOT_FOUND", "El archivo APK no existe o está vacío en $filePath", null)
                         return@setMethodCallHandler
                     }
 
                     // En Android 8.0+ verificar permiso de instalación de fuentes desconocidas
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         if (!packageManager.canRequestPackageInstalls()) {
-                            val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
-                                data = Uri.parse("package:$packageName")
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            startActivity(intent)
+                            openUnknownAppSourcesSettings()
                             result.success("PERMISSION_REQUIRED")
                             return@setMethodCallHandler
                         }
@@ -97,6 +97,7 @@ class MainActivity : FlutterActivity() {
                             setDataAndType(contentUri, "application/vnd.android.package-archive")
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
                         }
                         startActivity(installIntent)
                         result.success("INSTALL_STARTED")
@@ -185,6 +186,32 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun openUnknownAppSourcesSettings() {
+        try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                    data = Uri.parse("package:$packageName")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.parse("package:$packageName")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.parse("package:$packageName")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(fallback)
+            } catch (_: Exception) {
             }
         }
     }
