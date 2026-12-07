@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../crypto/key_manager.dart';
 import '../../services/pairing_client.dart';
 import '../../services/saved_hosts_service.dart';
+import '../utils/app_motion.dart';
 import '../widgets/app_background.dart';
 import 'scanner_screen.dart';
 
@@ -163,7 +164,7 @@ class _HostsManagerScreenState extends State<HostsManagerScreen> {
 
   Future<void> _pairNewHost() async {
     await Navigator.of(context).push(
-      MaterialPageRoute(
+      AppPageRoute(
         builder: (_) => ScannerScreen(
           pairingClient: widget.pairingClient,
           keyManager: widget.keyManager,

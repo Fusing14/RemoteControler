@@ -478,6 +478,31 @@ class RemoteControlClient {
         timeout: const Duration(seconds: 5),
       );
 
+  /// Obtiene el estado completo de Spotify (pista actual, carátula, cola y letra cacheada).
+  Future<Map<String, dynamic>> getSpotifyStatus() async => await sendCommand(
+        commandId: 'SPOTIFY_STATUS',
+        payload: {},
+        timeout: const Duration(seconds: 6),
+      );
+
+  /// Ejecuta una acción validada de Spotify ('play_pause', 'next', 'previous',
+  /// 'toggle_shuffle', 'cycle_repeat', 'seek', 'set_volume').
+  Future<Map<String, dynamic>> sendSpotifyAction(
+    String action, {
+    int? positionMs,
+    int? volumePercent,
+  }) async =>
+      await sendCommand(
+        commandId: 'SPOTIFY_ACTION',
+        payload: {
+          'action': action,
+          if (positionMs != null) 'position_ms': positionMs < 0 ? 0 : positionMs,
+          if (volumePercent != null)
+            'volume_percent': volumePercent.clamp(0, 100),
+        },
+        timeout: const Duration(seconds: 5),
+      );
+
   /// Transmite paquetes de streaming continuo (ej. fragmentos de audio de micrófono PCM)
   /// en modo 'fire-and-forget' sin bloquear _activeCommandCompleter ni requerir confirmación síncrona.
   Future<void> sendStreamPacket({

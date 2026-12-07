@@ -514,3 +514,304 @@ class DiscordStatusSnapshot {
     );
   }
 }
+
+/// Elemento individual de la cola de reproducción de Spotify.
+class SpotifyQueueItem {
+  final String? trackId;
+  final String title;
+  final String artist;
+  final String? album;
+  final String? albumArtUrl;
+  final int durationMs;
+
+  const SpotifyQueueItem({
+    this.trackId,
+    required this.title,
+    required this.artist,
+    this.album,
+    this.albumArtUrl,
+    required this.durationMs,
+  });
+
+  factory SpotifyQueueItem.fromMap(Map<String, dynamic> map) {
+    final rawTitle = map['title']?.toString().trim() ?? '';
+    final rawArtist = map['artist']?.toString().trim() ?? '';
+    final rawArt = map['album_art_url']?.toString().trim();
+    final rawId = map['track_id']?.toString().trim();
+    final rawAlbum = map['album']?.toString().trim();
+    final rawDuration = (map['duration_ms'] as num?)?.toInt() ?? 0;
+
+    return SpotifyQueueItem(
+      trackId: (rawId != null && rawId.isNotEmpty) ? rawId : null,
+      title: rawTitle.isNotEmpty ? rawTitle : 'Pista sin título',
+      artist: rawArtist.isNotEmpty ? rawArtist : 'Artista desconocido',
+      album: (rawAlbum != null && rawAlbum.isNotEmpty) ? rawAlbum : null,
+      albumArtUrl: (rawArt != null && rawArt.startsWith('https://'))
+          ? rawArt
+          : null,
+      durationMs: rawDuration < 0 ? 0 : rawDuration,
+    );
+  }
+}
+
+/// Línea sincronizada con marca temporal (LRC) para letras de Spotify.
+class SpotifyLyricLine {
+  final int timeMs;
+  final String text;
+
+  const SpotifyLyricLine({
+    required this.timeMs,
+    required this.text,
+  });
+
+  factory SpotifyLyricLine.fromMap(Map<String, dynamic> map) {
+    final rawMs = (map['time_ms'] as num?)?.toInt() ?? 0;
+    return SpotifyLyricLine(
+      timeMs: rawMs < 0 ? 0 : rawMs,
+      text: (map['text']?.toString() ?? '').trim(),
+    );
+  }
+}
+
+/// Información de letras devuelta por `SPOTIFY_STATUS` (cacheadas por `track_id` vía LRCLIB).
+class SpotifyLyrics {
+  final bool available;
+  final bool synced;
+  final List<SpotifyLyricLine> lines;
+  final String plain;
+
+  const SpotifyLyrics({
+    required this.available,
+    required this.synced,
+    required this.lines,
+    required this.plain,
+  });
+
+  static const SpotifyLyrics unavailable = SpotifyLyrics(
+    available: false,
+    synced: false,
+    lines: [],
+    plain: '',
+  );
+
+  factory SpotifyLyrics.fromMap(Map<String, dynamic>? map) {
+    if (map == null || map['available'] != true) {
+      return SpotifyLyrics.unavailable;
+    }
+    final rawLines = map['lines'] as List<dynamic>? ?? const [];
+    final parsedLines = rawLines
+        .whereType<Map<String, dynamic>>()
+        .map(SpotifyLyricLine.fromMap)
+        .where((l) => l.text.isNotEmpty)
+        .toList()
+      ..sort((a, b) => a.timeMs.compareTo(b.timeMs));
+
+    final plain = (map['plain']?.toString() ?? '').trim();
+    final isSynced = map['synced'] == true && parsedLines.isNotEmpty;
+    if (!isSynced && plain.isEmpty && parsedLines.isEmpty) {
+      return SpotifyLyrics.unavailable;
+    }
+
+    return SpotifyLyrics(
+      available: true,
+      synced: isSynced,
+      lines: parsedLines,
+      plain: plain.isNotEmpty
+          ? plain
+          : parsedLines.map((l) => l.text).join('\n'),
+    );
+  }
+
+  /// Devuelve el índice de la línea sincronizada activa para `progressMs`, o -1 si no aplica.
+  int activeLineIndex(int progressMs) {
+    if (!available || !synced || lines.isEmpty) return -1;
+    var active = -1;
+    for (var i = 0; i < lines.length; i++) {
+      if (lines[i].timeMs <= progressMs) {
+        active = i;
+      } else {
+        break;
+      }
+    }
+    return active;
+  }
+}
+
+/// Instantánea completa de estado del controlador de Spotify (`SPOTIFY_STATUS`).
+class SpotifyStatusSnapshot {
+  final bool connected;
+  final bool configured;
+  final bool basicMode;
+  final bool spotifyRunning;
+  final bool isPlaying;
+  final bool hasActiveTrack;
+  final String? trackId;
+  final String? title;
+  final String? artist;
+  final String? album;
+  final String? albumArtUrl;
+  final int progressMs;
+  final int durationMs;
+  final bool shuffleState;
+  final String repeatState;
+  final int volumePercent;
+  final String? deviceName;
+  final List<SpotifyQueueItem> queue;
+  final SpotifyLyrics lyrics;
+  final String? setupHint;
+
+  const SpotifyStatusSnapshot({
+    required this.connected,
+    required this.configured,
+    required this.basicMode,
+    required this.spotifyRunning,
+    required this.isPlaying,
+    required this.hasActiveTrack,
+    this.trackId,
+    this.title,
+    this.artist,
+    this.album,
+    this.albumArtUrl,
+    required this.progressMs,
+    required this.durationMs,
+    required this.shuffleState,
+    required this.repeatState,
+    required this.volumePercent,
+    this.deviceName,
+    required this.queue,
+    required this.lyrics,
+    this.setupHint,
+  });
+
+  static const Set<String> allowedActions = {
+    'play_pause',
+    'next',
+    'previous',
+    'toggle_shuffle',
+    'cycle_repeat',
+    'seek',
+    'set_volume',
+  };
+
+  static String nextRepeatState(String current) {
+    switch (current.trim().toLowerCase()) {
+      case 'off':
+        return 'context';
+      case 'context':
+        return 'track';
+      case 'track':
+      default:
+        return 'off';
+    }
+  }
+
+  /// Formatea milisegundos en texto limpio `m:ss` (ej. 185000 -> "3:05").
+  static String formatDurationMs(int ms) {
+    final safeSeconds = (ms < 0 ? 0 : ms) ~/ 1000;
+    final minutes = safeSeconds ~/ 60;
+    final seconds = safeSeconds % 60;
+    return '$minutes:${seconds.toString().padLeft(2, '0')}';
+  }
+
+  SpotifyStatusSnapshot copyWith({
+    bool? connected,
+    bool? configured,
+    bool? basicMode,
+    bool? spotifyRunning,
+    bool? isPlaying,
+    bool? hasActiveTrack,
+    String? trackId,
+    String? title,
+    String? artist,
+    String? album,
+    String? albumArtUrl,
+    int? progressMs,
+    int? durationMs,
+    bool? shuffleState,
+    String? repeatState,
+    int? volumePercent,
+    String? deviceName,
+    List<SpotifyQueueItem>? queue,
+    SpotifyLyrics? lyrics,
+    String? setupHint,
+  }) {
+    return SpotifyStatusSnapshot(
+      connected: connected ?? this.connected,
+      configured: configured ?? this.configured,
+      basicMode: basicMode ?? this.basicMode,
+      spotifyRunning: spotifyRunning ?? this.spotifyRunning,
+      isPlaying: isPlaying ?? this.isPlaying,
+      hasActiveTrack: hasActiveTrack ?? this.hasActiveTrack,
+      trackId: trackId ?? this.trackId,
+      title: title ?? this.title,
+      artist: artist ?? this.artist,
+      album: album ?? this.album,
+      albumArtUrl: albumArtUrl ?? this.albumArtUrl,
+      progressMs: progressMs ?? this.progressMs,
+      durationMs: durationMs ?? this.durationMs,
+      shuffleState: shuffleState ?? this.shuffleState,
+      repeatState: repeatState ?? this.repeatState,
+      volumePercent: (volumePercent ?? this.volumePercent).clamp(0, 100),
+      deviceName: deviceName ?? this.deviceName,
+      queue: queue ?? this.queue,
+      lyrics: lyrics ?? this.lyrics,
+      setupHint: setupHint ?? this.setupHint,
+    );
+  }
+
+  factory SpotifyStatusSnapshot.fromMap(Map<String, dynamic> data) {
+    final rawQueue = data['queue'] as List<dynamic>? ?? const [];
+    final rawLyrics = data['lyrics'] as Map<String, dynamic>?;
+    final rawRepeat = (data['repeat_state']?.toString() ?? 'off').trim().toLowerCase();
+    final safeRepeat =
+        (rawRepeat == 'off' || rawRepeat == 'context' || rawRepeat == 'track')
+            ? rawRepeat
+            : 'off';
+    final rawArt = data['album_art_url']?.toString().trim();
+    final rawTitle = data['title']?.toString().trim();
+    final rawArtist = data['artist']?.toString().trim();
+    final rawAlbum = data['album']?.toString().trim();
+    final rawTrackId = data['track_id']?.toString().trim();
+    final rawDevice = data['device_name']?.toString().trim();
+    final rawDuration = (data['duration_ms'] as num?)?.toInt() ?? 0;
+    final rawProgress = (data['progress_ms'] as num?)?.toInt() ?? 0;
+    final safeDuration = rawDuration < 0 ? 0 : rawDuration;
+    final safeProgress = rawProgress < 0
+        ? 0
+        : (safeDuration > 0 && rawProgress > safeDuration
+            ? safeDuration
+            : rawProgress);
+    final isConnected = data['connected'] == true;
+
+    return SpotifyStatusSnapshot(
+      connected: isConnected,
+      configured: data['configured'] == true,
+      basicMode: data['basic_mode'] == true || !isConnected,
+      spotifyRunning: data['spotify_running'] == true,
+      isPlaying: data['is_playing'] == true,
+      hasActiveTrack: data['has_active_track'] == true ||
+          (rawTitle != null && rawTitle.isNotEmpty),
+      trackId: (rawTrackId != null && rawTrackId.isNotEmpty) ? rawTrackId : null,
+      title: (rawTitle != null && rawTitle.isNotEmpty) ? rawTitle : null,
+      artist: (rawArtist != null && rawArtist.isNotEmpty) ? rawArtist : null,
+      album: (rawAlbum != null && rawAlbum.isNotEmpty) ? rawAlbum : null,
+      albumArtUrl: (rawArt != null && rawArt.startsWith('https://'))
+          ? rawArt
+          : null,
+      progressMs: safeProgress,
+      durationMs: safeDuration,
+      shuffleState: data['shuffle_state'] == true,
+      repeatState: safeRepeat,
+      volumePercent:
+          ((data['volume_percent'] as num?)?.toInt() ?? 50).clamp(0, 100),
+      deviceName:
+          (rawDevice != null && rawDevice.isNotEmpty) ? rawDevice : null,
+      queue: rawQueue
+          .whereType<Map<String, dynamic>>()
+          .map(SpotifyQueueItem.fromMap)
+          .toList(),
+      lyrics: SpotifyLyrics.fromMap(rawLyrics),
+      setupHint: data['setup_hint']?.toString(),
+    );
+  }
+}

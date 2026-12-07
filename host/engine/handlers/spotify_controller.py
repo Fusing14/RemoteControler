@@ -1,0 +1,1230 @@
+"""
+Manejador de integración con Spotify Web API y fallback multimedia seguro en Windows.
+Soporta:
+- Persistencia cifrada con Windows DPAPI (`client_id`, `client_secret`, `redirect_uri`,
+  `access_token`, `refresh_token`, `expires_at`) con entropía dedicada y ACLs restrictivas.
+- Flujo OAuth2 local mediante servidor HTTP temporal estrictamente en `127.0.0.1`
+  con verificación CSRF (`state` en tiempo constante) y refresco automático silencioso del token.
+- Consulta optimizada `SPOTIFY_STATUS` con pista actual, carátula, progreso, estado de
+  reproducción/aleatorio/repetición/volumen, cola (`GET /v1/me/player/queue`, 12 pistas)
+  y letras cacheadas por `track_id` desde `https://lrclib.net/api/get` con timeout corto.
+- Acciones validadas por lista blanca cerrada (`SPOTIFY_ACTION`):
+  `play_pause`, `next`, `previous`, `toggle_shuffle`, `cycle_repeat`, `seek`, `set_volume`.
+- Fallback limpio mediante teclas multimedia Win32 (`VK_MEDIA_PLAY_PAUSE`,
+  `VK_MEDIA_NEXT_TRACK`, `VK_MEDIA_PREV_TRACK`) sin `shell=True` cuando la API no está enlazada.
+"""
+
+import base64
+from collections import OrderedDict
+import hmac
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import secrets
+import threading
+import time
+from typing import Any, Dict, List, Optional, Tuple
+import urllib.error
+import urllib.parse
+import urllib.request
+import webbrowser
+
+import psutil
+
+from host.core.security.path_security import enforce_restrictive_acls
+from host.core.storage.dpapi import protect_bytes, unprotect_bytes
+from host.engine.handlers.media import (
+    VK_MEDIA_NEXT_TRACK,
+    VK_MEDIA_PLAY_PAUSE,
+    VK_MEDIA_PREV_TRACK,
+    send_virtual_key,
+)
+
+logger = logging.getLogger("RemoteControler.Spotify")
+
+SPOTIFY_DPAPI_ENTROPY = b"RemoteControler::SpotifyAPI::v1"
+SPOTIFY_DEFAULT_REDIRECT_URI = "http://127.0.0.1:8888/callback"
+SPOTIFY_ACCOUNTS_AUTH_URL = "https://accounts.spotify.com/authorize"
+SPOTIFY_ACCOUNTS_TOKEN_URL = "https://accounts.spotify.com/api/token"
+SPOTIFY_API_BASE_URL = "https://api.spotify.com/v1"
+LRCLIB_API_URL = "https://lrclib.net/api/get"
+
+SPOTIFY_SCOPES = (
+    "user-read-playback-state",
+    "user-modify-playback-state",
+    "user-read-currently-playing",
+)
+
+ALLOWED_SPOTIFY_ACTIONS = frozenset({
+    "play_pause",
+    "next",
+    "previous",
+    "toggle_shuffle",
+    "cycle_repeat",
+    "seek",
+    "set_volume",
+})
+
+SPOTIFY_PROCESS_NAMES = frozenset({"spotify.exe"})
+MAX_QUEUE_ITEMS = 12
+MAX_LYRICS_CACHE_SIZE = 128
+LYRICS_ERROR_CACHE_TTL_SECONDS = 60.0
+TOKEN_REFRESH_MARGIN_SECONDS = 90.0
+
+_LRC_LINE_RE = re.compile(r"^\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]\s*(.*)$")
+
+_spotify_lock = threading.RLock()
+_lyrics_cache: "OrderedDict[str, Tuple[float, Dict[str, Any]]]" = OrderedDict()
+_last_known_playback: Dict[str, Any] = {
+    "is_playing": False,
+    "shuffle_state": False,
+    "repeat_state": "off",
+    "volume_percent": 50,
+}
+
+
+class SpotifyControllerError(Exception):
+    """Error controlado en operaciones del controlador de Spotify."""
+
+
+def _empty_lyrics() -> Dict[str, Any]:
+    return {
+        "available": False,
+        "synced": False,
+        "lines": [],
+        "plain": "",
+    }
+
+
+def _validate_loopback_redirect_uri(redirect_uri: str) -> Tuple[str, int, str]:
+    """Valida que la Redirect URI OAuth2 apunte exclusivamente a loopback local."""
+    clean = (redirect_uri or SPOTIFY_DEFAULT_REDIRECT_URI).strip()
+    parsed = urllib.parse.urlparse(clean)
+    if parsed.scheme != "http":
+        raise ValueError("La Redirect URI local de Spotify debe usar el esquema http://127.0.0.1:<puerto>/callback.")
+    host = (parsed.hostname or "").lower()
+    if host not in ("127.0.0.1", "localhost"):
+        raise ValueError("La Redirect URI de Spotify solo puede apuntar a 127.0.0.1 o localhost.")
+    port = parsed.port
+    if port is None or not (1024 <= port <= 65535):
+        raise ValueError("La Redirect URI de Spotify debe incluir un puerto local válido (1024-65535).")
+    path = parsed.path or "/callback"
+    return "127.0.0.1", port, path
+
+
+def get_spotify_config_path() -> Path:
+    """Ruta protegida en el vault del usuario para credenciales y tokens DPAPI de Spotify."""
+    appdata = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+    base = Path(appdata) / "RemoteControler" / "vault" if appdata else Path.home() / ".remotecontroler" / "vault"
+    return base / "spotify_api.dat"
+
+
+def set_spotify_credentials(
+    client_id: str,
+    client_secret: Optional[str] = None,
+    redirect_uri: Optional[str] = None,
+    access_token: Optional[str] = None,
+    refresh_token: Optional[str] = None,
+    expires_at: Optional[float] = None,
+) -> bool:
+    """Cifra con Windows DPAPI y guarda atómicamente las credenciales OAuth2 de Spotify."""
+    clean_id = (client_id or "").strip()
+    if not clean_id:
+        raise ValueError("client_id de Spotify no puede estar vacío.")
+
+    existing = get_spotify_credentials() or {}
+    clean_redirect = (redirect_uri or existing.get("redirect_uri") or SPOTIFY_DEFAULT_REDIRECT_URI).strip()
+    _validate_loopback_redirect_uri(clean_redirect)
+
+    clean_secret = (client_secret or "").strip() or None
+    clean_access = (access_token or "").strip() or None
+    clean_refresh = (refresh_token or "").strip() or None
+
+    # Conservar tokens existentes solo si el client_id no ha cambiado y no se pasaron nuevos
+    if existing.get("client_id") == clean_id:
+        if clean_secret is None and client_secret is None:
+            clean_secret = existing.get("client_secret")
+        if clean_access is None and access_token is None:
+            clean_access = existing.get("access_token")
+        if clean_refresh is None and refresh_token is None:
+            clean_refresh = existing.get("refresh_token")
+        if expires_at is None:
+            expires_at = existing.get("expires_at")
+
+    payload: Dict[str, Any] = {
+        "client_id": clean_id,
+        "client_secret": clean_secret,
+        "redirect_uri": clean_redirect,
+        "access_token": clean_access,
+        "refresh_token": clean_refresh,
+        "expires_at": float(expires_at) if expires_at is not None else None,
+    }
+    raw = json.dumps(payload).encode("utf-8")
+    encrypted = protect_bytes(raw, optional_entropy=SPOTIFY_DPAPI_ENTROPY)
+
+    cfg_path = get_spotify_config_path()
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = cfg_path.with_suffix(".tmp")
+    tmp_path.write_bytes(encrypted)
+    tmp_path.replace(cfg_path)
+    enforce_restrictive_acls(cfg_path)
+    return True
+
+
+def get_spotify_credentials() -> Optional[Dict[str, Any]]:
+    """Recupera las credenciales de Spotify descifradas desde DPAPI (o None si no existen)."""
+    cfg_path = get_spotify_config_path()
+    if not cfg_path.exists():
+        return None
+    try:
+        encrypted = cfg_path.read_bytes()
+        if not encrypted:
+            return None
+        decrypted = unprotect_bytes(encrypted, optional_entropy=SPOTIFY_DPAPI_ENTROPY)
+        data = json.loads(decrypted.decode("utf-8"))
+        if isinstance(data, dict) and data.get("client_id"):
+            exp_raw = data.get("expires_at")
+            exp_val = float(exp_raw) if isinstance(exp_raw, (int, float)) else None
+            return {
+                "client_id": str(data["client_id"]).strip(),
+                "client_secret": (str(data["client_secret"]).strip() or None) if data.get("client_secret") else None,
+                "redirect_uri": str(data.get("redirect_uri") or SPOTIFY_DEFAULT_REDIRECT_URI).strip(),
+                "access_token": (str(data["access_token"]).strip() or None) if data.get("access_token") else None,
+                "refresh_token": (str(data["refresh_token"]).strip() or None) if data.get("refresh_token") else None,
+                "expires_at": exp_val,
+            }
+    except Exception as exc:
+        logger.debug("No se pudieron leer credenciales DPAPI de Spotify: %s", exc)
+    return None
+
+
+def has_spotify_credentials() -> bool:
+    """Indica si existen credenciales de Spotify almacenadas en DPAPI."""
+    return get_spotify_credentials() is not None
+
+
+def clear_spotify_credentials() -> None:
+    """Sobrescribe con ceros y elimina el archivo de credenciales DPAPI de Spotify."""
+    clear_lyrics_cache()
+    cfg_path = get_spotify_config_path()
+    if cfg_path.exists():
+        try:
+            size = cfg_path.stat().st_size
+            if size > 0:
+                cfg_path.write_bytes(b"\x00" * size)
+        except OSError:
+            pass
+        try:
+            cfg_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def clear_lyrics_cache() -> None:
+    """Limpia la caché de letras en memoria."""
+    with _spotify_lock:
+        _lyrics_cache.clear()
+
+
+def is_spotify_process_running() -> bool:
+    """Detecta rápidamente si Spotify Desktop está ejecutándose en el PC."""
+    try:
+        for proc in psutil.process_iter(["name"]):
+            try:
+                name = str(proc.info.get("name") or "").strip().lower()
+                if name in SPOTIFY_PROCESS_NAMES:
+                    return True
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+                continue
+    except Exception:
+        pass
+    return False
+
+
+def build_spotify_authorize_url(
+    client_id: str,
+    redirect_uri: str = SPOTIFY_DEFAULT_REDIRECT_URI,
+    state: Optional[str] = None,
+) -> str:
+    """Construye la URL oficial HTTPS de autorización OAuth2 de Spotify."""
+    clean_id = (client_id or "").strip()
+    if not clean_id:
+        raise ValueError("client_id no puede estar vacío.")
+    _validate_loopback_redirect_uri(redirect_uri)
+    params = {
+        "client_id": clean_id,
+        "response_type": "code",
+        "redirect_uri": redirect_uri.strip(),
+        "scope": " ".join(SPOTIFY_SCOPES),
+        "state": state or secrets.token_urlsafe(24),
+        "show_dialog": "false",
+    }
+    return f"{SPOTIFY_ACCOUNTS_AUTH_URL}?{urllib.parse.urlencode(params)}"
+
+
+def _spotify_token_request(
+    client_id: str,
+    client_secret: str,
+    form_fields: Dict[str, str],
+    timeout_seconds: float = 10.0,
+) -> Dict[str, Any]:
+    """Ejecuta una petición HTTPS controlada contra el endpoint OAuth2 oficial de Spotify."""
+    parsed = urllib.parse.urlparse(SPOTIFY_ACCOUNTS_TOKEN_URL)
+    if parsed.scheme != "https" or parsed.netloc != "accounts.spotify.com":
+        raise SpotifyControllerError("Endpoint OAuth2 de Spotify inválido.")
+
+    basic_raw = f"{client_id.strip()}:{client_secret.strip()}".encode("utf-8")
+    basic_b64 = base64.b64encode(basic_raw).decode("ascii")
+    encoded = urllib.parse.urlencode(form_fields).encode("utf-8")
+
+    req = urllib.request.Request(
+        SPOTIFY_ACCOUNTS_TOKEN_URL,
+        data=encoded,
+        headers={
+            "Authorization": f"Basic {basic_b64}",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "User-Agent": "SecureDeck-Host/1.0",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            data = json.loads(raw)
+            if not isinstance(data, dict) or not data.get("access_token"):
+                raise SpotifyControllerError("Spotify OAuth2 no devolvió un access_token válido.")
+            return data
+    except urllib.error.HTTPError as exc:
+        raise SpotifyControllerError(
+            f"Spotify OAuth2 rechazó la solicitud (HTTP {exc.code}). Verifica Client ID, Client Secret y Redirect URI."
+        ) from exc
+    except urllib.error.URLError as exc:
+        raise SpotifyControllerError(f"No se pudo conectar con Spotify OAuth2: {exc.reason}") from exc
+    except SpotifyControllerError:
+        raise
+    except Exception as exc:
+        raise SpotifyControllerError(f"Error procesando respuesta OAuth2 de Spotify: {exc}") from exc
+
+
+def exchange_spotify_oauth2_code(
+    client_id: str,
+    client_secret: str,
+    code: str,
+    redirect_uri: str = SPOTIFY_DEFAULT_REDIRECT_URI,
+    timeout_seconds: float = 10.0,
+) -> Dict[str, Any]:
+    """Canjea un authorization code de Spotify por access_token y refresh_token."""
+    data = _spotify_token_request(
+        client_id=client_id,
+        client_secret=client_secret,
+        form_fields={
+            "grant_type": "authorization_code",
+            "code": code.strip(),
+            "redirect_uri": (redirect_uri or SPOTIFY_DEFAULT_REDIRECT_URI).strip(),
+        },
+        timeout_seconds=timeout_seconds,
+    )
+    expires_in = float(data.get("expires_in") or 3600)
+    return {
+        "access_token": str(data["access_token"]).strip(),
+        "refresh_token": str(data.get("refresh_token") or "").strip() or None,
+        "expires_at": time.time() + max(60.0, expires_in - 60.0),
+    }
+
+
+def refresh_spotify_oauth2_token(
+    client_id: str,
+    client_secret: str,
+    refresh_token: str,
+    timeout_seconds: float = 10.0,
+) -> Optional[Dict[str, Any]]:
+    """Refresca silenciosamente el access_token de Spotify usando refresh_token."""
+    if not client_id or not client_secret or not refresh_token:
+        return None
+    try:
+        data = _spotify_token_request(
+            client_id=client_id,
+            client_secret=client_secret,
+            form_fields={
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token.strip(),
+            },
+            timeout_seconds=timeout_seconds,
+        )
+        expires_in = float(data.get("expires_in") or 3600)
+        return {
+            "access_token": str(data["access_token"]).strip(),
+            "refresh_token": str(data.get("refresh_token") or refresh_token).strip() or None,
+            "expires_at": time.time() + max(60.0, expires_in - 60.0),
+        }
+    except Exception as exc:
+        logger.warning("No se pudo refrescar silenciosamente el token de Spotify: %s", exc)
+        return None
+
+
+def _ensure_valid_access_token(
+    creds: Optional[Dict[str, Any]],
+    force_refresh: bool = False,
+) -> Optional[str]:
+    """Devuelve un access_token válido, refrescándolo y guardándolo en DPAPI si está próximo a caducar."""
+    if not creds:
+        return None
+    access_token = creds.get("access_token")
+    refresh_token = creds.get("refresh_token")
+    client_id = creds.get("client_id")
+    client_secret = creds.get("client_secret")
+    expires_at = creds.get("expires_at")
+
+    needs_refresh = force_refresh or not access_token
+    if not needs_refresh and isinstance(expires_at, (int, float)):
+        if time.time() >= (float(expires_at) - TOKEN_REFRESH_MARGIN_SECONDS):
+            needs_refresh = True
+
+    if needs_refresh and client_id and client_secret and refresh_token:
+        with _spotify_lock:
+            refreshed = refresh_spotify_oauth2_token(
+                client_id=client_id,
+                client_secret=client_secret,
+                refresh_token=refresh_token,
+                timeout_seconds=5.0,
+            )
+            if refreshed and refreshed.get("access_token"):
+                set_spotify_credentials(
+                    client_id=client_id,
+                    client_secret=client_secret,
+                    redirect_uri=creds.get("redirect_uri") or SPOTIFY_DEFAULT_REDIRECT_URI,
+                    access_token=refreshed["access_token"],
+                    refresh_token=refreshed.get("refresh_token") or refresh_token,
+                    expires_at=refreshed.get("expires_at"),
+                )
+                return str(refreshed["access_token"])
+
+    return str(access_token) if access_token else None
+
+
+def authorize_spotify_oauth2(
+    client_id: str,
+    client_secret: str,
+    redirect_uri: str = SPOTIFY_DEFAULT_REDIRECT_URI,
+    timeout_seconds: float = 90.0,
+    open_browser: bool = True,
+) -> Dict[str, Any]:
+    """
+    Ejecuta el flujo OAuth2 completo levantando un servidor HTTP temporal en 127.0.0.1
+    para capturar el `code` devuelto por Spotify tras la autorización en el navegador.
+    """
+    clean_id = (client_id or "").strip()
+    clean_secret = (client_secret or "").strip()
+    clean_redirect = (redirect_uri or SPOTIFY_DEFAULT_REDIRECT_URI).strip()
+    if not clean_id or not clean_secret:
+        raise SpotifyControllerError("Debes proporcionar Client ID y Client Secret de Spotify.")
+
+    bind_host, bind_port, expected_path = _validate_loopback_redirect_uri(clean_redirect)
+    expected_state = secrets.token_urlsafe(24)
+    auth_url = build_spotify_authorize_url(
+        client_id=clean_id,
+        redirect_uri=clean_redirect,
+        state=expected_state,
+    )
+
+    callback_event = threading.Event()
+    callback_result: Dict[str, Optional[str]] = {"code": None, "error": None}
+
+    class _SpotifyCallbackHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            # Evitar imprimir URLs con ?code=... en stdout/stderr (CWE-532)
+            return
+
+        def do_GET(self) -> None:  # noqa: N802
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path != expected_path:
+                self.send_response(404)
+                self.end_headers()
+                return
+
+            params = urllib.parse.parse_qs(parsed.query)
+            recv_state = (params.get("state") or [""])[0]
+            recv_error = (params.get("error") or [""])[0]
+            recv_code = (params.get("code") or [""])[0]
+
+            if not recv_state or not hmac.compare_digest(recv_state, expected_state):
+                callback_result["error"] = "Estado OAuth2 inválido (posible CSRF)."
+                status_code = 400
+                html = "<html><body style='font-family:sans-serif;background:#090A0F;color:#F8FAFC;padding:32px;'><h2>Error de verificación OAuth2</h2><p>Puedes cerrar esta pestaña y reintentar desde RemoteControler Host.</p></body></html>"
+            elif recv_error:
+                callback_result["error"] = f"Autorización cancelada por el usuario ({recv_error})."
+                status_code = 400
+                html = "<html><body style='font-family:sans-serif;background:#090A0F;color:#F8FAFC;padding:32px;'><h2>Autorización cancelada</h2><p>Puedes cerrar esta pestaña.</p></body></html>"
+            elif not recv_code:
+                callback_result["error"] = "Spotify no devolvió ningún código de autorización."
+                status_code = 400
+                html = "<html><body style='font-family:sans-serif;background:#090A0F;color:#F8FAFC;padding:32px;'><h2>Código faltante</h2><p>Puedes cerrar esta pestaña.</p></body></html>"
+            else:
+                callback_result["code"] = recv_code
+                status_code = 200
+                html = "<html><body style='font-family:sans-serif;background:#090A0F;color:#10B981;padding:32px;'><h2>¡Spotify conectado con SecureDeck!</h2><p style='color:#CBD5E1;'>Tokens cifrados localmente en Windows DPAPI. Ya puedes cerrar esta pestaña.</p></body></html>"
+
+            body = html.encode("utf-8")
+            self.send_response(status_code)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            callback_event.set()
+
+    try:
+        httpd = HTTPServer((bind_host, bind_port), _SpotifyCallbackHandler)
+    except OSError as exc:
+        raise SpotifyControllerError(
+            f"No se pudo abrir el puerto local {bind_port} en 127.0.0.1 para recibir el callback OAuth2: {exc}"
+        ) from exc
+
+    httpd.timeout = 0.5
+
+    def _serve_until_done() -> None:
+        deadline = time.monotonic() + max(5.0, timeout_seconds)
+        while not callback_event.is_set() and time.monotonic() < deadline:
+            try:
+                httpd.handle_request()
+            except OSError:
+                break
+
+    server_thread = threading.Thread(target=_serve_until_done, daemon=True)
+    server_thread.start()
+    try:
+        if open_browser:
+            webbrowser.open(auth_url)
+
+        if not callback_event.wait(timeout=max(5.0, timeout_seconds)):
+            raise SpotifyControllerError(
+                "Tiempo agotado esperando la autorización de Spotify en el navegador."
+            )
+    finally:
+        try:
+            httpd.server_close()
+        except Exception:
+            pass
+        server_thread.join(timeout=1.5)
+
+    if callback_result["error"]:
+        raise SpotifyControllerError(callback_result["error"])
+
+    code = callback_result["code"]
+    if not code:
+        raise SpotifyControllerError("No se recibió código OAuth2 de Spotify.")
+
+    tokens = exchange_spotify_oauth2_code(
+        client_id=clean_id,
+        client_secret=clean_secret,
+        code=code,
+        redirect_uri=clean_redirect,
+        timeout_seconds=10.0,
+    )
+    set_spotify_credentials(
+        client_id=clean_id,
+        client_secret=clean_secret,
+        redirect_uri=clean_redirect,
+        access_token=tokens["access_token"],
+        refresh_token=tokens["refresh_token"],
+        expires_at=tokens["expires_at"],
+    )
+
+    display_name = "Usuario Spotify"
+    try:
+        profile = _spotify_api_request("GET", "/me", access_token=tokens["access_token"], timeout_seconds=3.0)
+        if isinstance(profile, dict) and profile.get("display_name"):
+            display_name = str(profile["display_name"]).strip()
+    except Exception:
+        pass
+
+    return {
+        "authorized": True,
+        "display_name": display_name,
+    }
+
+
+def _spotify_api_request(
+    method: str,
+    endpoint_path: str,
+    access_token: str,
+    query: Optional[Dict[str, Any]] = None,
+    json_body: Optional[Dict[str, Any]] = None,
+    timeout_seconds: float = 2.5,
+) -> Optional[Dict[str, Any]]:
+    """Ejecuta una llamada HTTPS controlada a la Web API oficial de Spotify."""
+    clean_path = endpoint_path if endpoint_path.startswith("/") else f"/{endpoint_path}"
+    url = f"{SPOTIFY_API_BASE_URL}{clean_path}"
+    if query:
+        qs = urllib.parse.urlencode({k: v for k, v in query.items() if v is not None})
+        if qs:
+            url = f"{url}?{qs}"
+
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or parsed.netloc != "api.spotify.com":
+        raise SpotifyControllerError("URL destino de Spotify API no permitida.")
+
+    data_bytes = None
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "User-Agent": "SecureDeck-Host/1.0",
+    }
+    if json_body is not None:
+        data_bytes = json.dumps(json_body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    elif method.upper() in ("POST", "PUT"):
+        data_bytes = b""
+
+    req = urllib.request.Request(
+        url,
+        data=data_bytes,
+        headers=headers,
+        method=method.upper(),
+    )
+    with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+        status_code = getattr(resp, "status", 200)
+        if status_code == 204:
+            return None
+        raw = resp.read().decode("utf-8", errors="replace").strip()
+        if not raw:
+            return None
+        parsed_json = json.loads(raw)
+        return parsed_json if isinstance(parsed_json, dict) else None
+
+
+def _spotify_api_call_with_refresh(
+    method: str,
+    endpoint_path: str,
+    query: Optional[Dict[str, Any]] = None,
+    json_body: Optional[Dict[str, Any]] = None,
+    timeout_seconds: float = 2.5,
+) -> Tuple[bool, Optional[Dict[str, Any]], Optional[int]]:
+    """
+    Ejecuta una llamada a Spotify Web API con refresco silencioso automático si caduca el token.
+    Retorna `(ok, data, http_status)`.
+    """
+    creds = get_spotify_credentials()
+    token = _ensure_valid_access_token(creds, force_refresh=False)
+    if not token:
+        return False, None, 401
+
+    try:
+        data = _spotify_api_request(
+            method=method,
+            endpoint_path=endpoint_path,
+            access_token=token,
+            query=query,
+            json_body=json_body,
+            timeout_seconds=timeout_seconds,
+        )
+        return True, data, 200
+    except urllib.error.HTTPError as exc:
+        if exc.code == 401 and creds and creds.get("refresh_token"):
+            refreshed_token = _ensure_valid_access_token(creds, force_refresh=True)
+            if refreshed_token:
+                try:
+                    data = _spotify_api_request(
+                        method=method,
+                        endpoint_path=endpoint_path,
+                        access_token=refreshed_token,
+                        query=query,
+                        json_body=json_body,
+                        timeout_seconds=timeout_seconds,
+                    )
+                    return True, data, 200
+                except urllib.error.HTTPError as retry_exc:
+                    return False, None, retry_exc.code
+                except Exception:
+                    return False, None, None
+        return False, None, exc.code
+    except Exception:
+        return False, None, None
+
+
+def _pick_album_art_url(album_obj: Any, prefer_small: bool = False) -> Optional[str]:
+    if not isinstance(album_obj, dict):
+        return None
+    images = album_obj.get("images")
+    if not isinstance(images, list) or not images:
+        return None
+    valid = [
+        img for img in images
+        if isinstance(img, dict) and isinstance(img.get("url"), str) and img["url"].startswith("https://")
+    ]
+    if not valid:
+        return None
+    if prefer_small:
+        return str(valid[-1]["url"])
+    return str(valid[0]["url"])
+
+
+def _extract_artists_str(track_obj: Dict[str, Any]) -> str:
+    artists = track_obj.get("artists")
+    if isinstance(artists, list):
+        names = [
+            str(a.get("name") or "").strip()
+            for a in artists
+            if isinstance(a, dict) and str(a.get("name") or "").strip()
+        ]
+        if names:
+            return ", ".join(names)
+    show = track_obj.get("show")
+    if isinstance(show, dict) and show.get("name"):
+        return str(show["name"]).strip()
+    return "Artista desconocido"
+
+
+def parse_spotify_queue(
+    raw_queue: Optional[Dict[str, Any]],
+    max_items: int = MAX_QUEUE_ITEMS,
+) -> List[Dict[str, Any]]:
+    """Normaliza la cola de reproducción devuelta por `GET /v1/me/player/queue`."""
+    if not isinstance(raw_queue, dict):
+        return []
+    items = raw_queue.get("queue")
+    if not isinstance(items, list):
+        return []
+
+    limit = max(1, min(int(max_items), 15))
+    result: List[Dict[str, Any]] = []
+    for entry in items:
+        if len(result) >= limit:
+            break
+        if not isinstance(entry, dict):
+            continue
+        title = str(entry.get("name") or "").strip()
+        if not title:
+            continue
+        album_obj = entry.get("album") if isinstance(entry.get("album"), dict) else {}
+        art_url = _pick_album_art_url(album_obj, prefer_small=True)
+        if not art_url and isinstance(entry.get("images"), list):
+            art_url = _pick_album_art_url(entry, prefer_small=True)
+
+        duration_raw = entry.get("duration_ms")
+        duration_ms = int(duration_raw) if isinstance(duration_raw, (int, float)) and duration_raw >= 0 else 0
+
+        result.append({
+            "track_id": str(entry.get("id") or "").strip() or None,
+            "title": title,
+            "artist": _extract_artists_str(entry),
+            "album": str(album_obj.get("name") or "").strip() or None,
+            "album_art_url": art_url,
+            "duration_ms": duration_ms,
+        })
+    return result
+
+
+def parse_lrc_lyrics(synced_lrc: str) -> List[Dict[str, Any]]:
+    """Convierte letras sincronizadas formato LRC (`[mm:ss.xx] texto`) a lista ordenada."""
+    if not synced_lrc or not isinstance(synced_lrc, str):
+        return []
+    lines: List[Dict[str, Any]] = []
+    for raw_line in synced_lrc.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        match = _LRC_LINE_RE.match(line)
+        if not match:
+            continue
+        minutes = int(match.group(1))
+        seconds = int(match.group(2))
+        frac_str = match.group(3) or "0"
+        if len(frac_str) == 1:
+            millis = int(frac_str) * 100
+        elif len(frac_str) == 2:
+            millis = int(frac_str) * 10
+        else:
+            millis = int(frac_str[:3])
+        time_ms = (minutes * 60 + seconds) * 1000 + millis
+        text = match.group(4).strip()
+        if text:
+            lines.append({"time_ms": time_ms, "text": text})
+    lines.sort(key=lambda item: item["time_ms"])
+    return lines
+
+
+def _lrclib_fetch_raw(
+    title: str,
+    artist: str,
+    album: Optional[str] = None,
+    duration_ms: Optional[int] = None,
+    timeout_seconds: float = 2.5,
+) -> Optional[Dict[str, Any]]:
+    """Consulta de forma segura la API pública HTTPS de LRCLIB con timeout corto."""
+    primary_artist = artist.split(",")[0].strip() if artist else ""
+    params: Dict[str, Any] = {
+        "track_name": title.strip(),
+        "artist_name": primary_artist or artist.strip(),
+    }
+    if album and album.strip():
+        params["album_name"] = album.strip()
+    if duration_ms and duration_ms > 0:
+        params["duration"] = max(1, int(round(duration_ms / 1000.0)))
+
+    url = f"{LRCLIB_API_URL}?{urllib.parse.urlencode(params)}"
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or parsed.netloc != "lrclib.net":
+        return None
+
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "SecureDeck-Host/1.0 (https://github.com/marcosat03/RemoteControler)",
+            "Accept": "application/json",
+        },
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=max(0.5, min(timeout_seconds, 3.0))) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else None
+
+
+def fetch_lyrics_cached(
+    track_id: Optional[str],
+    title: Optional[str],
+    artist: Optional[str],
+    album: Optional[str] = None,
+    duration_ms: Optional[int] = None,
+    timeout_seconds: float = 2.5,
+) -> Dict[str, Any]:
+    """
+    Obtiene y cachea letras en memoria por `track_id` (sin repetir peticiones en cada polling).
+    Nunca lanza excepciones ni bloquea la reproducción si LRCLIB falla o no existe letra.
+    """
+    clean_title = (title or "").strip()
+    clean_artist = (artist or "").strip()
+    if not clean_title or not clean_artist:
+        return _empty_lyrics()
+
+    cache_key = (track_id or "").strip() or f"{clean_artist.lower()}::{clean_title.lower()}"
+    now = time.monotonic()
+
+    with _spotify_lock:
+        cached = _lyrics_cache.get(cache_key)
+        if cached is not None:
+            expires_at_mono, cached_payload = cached
+            if expires_at_mono == 0.0 or now < expires_at_mono:
+                _lyrics_cache.move_to_end(cache_key)
+                return dict(cached_payload)
+            del _lyrics_cache[cache_key]
+
+    result = _empty_lyrics()
+    cache_expires_mono = 0.0  # 0.0 = caché permanente por track_id
+
+    try:
+        raw = _lrclib_fetch_raw(
+            title=clean_title,
+            artist=clean_artist,
+            album=album,
+            duration_ms=duration_ms,
+            timeout_seconds=timeout_seconds,
+        )
+        if isinstance(raw, dict):
+            if raw.get("instrumental") is True:
+                result = _empty_lyrics()
+            else:
+                synced_str = str(raw.get("syncedLyrics") or "").strip()
+                plain_str = str(raw.get("plainLyrics") or "").strip()
+                parsed_lines = parse_lrc_lyrics(synced_str) if synced_str else []
+                if parsed_lines:
+                    result = {
+                        "available": True,
+                        "synced": True,
+                        "lines": parsed_lines,
+                        "plain": plain_str or "\n".join(item["text"] for item in parsed_lines),
+                    }
+                elif plain_str:
+                    result = {
+                        "available": True,
+                        "synced": False,
+                        "lines": [],
+                        "plain": plain_str,
+                    }
+    except urllib.error.HTTPError as exc:
+        # 404 = letra inexistente (cachear por pista), otros códigos = TTL corto
+        if exc.code != 404:
+            cache_expires_mono = now + LYRICS_ERROR_CACHE_TTL_SECONDS
+    except Exception:
+        cache_expires_mono = now + LYRICS_ERROR_CACHE_TTL_SECONDS
+
+    with _spotify_lock:
+        _lyrics_cache[cache_key] = (cache_expires_mono, result)
+        _lyrics_cache.move_to_end(cache_key)
+        while len(_lyrics_cache) > MAX_LYRICS_CACHE_SIZE:
+            _lyrics_cache.popitem(last=False)
+
+    return dict(result)
+
+
+def parse_spotify_player_payload(
+    raw_player: Optional[Dict[str, Any]],
+    raw_queue: Optional[Dict[str, Any]] = None,
+    lyrics: Optional[Dict[str, Any]] = None,
+    configured: bool = True,
+    connected: bool = True,
+    spotify_running: bool = True,
+    setup_hint: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Construye la respuesta unificada de `SPOTIFY_STATUS` a partir de Spotify Web API."""
+    base: Dict[str, Any] = {
+        "connected": connected,
+        "configured": configured,
+        "basic_mode": not connected,
+        "spotify_running": spotify_running,
+        "is_playing": False,
+        "has_active_track": False,
+        "track_id": None,
+        "title": None,
+        "artist": None,
+        "album": None,
+        "album_art_url": None,
+        "progress_ms": 0,
+        "duration_ms": 0,
+        "shuffle_state": False,
+        "repeat_state": "off",
+        "volume_percent": 50,
+        "device_name": None,
+        "queue": parse_spotify_queue(raw_queue, max_items=MAX_QUEUE_ITEMS),
+        "lyrics": lyrics if isinstance(lyrics, dict) else _empty_lyrics(),
+        "setup_hint": setup_hint,
+    }
+
+    if not isinstance(raw_player, dict):
+        return base
+
+    item = raw_player.get("item") if isinstance(raw_player.get("item"), dict) else None
+    device = raw_player.get("device") if isinstance(raw_player.get("device"), dict) else {}
+
+    is_playing = bool(raw_player.get("is_playing", False))
+    shuffle_state = bool(raw_player.get("shuffle_state", False))
+    repeat_raw = str(raw_player.get("repeat_state") or "off").strip().lower()
+    repeat_state = repeat_raw if repeat_raw in ("off", "context", "track") else "off"
+
+    vol_raw = device.get("volume_percent")
+    volume_percent = max(0, min(100, int(vol_raw))) if isinstance(vol_raw, (int, float)) else 50
+    device_name = str(device.get("name") or "").strip() or None
+
+    progress_raw = raw_player.get("progress_ms")
+    progress_ms = max(0, int(progress_raw)) if isinstance(progress_raw, (int, float)) else 0
+
+    base["is_playing"] = is_playing
+    base["shuffle_state"] = shuffle_state
+    base["repeat_state"] = repeat_state
+    base["volume_percent"] = volume_percent
+    base["device_name"] = device_name
+    base["progress_ms"] = progress_ms
+
+    if item is not None:
+        album_obj = item.get("album") if isinstance(item.get("album"), dict) else {}
+        duration_raw = item.get("duration_ms")
+        duration_ms = max(0, int(duration_raw)) if isinstance(duration_raw, (int, float)) else 0
+        art_url = _pick_album_art_url(album_obj, prefer_small=False)
+        if not art_url and isinstance(item.get("images"), list):
+            art_url = _pick_album_art_url(item, prefer_small=False)
+
+        base["has_active_track"] = True
+        base["track_id"] = str(item.get("id") or "").strip() or None
+        base["title"] = str(item.get("name") or "").strip() or "Pista sin título"
+        base["artist"] = _extract_artists_str(item)
+        base["album"] = str(album_obj.get("name") or "").strip() or None
+        base["album_art_url"] = art_url
+        base["duration_ms"] = duration_ms
+        if duration_ms > 0:
+            base["progress_ms"] = min(progress_ms, duration_ms)
+
+    with _spotify_lock:
+        _last_known_playback["is_playing"] = base["is_playing"]
+        _last_known_playback["shuffle_state"] = base["shuffle_state"]
+        _last_known_playback["repeat_state"] = base["repeat_state"]
+        _last_known_playback["volume_percent"] = base["volume_percent"]
+
+    return base
+
+
+def get_spotify_status() -> Dict[str, Any]:
+    """
+    Obtiene en una sola respuesta optimizada el estado de reproducción de Spotify,
+    cola de próximas canciones y letra cacheada por `track_id`.
+    """
+    spotify_running = is_spotify_process_running()
+    creds = get_spotify_credentials()
+    configured = creds is not None
+
+    if not creds or not (creds.get("access_token") or creds.get("refresh_token")):
+        hint = (
+            "Modo básico activo (teclas multimedia). Para ver carátula, progreso, letra y cola, "
+            "abre 'Configurar Spotify' en RemoteControler Host y autoriza tu cuenta."
+            if not configured
+            else "Credenciales guardadas en DPAPI. Pulsa 'Autorizar con Spotify' en RemoteControler Host para completar el enlace."
+        )
+        return parse_spotify_player_payload(
+            raw_player=None,
+            raw_queue=None,
+            lyrics=_empty_lyrics(),
+            configured=configured,
+            connected=False,
+            spotify_running=spotify_running,
+            setup_hint=hint,
+        )
+
+    ok_player, raw_player, http_status = _spotify_api_call_with_refresh(
+        method="GET",
+        endpoint_path="/me/player",
+        timeout_seconds=2.5,
+    )
+    if not ok_player:
+        hint = (
+            "Sesión de Spotify expirada o revocada. Vuelve a pulsar 'Autorizar con Spotify' en el Host."
+            if http_status == 401
+            else "No se pudo consultar Spotify Web API en este momento. Controles básicos disponibles."
+        )
+        return parse_spotify_player_payload(
+            raw_player=None,
+            raw_queue=None,
+            lyrics=_empty_lyrics(),
+            configured=configured,
+            connected=False,
+            spotify_running=spotify_running,
+            setup_hint=hint,
+        )
+
+    # 204 No Content: Spotify API conectado pero sin dispositivo/reproducción activa
+    if raw_player is None:
+        return parse_spotify_player_payload(
+            raw_player=None,
+            raw_queue=None,
+            lyrics=_empty_lyrics(),
+            configured=configured,
+            connected=True,
+            spotify_running=spotify_running,
+            setup_hint="Spotify conectado. Inicia la reproducción en tu PC para ver la carátula, letra y cola.",
+        )
+
+    # Cola de reproducción (acotada a MAX_QUEUE_ITEMS, nunca bloquea el estado principal)
+    ok_queue, raw_queue, _ = _spotify_api_call_with_refresh(
+        method="GET",
+        endpoint_path="/me/player/queue",
+        timeout_seconds=2.5,
+    )
+    queue_payload = raw_queue if ok_queue else None
+
+    # Letras cacheadas por track_id (timeout corto, nunca bloquea si falla)
+    item = raw_player.get("item") if isinstance(raw_player.get("item"), dict) else None
+    lyrics_payload = _empty_lyrics()
+    if item is not None:
+        album_obj = item.get("album") if isinstance(item.get("album"), dict) else {}
+        lyrics_payload = fetch_lyrics_cached(
+            track_id=str(item.get("id") or "").strip() or None,
+            title=str(item.get("name") or "").strip() or None,
+            artist=_extract_artists_str(item),
+            album=str(album_obj.get("name") or "").strip() or None,
+            duration_ms=int(item["duration_ms"]) if isinstance(item.get("duration_ms"), (int, float)) else None,
+            timeout_seconds=2.5,
+        )
+
+    return parse_spotify_player_payload(
+        raw_player=raw_player,
+        raw_queue=queue_payload,
+        lyrics=lyrics_payload,
+        configured=configured,
+        connected=True,
+        spotify_running=spotify_running,
+        setup_hint=None,
+    )
+
+
+def _cycle_next_repeat_state(current: str) -> str:
+    order = ("off", "context", "track")
+    clean = (current or "off").strip().lower()
+    if clean not in order:
+        return "context"
+    return order[(order.index(clean) + 1) % len(order)]
+
+
+def _execute_basic_media_fallback(action: str) -> Dict[str, Any]:
+    """Ejecuta controles multimedia nativos Win32 sin `shell=True` en modo básico."""
+    if action == "play_pause":
+        send_virtual_key(VK_MEDIA_PLAY_PAUSE)
+        with _spotify_lock:
+            _last_known_playback["is_playing"] = not _last_known_playback["is_playing"]
+            next_playing = _last_known_playback["is_playing"]
+        return {
+            "status": "success",
+            "action": action,
+            "mode": "basic_fallback",
+            "is_playing": next_playing,
+        }
+    if action == "next":
+        send_virtual_key(VK_MEDIA_NEXT_TRACK)
+        return {"status": "success", "action": action, "mode": "basic_fallback"}
+    if action == "previous":
+        send_virtual_key(VK_MEDIA_PREV_TRACK)
+        return {"status": "success", "action": action, "mode": "basic_fallback"}
+
+    raise SpotifyControllerError(
+        "Esta acción requiere enlazar Spotify API en RemoteControler Host ('Configurar Spotify')."
+    )
+
+
+def execute_spotify_action(
+    action: str,
+    position_ms: Optional[int] = None,
+    volume_percent: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Ejecuta una acción de Spotify validada estrictamente contra la lista blanca cerrada.
+    Si Spotify API no está enlazado, permite play_pause, next y previous vía teclas Win32.
+    """
+    clean_action = (action or "").strip().lower()
+    if clean_action not in ALLOWED_SPOTIFY_ACTIONS:
+        raise ValueError(f"Acción de Spotify no autorizada: {action!r}")
+
+    if clean_action == "seek":
+        if position_ms is None or isinstance(position_ms, bool) or not isinstance(position_ms, int) or position_ms < 0:
+            raise ValueError("position_ms debe ser un entero >= 0 para 'seek'.")
+    if clean_action == "set_volume":
+        if (
+            volume_percent is None
+            or isinstance(volume_percent, bool)
+            or not isinstance(volume_percent, int)
+            or not (0 <= volume_percent <= 100)
+        ):
+            raise ValueError("volume_percent debe ser un entero entre 0 y 100 para 'set_volume'.")
+
+    creds = get_spotify_credentials()
+    has_tokens = bool(creds and (creds.get("access_token") or creds.get("refresh_token")))
+    if not has_tokens:
+        return _execute_basic_media_fallback(clean_action)
+
+    # Ejecutar acción contra Spotify Web API
+    if clean_action == "play_pause":
+        ok_p, raw_p, status_p = _spotify_api_call_with_refresh("GET", "/me/player", timeout_seconds=2.0)
+        if not ok_p and status_p == 401:
+            return _execute_basic_media_fallback(clean_action)
+        currently_playing = (
+            bool(raw_p.get("is_playing"))
+            if isinstance(raw_p, dict)
+            else bool(_last_known_playback["is_playing"])
+        )
+        target_endpoint = "/me/player/pause" if currently_playing else "/me/player/play"
+        ok_act, _, status_act = _spotify_api_call_with_refresh("PUT", target_endpoint, timeout_seconds=2.5)
+        if not ok_act:
+            if status_act == 404:
+                return _execute_basic_media_fallback(clean_action)
+            raise SpotifyControllerError(
+                "No se pudo cambiar la reproducción en Spotify (comprueba que Spotify Premium/dispositivo esté activo)."
+            )
+        with _spotify_lock:
+            _last_known_playback["is_playing"] = not currently_playing
+        return {
+            "status": "success",
+            "action": clean_action,
+            "mode": "spotify_api",
+            "is_playing": not currently_playing,
+        }
+
+    if clean_action == "next":
+        ok_act, _, status_act = _spotify_api_call_with_refresh("POST", "/me/player/next", timeout_seconds=2.5)
+        if not ok_act:
+            if status_act in (401, 404):
+                return _execute_basic_media_fallback(clean_action)
+            raise SpotifyControllerError("No se pudo avanzar a la siguiente canción en Spotify.")
+        return {"status": "success", "action": clean_action, "mode": "spotify_api"}
+
+    if clean_action == "previous":
+        ok_act, _, status_act = _spotify_api_call_with_refresh("POST", "/me/player/previous", timeout_seconds=2.5)
+        if not ok_act:
+            if status_act in (401, 404):
+                return _execute_basic_media_fallback(clean_action)
+            raise SpotifyControllerError("No se pudo volver a la canción anterior en Spotify.")
+        return {"status": "success", "action": clean_action, "mode": "spotify_api"}
+
+    if clean_action == "toggle_shuffle":
+        ok_p, raw_p, _ = _spotify_api_call_with_refresh("GET", "/me/player", timeout_seconds=2.0)
+        curr_shuffle = (
+            bool(raw_p.get("shuffle_state"))
+            if isinstance(raw_p, dict)
+            else bool(_last_known_playback["shuffle_state"])
+        )
+        next_shuffle = not curr_shuffle
+        ok_act, _, _ = _spotify_api_call_with_refresh(
+            "PUT",
+            "/me/player/shuffle",
+            query={"state": "true" if next_shuffle else "false"},
+            timeout_seconds=2.5,
+        )
+        if not ok_act:
+            raise SpotifyControllerError("No se pudo cambiar el modo aleatorio en Spotify.")
+        with _spotify_lock:
+            _last_known_playback["shuffle_state"] = next_shuffle
+        return {
+            "status": "success",
+            "action": clean_action,
+            "mode": "spotify_api",
+            "shuffle_state": next_shuffle,
+        }
+
+    if clean_action == "cycle_repeat":
+        ok_p, raw_p, _ = _spotify_api_call_with_refresh("GET", "/me/player", timeout_seconds=2.0)
+        curr_repeat = (
+            str(raw_p.get("repeat_state") or "off")
+            if isinstance(raw_p, dict)
+            else str(_last_known_playback["repeat_state"])
+        )
+        next_repeat = _cycle_next_repeat_state(curr_repeat)
+        ok_act, _, _ = _spotify_api_call_with_refresh(
+            "PUT",
+            "/me/player/repeat",
+            query={"state": next_repeat},
+            timeout_seconds=2.5,
+        )
+        if not ok_act:
+            raise SpotifyControllerError("No se pudo cambiar el modo de repetición en Spotify.")
+        with _spotify_lock:
+            _last_known_playback["repeat_state"] = next_repeat
+        return {
+            "status": "success",
+            "action": clean_action,
+            "mode": "spotify_api",
+            "repeat_state": next_repeat,
+        }
+
+    if clean_action == "seek":
+        assert position_ms is not None
+        ok_act, _, _ = _spotify_api_call_with_refresh(
+            "PUT",
+            "/me/player/seek",
+            query={"position_ms": position_ms},
+            timeout_seconds=2.5,
+        )
+        if not ok_act:
+            raise SpotifyControllerError("No se pudo mover la posición de la canción en Spotify.")
+        return {
+            "status": "success",
+            "action": clean_action,
+            "mode": "spotify_api",
+            "position_ms": position_ms,
+        }
+
+    # clean_action == "set_volume"
+    assert volume_percent is not None
+    ok_act, _, _ = _spotify_api_call_with_refresh(
+        "PUT",
+        "/me/player/volume",
+        query={"volume_percent": volume_percent},
+        timeout_seconds=2.5,
+    )
+    if not ok_act:
+        raise SpotifyControllerError("No se pudo ajustar el volumen en Spotify.")
+    with _spotify_lock:
+        _last_known_playback["volume_percent"] = volume_percent
+    return {
+        "status": "success",
+        "action": clean_action,
+        "mode": "spotify_api",
+        "volume_percent": volume_percent,
+    }

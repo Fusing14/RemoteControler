@@ -7,6 +7,7 @@ import '../../services/pairing_client.dart';
 import '../../protocol/envelope_builder.dart';
 import '../../protocol/remote_models.dart';
 import '../../crypto/key_manager.dart';
+import '../utils/app_motion.dart';
 import '../widgets/deck_button.dart';
 import '../widgets/app_background.dart';
 import '../widgets/standby_wrapper.dart';
@@ -20,6 +21,7 @@ import 'audio_mixer_screen.dart';
 import 'input_pad_screen.dart';
 import 'system_monitor_screen.dart';
 import 'discord_screen.dart';
+import 'spotify_screen.dart';
 import '../../services/updater_service.dart';
 import '../../services/flutter_updater_adapter.dart';
 import '../../services/saved_hosts_service.dart';
@@ -138,7 +140,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
 
   Future<void> _openHostsManager() async {
     final selectedHost = await Navigator.of(context).push<SavedHost>(
-      MaterialPageRoute(
+      AppPageRoute(
         builder: (_) => HostsManagerScreen(
           savedHostsService: _savedHostsService,
           pairingClient: widget.pairingClient,
@@ -1311,7 +1313,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                                 await widget.pairingClient.unpair();
                                 if (mounted) {
                                   Navigator.of(context).pushReplacement(
-                                    MaterialPageRoute(
+                                    AppPageRoute(
                                       builder: (_) => ScannerScreen(
                                           pairingClient: widget.pairingClient),
                                     ),
@@ -1422,7 +1424,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                             onPressed: () {
                               if (_controlClient != null) {
                                 Navigator.of(context).push(
-                                  MaterialPageRoute(
+                                  AppPageRoute(
                                     builder: (_) => ScreenViewerScreen(
                                         controlClient: _controlClient!),
                                   ),
@@ -1439,7 +1441,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                             onPressed: () {
                               if (_controlClient != null) {
                                 Navigator.of(context).push(
-                                  MaterialPageRoute(
+                                  AppPageRoute(
                                     builder: (_) => InputPadScreen(
                                         controlClient: _controlClient!),
                                   ),
@@ -1456,7 +1458,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                             onPressed: () {
                               if (_controlClient != null) {
                                 Navigator.of(context).push(
-                                  MaterialPageRoute(
+                                  AppPageRoute(
                                     builder: (_) => AudioMixerScreen(
                                         controlClient: _controlClient!),
                                   ),
@@ -1473,7 +1475,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                             onPressed: () {
                               if (_controlClient != null) {
                                 Navigator.of(context).push(
-                                  MaterialPageRoute(
+                                  AppPageRoute(
                                     builder: (_) => SystemMonitorScreen(
                                       controlClient: _controlClient!,
                                       storage: widget.pairingClient.storage,
@@ -1488,6 +1490,23 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                             },
                           ),
                           DeckButton(
+                            label: 'Spotify',
+                            subtitle: 'Carátula, letra y cola',
+                            icon: Icons.music_note_rounded,
+                            accentColor: const Color(0xFF1DB954),
+                            onPressed: () {
+                              if (_controlClient != null) {
+                                Navigator.of(context).push(
+                                  AppPageRoute(
+                                    builder: (_) => SpotifyScreen(
+                                        controlClient: _controlClient!),
+                                  ),
+                                );
+                              }
+                              return Future.value();
+                            },
+                          ),
+                          DeckButton(
                             label: 'Discord',
                             subtitle: 'Voz, mute y llamadas',
                             icon: Icons.headset_mic_rounded,
@@ -1495,7 +1514,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                             onPressed: () {
                               if (_controlClient != null) {
                                 Navigator.of(context).push(
-                                  MaterialPageRoute(
+                                  AppPageRoute(
                                     builder: (_) => DiscordScreen(
                                         controlClient: _controlClient!),
                                   ),
@@ -1512,7 +1531,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                             onPressed: () {
                               if (_controlClient != null) {
                                 Navigator.of(context).push(
-                                  MaterialPageRoute(
+                                  AppPageRoute(
                                     builder: (_) => AppsScreen(
                                       controlClient: _controlClient!,
                                       storage: widget.pairingClient.storage,
@@ -1534,7 +1553,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                             onPressed: () {
                               if (_controlClient != null) {
                                 Navigator.of(context).push(
-                                  MaterialPageRoute(
+                                  AppPageRoute(
                                     builder: (_) => GamesScreen(
                                         controlClient: _controlClient!),
                                   ),
@@ -1551,7 +1570,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                             onPressed: () {
                               if (_controlClient != null) {
                                 Navigator.of(context).push(
-                                  MaterialPageRoute(
+                                  AppPageRoute(
                                     builder: (_) => CameraViewerScreen(
                                         controlClient: _controlClient!),
                                   ),

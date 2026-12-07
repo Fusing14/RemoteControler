@@ -39,6 +39,8 @@ class CommandCatalog(str, Enum):
     SYSTEM_STATS = "SYSTEM_STATS"
     DISCORD_STATUS = "DISCORD_STATUS"
     DISCORD_ACTION = "DISCORD_ACTION"
+    SPOTIFY_STATUS = "SPOTIFY_STATUS"
+    SPOTIFY_ACTION = "SPOTIFY_ACTION"
 
 
 class MediaAction(str, Enum):
@@ -521,6 +523,53 @@ class DiscordActionPayload(BaseModel):
     )
 
 
+class SpotifyStatusPayload(BaseModel):
+    """Payload para consultar el estado en tiempo real de Spotify (pista, cola y letra)."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+AllowedSpotifyAction = Literal[
+    "play_pause",
+    "next",
+    "previous",
+    "toggle_shuffle",
+    "cycle_repeat",
+    "seek",
+    "set_volume",
+]
+
+
+class SpotifyActionPayload(BaseModel):
+    """Payload validado por lista blanca cerrada para acciones de control de Spotify."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    action: AllowedSpotifyAction = Field(..., description="Acción de Spotify permitida.")
+    position_ms: Optional[int] = Field(
+        default=None,
+        ge=0,
+        le=86400000,
+        description="Posición en milisegundos (>= 0). Obligatorio solo si action es 'seek'.",
+    )
+    volume_percent: Optional[int] = Field(
+        default=None,
+        ge=0,
+        le=100,
+        description="Porcentaje de volumen (0-100). Obligatorio solo si action es 'set_volume'.",
+    )
+
+    @model_validator(mode="after")
+    def validate_spotify_action(self) -> "SpotifyActionPayload":
+        if self.action == "seek" and self.position_ms is None:
+            raise ValueError("position_ms es obligatorio cuando action es 'seek'.")
+        if self.action != "seek" and self.position_ms is not None:
+            raise ValueError("position_ms solo está permitido cuando action es 'seek'.")
+        if self.action == "set_volume" and self.volume_percent is None:
+            raise ValueError("volume_percent es obligatorio cuando action es 'set_volume'.")
+        if self.action != "set_volume" and self.volume_percent is not None:
+            raise ValueError("volume_percent solo está permitido cuando action es 'set_volume'.")
+        return self
+
+
 CommandPayloadType = Union[
     MediaPayload,
     PowerPayload,
@@ -548,6 +597,8 @@ CommandPayloadType = Union[
     SystemStatsPayload,
     DiscordStatusPayload,
     DiscordActionPayload,
+    SpotifyStatusPayload,
+    SpotifyActionPayload,
 ]
 
 COMMAND_PAYLOAD_SCHEMA_MAP: Dict[CommandCatalog, type[BaseModel]] = {
@@ -578,6 +629,8 @@ COMMAND_PAYLOAD_SCHEMA_MAP: Dict[CommandCatalog, type[BaseModel]] = {
     CommandCatalog.SYSTEM_STATS: SystemStatsPayload,
     CommandCatalog.DISCORD_STATUS: DiscordStatusPayload,
     CommandCatalog.DISCORD_ACTION: DiscordActionPayload,
+    CommandCatalog.SPOTIFY_STATUS: SpotifyStatusPayload,
+    CommandCatalog.SPOTIFY_ACTION: SpotifyActionPayload,
 }
 
 

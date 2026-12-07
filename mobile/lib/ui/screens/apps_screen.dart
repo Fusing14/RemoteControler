@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../../crypto/key_manager.dart';
 import '../../services/favorite_apps_service.dart';
 import '../../transport/control_client.dart';
+import '../utils/app_motion.dart';
 import '../widgets/app_background.dart';
 import '../widgets/brand_icon.dart';
 
@@ -1195,103 +1196,131 @@ class _AppsScreenState extends State<AppsScreen> {
                           );
                           final brandColor = Color(meta.primaryColorHex);
 
-                          return Material(
-                            color: isSelected
-                                ? const Color(0xFF261C2E)
-                                : const Color(0xFF161A23).withOpacity(0.92),
-                            borderRadius: BorderRadius.circular(14),
-                            child: InkWell(
+                          return AnimatedScale(
+                            scale: AppMotion.pressScale(
+                              context,
+                              pressed: isSelected,
+                              activeScale: 0.98,
+                            ),
+                            duration: AppMotion.duration(
+                                context, AppMotion.micro),
+                            curve: AppMotion.standardCurve,
+                            child: Material(
+                              color: isSelected
+                                  ? const Color(0xFF261C2E)
+                                  : const Color(0xFF161A23).withOpacity(0.92),
                               borderRadius: BorderRadius.circular(14),
-                              onTap: isLaunching
-                                  ? null
-                                  : () {
-                                      if (_isSelectionMode) {
-                                        _toggleFavoriteSelection(fav);
-                                      } else {
-                                        _launchFavoriteItem(fav);
-                                      }
-                                    },
-                              onLongPress: () => _toggleFavoriteSelection(fav),
-                              child: AnimatedContainer(
-                                duration: const Duration(milliseconds: 140),
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 10, vertical: 6),
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(14),
-                                  border: Border.all(
-                                    color: isSelected
-                                        ? const Color(0xFFEF4444)
-                                        : brandColor.withOpacity(0.38),
-                                    width: isSelected ? 2.0 : 1.1,
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(14),
+                                onTap: isLaunching
+                                    ? null
+                                    : () {
+                                        if (_isSelectionMode) {
+                                          _toggleFavoriteSelection(fav);
+                                        } else {
+                                          _launchFavoriteItem(fav);
+                                        }
+                                      },
+                                onLongPress: () =>
+                                    _toggleFavoriteSelection(fav),
+                                child: AnimatedContainer(
+                                  duration: AppMotion.duration(
+                                      context, AppMotion.micro),
+                                  curve: AppMotion.standardCurve,
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(
+                                      color: isSelected
+                                          ? const Color(0xFFEF4444)
+                                          : brandColor.withOpacity(0.38),
+                                      width: isSelected ? 2.0 : 1.1,
+                                    ),
                                   ),
-                                ),
-                                child: Row(
-                                  children: [
-                                    if (isLaunching)
-                                      Container(
-                                        width: 36,
-                                        height: 36,
-                                        decoration: BoxDecoration(
-                                          color: brandColor.withOpacity(0.18),
-                                          borderRadius:
-                                              BorderRadius.circular(10),
-                                        ),
-                                        child: Padding(
-                                          padding: const EdgeInsets.all(8),
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                            color: brandColor,
-                                          ),
-                                        ),
-                                      )
-                                    else
-                                      BrandIcon(
-                                        name: fav.name,
-                                        targetPath: fav.targetPath,
-                                        url: fav.url,
-                                        isWeb: fav.isWeb,
-                                        size: 36,
-                                        borderRadius: 10,
+                                  child: Row(
+                                    children: [
+                                      SmoothStateSwitcher(
+                                        duration: AppMotion.micro,
+                                        child: isLaunching
+                                            ? Container(
+                                                key: const ValueKey(
+                                                    'fav_launching'),
+                                                width: 36,
+                                                height: 36,
+                                                decoration: BoxDecoration(
+                                                  color: brandColor
+                                                      .withOpacity(0.18),
+                                                  borderRadius:
+                                                      BorderRadius.circular(10),
+                                                ),
+                                                child: Padding(
+                                                  padding:
+                                                      const EdgeInsets.all(8),
+                                                  child:
+                                                      CircularProgressIndicator(
+                                                    strokeWidth: 2,
+                                                    color: brandColor,
+                                                  ),
+                                                ),
+                                              )
+                                            : BrandIcon(
+                                                key: ValueKey(fav.uniqueKey),
+                                                name: fav.name,
+                                                targetPath: fav.targetPath,
+                                                url: fav.url,
+                                                isWeb: fav.isWeb,
+                                                size: 36,
+                                                borderRadius: 10,
+                                              ),
                                       ),
-                                    const SizedBox(width: 10),
-                                    Expanded(
-                                      child: Column(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.center,
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            fav.name,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                              color: Colors.white,
-                                              fontWeight: FontWeight.bold,
-                                              fontSize: 13,
-                                            ),
-                                          ),
-                                          if (fav.isWeb)
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Column(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.center,
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
                                             Text(
-                                              fav.url.replaceFirst(
-                                                  RegExp(r'^https?://'), ''),
+                                              fav.name,
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: const TextStyle(
-                                                color: Color(0xFF7DD3FC),
-                                                fontSize: 10,
+                                                color: Colors.white,
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 13,
                                               ),
                                             ),
-                                        ],
+                                            if (fav.isWeb)
+                                              Text(
+                                                fav.url.replaceFirst(
+                                                    RegExp(r'^https?://'), ''),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  color: Color(0xFF7DD3FC),
+                                                  fontSize: 10,
+                                                ),
+                                              ),
+                                          ],
+                                        ),
                                       ),
-                                    ),
-                                    if (isSelected)
-                                      const Icon(
-                                        Icons.check_circle_rounded,
-                                        color: Color(0xFFEF4444),
-                                        size: 20,
+                                      SmoothStateSwitcher(
+                                        duration: AppMotion.micro,
+                                        child: isSelected
+                                            ? const Icon(
+                                                Icons.check_circle_rounded,
+                                                key: ValueKey('fav_selected'),
+                                                color: Color(0xFFEF4444),
+                                                size: 20,
+                                              )
+                                            : const SizedBox.shrink(
+                                                key: ValueKey('fav_unselected'),
+                                              ),
                                       ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),
@@ -1439,7 +1468,9 @@ class _AppsScreenState extends State<AppsScreen> {
     final rawTarget = (app['target_path'] as String? ?? '').trim();
     final isStoreApp = rawTarget.toLowerCase().startsWith('shell:appsfolder\\');
 
-    return Container(
+    return AnimatedContainer(
+      duration: AppMotion.duration(context, AppMotion.micro),
+      curve: AppMotion.standardCurve,
       decoration: BoxDecoration(
         color: const Color(0xFF161A23),
         borderRadius: BorderRadius.circular(12),
@@ -1478,10 +1509,14 @@ class _AppsScreenState extends State<AppsScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             IconButton(
-              icon: Icon(
-                isPinned ? Icons.star_rounded : Icons.star_outline_rounded,
-                color: isPinned ? const Color(0xFFF59E0B) : Colors.white38,
-                size: 22,
+              icon: SmoothStateSwitcher(
+                duration: AppMotion.micro,
+                child: Icon(
+                  isPinned ? Icons.star_rounded : Icons.star_outline_rounded,
+                  key: ValueKey(isPinned),
+                  color: isPinned ? const Color(0xFFF59E0B) : Colors.white38,
+                  size: 22,
+                ),
               ),
               tooltip: isPinned
                   ? 'Quitar de Acceso Rápido'

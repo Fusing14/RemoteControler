@@ -347,6 +347,43 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
   - Re-ejecución íntegra de auditoría estática (**0 hallazgos**), parseo AST Dart (**OK**), `dart analyze` (**0 issues**) y 10 suites en `mobile/test/` (**55/55 passed**).
   - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
 
+---
+
+## 14. Pantalla Completa de Spotify (Carátula, Controles, Letra y Cola) + Sistema Global de Animaciones Suaves
+
+### 14.1 Controlador de Spotify de Extremo a Extremo (Host Python/Windows + Cliente Móvil Flutter)
+1. **Host Python/Windows (`spotify_controller.py`, `commands.py`, `dispatcher.py`, `gui.py`, `logger.py`):**
+   - **OAuth2 + Windows DPAPI:** Persistencia cifrada con entropía dedicada (`SPOTIFY_DPAPI_ENTROPY`) y ACLs restrictivas de `client_id`, `client_secret`, `redirect_uri` (restringida estrictamente a loopback `127.0.0.1`/`localhost`, por defecto `http://127.0.0.1:8888/callback`), `access_token`, `refresh_token` y `expires_at`. Flujo OAuth2 local mediante servidor `HTTPServer` temporal en `127.0.0.1` con verificación CSRF `state` en tiempo constante (`hmac.compare_digest`), scopes `user-read-playback-state`, `user-modify-playback-state`, `user-read-currently-playing` y refresco automático silencioso del token antes de caducar o ante `HTTP 401`.
+   - **GUI del Host (`host/ui/gui.py`):** Añadido indicador en vivo **Spotify API** y diálogo modal **Configurar Spotify** con fuentes en enteros `int`, campo Client ID, Client Secret enmascarado (`show="*"` + botón `Ver`/`Ocultar`), Redirect URI, botones `Guardar`, `Autorizar con Spotify`, `Eliminar credenciales` y `Cerrar`.
+   - **Redacción de Secretos (`host/core/audit/logger.py`):** Ampliada la lista `SENSITIVE_FIELD_NAMES` y los patrones regex para redactar `spotify_access_token`, `spotify_refresh_token`, `spotify_client_secret`, `spotify_token` y cabeceras `Bearer`/`Basic`.
+   - **Comandos Zero-Trust (`SPOTIFY_STATUS` y `SPOTIFY_ACTION`):**
+     - `SPOTIFY_STATUS` (ejecutado en `asyncio.to_thread` desde `server.py`): devuelve en una sola respuesta pista actual, carátula, progreso, duración, aleatorio, repetición, volumen, dispositivo, cola (`GET /v1/me/player/queue`, acotada a `12` canciones) y letras cacheadas en memoria por `track_id` desde `https://lrclib.net/api/get` con timeout corto (`2.5s`) sin bloquear jamás la reproducción.
+     - `SPOTIFY_ACTION`: validado con Pydantic (`extra="forbid"`, lista blanca cerrada `play_pause`, `next`, `previous`, `toggle_shuffle`, `cycle_repeat`, `seek` con `position_ms >= 0`, `set_volume` `0..100`) y **fallback limpio en modo básico** mediante `send_virtual_key` (`VK_MEDIA_PLAY_PAUSE`, `VK_MEDIA_NEXT_TRACK`, `VK_MEDIA_PREV_TRACK`) sin `shell=True`.
+2. **Cliente Móvil Flutter (`spotify_screen.dart`, `deck_screen.dart`, `control_client.dart`, `remote_models.dart`):**
+   - Acceso directo destacado **Spotify** en el Deck principal hacia `SpotifyScreen`.
+   - Distribución responsive exacta (vertical y horizontal): **Zona Principal** (izquierda en horizontal / superior en vertical) con carátula redondeada y transición suave, título/artista, barra de progreso interactiva con `FontFeature.tabularFigures()`, controles ergonómicos a una mano y volumen rápido; **Columna Derecha / Sección Inferior** con **Letra de la canción** justo encima de la **Cola de reproducción** (resaltando y desplazando suavemente la línea sincronizada activa si hay letra, o cediendo espacio a la cola en estado discreto compacto si no existe).
+   - Sin condiciones de carrera (`_stateEpoch`, actualizaciones optimistas con rollback, polling cada `1.8s` + interpolación local cada `1s`, pausa en segundo plano y limpieza en `dispose()`).
+
+### 14.2 Sistema Global de Animaciones Cómodas y Sutiles (`motion_spec.dart`, `app_motion.dart`)
+- Creado `AppMotionSpec` (puro Dart) y `AppMotion` / `AppPageRoute` / `SubtleTapScale` / `SmoothStateSwitcher` en `mobile/lib/ui/utils/app_motion.dart`:
+  - Duraciones anti-mareo: `160ms` (micro), `240ms` (estado/contenido), `280ms` (navegación, `220ms` regreso) con `Curves.easeOutCubic` / `Curves.easeInOutCubic` y micro-desplazamiento de `0.03`.
+  - Respeto estricto a accesibilidad mediante `MediaQuery.maybeDisableAnimationsOf(context) ?? false`.
+- Sustituidos todos los `MaterialPageRoute` de la app por `AppPageRoute` (`deck_screen.dart`, `hosts_manager_screen.dart`, `scanner_screen.dart`, `system_monitor_screen.dart`) y aplicadas micro-animaciones coherentes en `deck_button.dart`, `spotify_screen.dart`, `discord_screen.dart`, `apps_screen.dart` y `system_monitor_screen.dart`.
+- Intactas sin animaciones las superficies de latencia crítica (`screen_viewer_screen.dart`, `camera_viewer_screen.dart` e `input_pad_screen.dart`).
+
+### 14.3 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
+- **Tests añadidos:** [test_spotify_controller.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_spotify_controller.py) (+11 tests Python cubriendo whitelist/rangos, DPAPI+redacción, `SPOTIFY_STATUS`+cola+caché `LRCLIB`, fallback multimedia Win32, flujo OAuth2 loopback real, enrutamiento Zero-Trust en `CommandDispatcher` y modal Tkinter) y [spotify_and_motion_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/spotify_and_motion_test.dart) (+5 tests Dart cubriendo modelos de Spotify y `AppMotionSpec` con `disableAnimations`).
+- **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
+  - `py_compile`: **68/68 módulos Python compilados sin errores**.
+  - Auditoría AST Zero-Trust / Flutter 3.19 / Contratos: **29/29 comandos alineados, 0 `shell=True`, 0 `os.system()`, 0 `TODO`, 0 `MaterialPageRoute(` y 0 violaciones**.
+  - `pytest tests -v`: **169/169 tests en verde**.
+  - Parseo AST Dart (`dart format --output=none` sobre **48 archivos**), `dart analyze` (**0 issues**) y **11 suites en `mobile/test/`**: **60/60 tests en verde**.
+  - Modificaciones realizadas durante la Vuelta 1: **0 líneas**.
+- **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
+  - Re-ejecución íntegra de `py_compile` (**68/68 OK**), auditoría AST/Zero-Trust/Flutter 3.19 (**0 violaciones**), `pytest tests -v` (**169/169 passed**), parseo AST Dart (**48/48 OK**), `dart analyze` (**0 issues**) y 11 suites de `mobile/test/` (**60/60 passed**).
+  - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
+
+
 
 
 

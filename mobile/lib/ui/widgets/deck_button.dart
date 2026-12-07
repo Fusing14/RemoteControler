@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../utils/app_motion.dart';
+
 /// Botón táctil reactivo estilo Stream Deck con microanimación de escala y vibración háptica.
 class DeckButton extends StatefulWidget {
   final String label;
@@ -60,6 +62,8 @@ class _DeckButtonState extends State<DeckButton> {
   Widget build(BuildContext context) {
     final effectiveColor =
         _isError ? const Color(0xFFEF4444) : widget.accentColor;
+    final microDur = AppMotion.duration(context, AppMotion.micro);
+    final stateDur = AppMotion.duration(context, AppMotion.state);
 
     return GestureDetector(
       onTapDown: (_) => setState(() => _isPressed = true),
@@ -67,10 +71,16 @@ class _DeckButtonState extends State<DeckButton> {
       onTapCancel: () => setState(() => _isPressed = false),
       onTap: _handleTap,
       child: AnimatedScale(
-        scale: _isPressed ? 0.94 : 1.0,
-        duration: const Duration(milliseconds: 100),
-        curve: Curves.easeOutCubic,
-        child: Container(
+        scale: AppMotion.pressScale(
+          context,
+          pressed: _isPressed,
+          activeScale: AppMotionSpec.pressedScaleDeck,
+        ),
+        duration: microDur,
+        curve: AppMotion.standardCurve,
+        child: AnimatedContainer(
+          duration: microDur,
+          curve: AppMotion.standardCurve,
           decoration: BoxDecoration(
             color: const Color(0xFF161821),
             borderRadius: BorderRadius.circular(18),
@@ -120,9 +130,14 @@ class _DeckButtonState extends State<DeckButton> {
                           // Icono o Spinner de ejecución
                           Center(
                             child: AnimatedSwitcher(
-                              duration: const Duration(milliseconds: 200),
+                              duration: stateDur,
+                              switchInCurve: AppMotion.standardCurve,
+                              switchOutCurve: AppMotion.smoothCurve,
+                              transitionBuilder:
+                                  AppMotion.fadeTransitionBuilder,
                               child: _isLoading
                                   ? SizedBox(
+                                      key: const ValueKey('deck_btn_loading'),
                                       width: iconSize,
                                       height: iconSize,
                                       child: CircularProgressIndicator(
@@ -134,6 +149,7 @@ class _DeckButtonState extends State<DeckButton> {
                                     )
                                   : Icon(
                                       widget.icon,
+                                      key: ValueKey(widget.icon.codePoint),
                                       size: iconSize,
                                       color: effectiveColor,
                                     ),

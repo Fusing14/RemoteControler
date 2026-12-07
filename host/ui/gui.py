@@ -36,6 +36,15 @@ from host.engine.handlers.discord_rpc import (
     has_discord_rpc_credentials,
     set_discord_rpc_credentials,
 )
+from host.engine.handlers.spotify_controller import (
+    SPOTIFY_DEFAULT_REDIRECT_URI,
+    authorize_spotify_oauth2,
+    clear_spotify_credentials,
+    get_spotify_credentials,
+    get_spotify_status,
+    has_spotify_credentials,
+    set_spotify_credentials,
+)
 from host.engine.handlers.unlock import (
     has_unlock_pin,
     set_unlock_pin,
@@ -100,8 +109,8 @@ class HostDashboardApp:
 
     def _setup_window(self) -> None:
         self.root.title("RemoteControler - Panel de Control Host")
-        self.root.geometry("760x780")
-        self.root.minsize(720, 700)
+        self.root.geometry("760x810")
+        self.root.minsize(720, 740)
         self.root.configure(bg=BG_COLOR)
 
         # Configurar estilos ttk oscuros
@@ -232,6 +241,17 @@ class HostDashboardApp:
         self.lbl_discord_status.grid(row=4, column=1, sticky="w", padx=10, pady=2)
         self._update_discord_status_label()
 
+        ttk.Label(info_grid, text="Spotify API:", style="CardMuted.TLabel").grid(row=5, column=0, sticky="w", pady=2)
+        self.lbl_spotify_status = tk.Label(
+            info_grid,
+            text="Comprobando...",
+            fg=TEXT_SECONDARY,
+            bg=CARD_BG,
+            font=("Segoe UI", 9, "bold"),
+        )
+        self.lbl_spotify_status.grid(row=5, column=1, sticky="w", padx=10, pady=2)
+        self._update_spotify_status_label()
+
         # Botonera de acciones de servidor
         btn_row = ttk.Frame(server_card, style="Card.TFrame")
         btn_row.pack(fill="x", padx=14, pady=(0, 6))
@@ -334,6 +354,22 @@ class HostDashboardApp:
             cursor="hand2",
         )
         btn_discord_check.pack(side="left", padx=(0, 6))
+
+        btn_spotify = tk.Button(
+            btn_row_secondary,
+            text="Configurar Spotify",
+            command=self._show_spotify_dialog,
+            bg="#1DB954",
+            fg="#09130D",
+            activebackground="#1AA34A",
+            activeforeground="#09130D",
+            font=("Segoe UI", 9, "bold"),
+            relief="flat",
+            padx=10,
+            pady=5,
+            cursor="hand2",
+        )
+        btn_spotify.pack(side="left", padx=(0, 6))
 
         if not self.is_admin:
             self.btn_elevate = tk.Button(
@@ -850,6 +886,395 @@ class HostDashboardApp:
             messagebox.showerror(
                 "Error en Discord RPC",
                 f"No se pudo abrir la configuración de Discord RPC:\n{exc}",
+                parent=self.root,
+            )
+            return None
+
+    def _update_spotify_status_label(self) -> None:
+        """Consulta el estado real de Spotify API en segundo plano sin bloquear la GUI."""
+        def _probe():
+            try:
+                st = get_spotify_status()
+                if st.get("connected"):
+                    dev = st.get("device_name")
+                    text = f"Conectado (API Viva • {dev})" if dev else "Conectado (API Viva)"
+                    color = COLOR_SUCCESS
+                elif st.get("configured"):
+                    text = "Configurado (Falta autorizar / reconectar)"
+                    color = COLOR_WARNING
+                else:
+                    text = "Sin configurar (Modo Básico)"
+                    color = TEXT_SECONDARY
+            except Exception:
+                text = "Sin configurar (Modo Básico)"
+                color = TEXT_SECONDARY
+
+            def _apply():
+                try:
+                    if self.root.winfo_exists():
+                        self.lbl_spotify_status.config(text=text, fg=color)
+                except Exception:
+                    pass
+
+            try:
+                self.root.after(0, _apply)
+            except Exception:
+                pass
+
+        threading.Thread(target=_probe, daemon=True).start()
+
+    def _show_spotify_dialog(self) -> Optional[tk.Toplevel]:
+        """Diálogo modal para configurar, cifrar en DPAPI y autorizar Spotify Web API."""
+        try:
+            try:
+                existing = get_spotify_credentials() or {}
+            except Exception as cred_err:
+                logger.warning("No se pudieron leer credenciales previas de Spotify: %s", cred_err)
+                existing = {}
+
+            dlg = tk.Toplevel(self.root)
+            dlg.title("Configuración de Spotify API (DPAPI)")
+            dlg.geometry("540x460")
+            dlg.minsize(510, 440)
+            dlg.configure(bg=CARD_BG)
+            dlg.transient(self.root)
+            dlg.grab_set()
+
+            content = tk.Frame(dlg, bg=CARD_BG)
+            content.pack(fill="both", expand=True, padx=20, pady=16)
+
+            tk.Label(
+                content,
+                text="Enlace Spotify Web API",
+                font=("Segoe UI", 12, "bold"),
+                fg=TEXT_PRIMARY,
+                bg=CARD_BG,
+            ).pack(anchor="w", pady=(0, 4))
+
+            tk.Label(
+                content,
+                text=(
+                    "Crea una app en developer.spotify.com/dashboard,\n"
+                    f"añade Redirect URI {SPOTIFY_DEFAULT_REDIRECT_URI} y pega tu Client ID y Client Secret.\n"
+                    "Todo se cifra localmente con Windows DPAPI y el token se renueva silenciosamente."
+                ),
+                font=("Segoe UI", 9),
+                fg=TEXT_SECONDARY,
+                bg=CARD_BG,
+                justify="left",
+                wraplength=470,
+            ).pack(anchor="w", pady=(0, 12))
+
+            # Campo Client ID
+            tk.Label(
+                content,
+                text="Client ID:",
+                font=("Segoe UI", 9, "bold"),
+                fg=TEXT_PRIMARY,
+                bg=CARD_BG,
+            ).pack(anchor="w", pady=(2, 2))
+            entry_id = tk.Entry(
+                content,
+                font=("Consolas", 10),
+                bg="#0F1117",
+                fg=TEXT_PRIMARY,
+                insertbackground=TEXT_PRIMARY,
+                relief="flat",
+                highlightthickness=1,
+                highlightbackground=CARD_BORDER,
+                highlightcolor="#1DB954",
+            )
+            entry_id.pack(fill="x", ipady=5, pady=(0, 10))
+            if existing.get("client_id"):
+                entry_id.insert(0, str(existing["client_id"]))
+
+            # Campo Client Secret (show="*" + botón Ver/Ocultar)
+            tk.Label(
+                content,
+                text="Client Secret:",
+                font=("Segoe UI", 9, "bold"),
+                fg=TEXT_PRIMARY,
+                bg=CARD_BG,
+            ).pack(anchor="w", pady=(2, 2))
+            secret_row = tk.Frame(content, bg=CARD_BG)
+            secret_row.pack(fill="x", pady=(0, 10))
+
+            entry_secret = tk.Entry(
+                secret_row,
+                show="*",
+                font=("Consolas", 10),
+                bg="#0F1117",
+                fg=TEXT_PRIMARY,
+                insertbackground=TEXT_PRIMARY,
+                relief="flat",
+                highlightthickness=1,
+                highlightbackground=CARD_BORDER,
+                highlightcolor="#1DB954",
+            )
+            entry_secret.pack(side="left", fill="x", expand=True, ipady=5)
+            if existing.get("client_secret"):
+                entry_secret.insert(0, str(existing["client_secret"]))
+
+            secret_visible = {"shown": False}
+
+            def _toggle_secret_visibility() -> None:
+                secret_visible["shown"] = not secret_visible["shown"]
+                entry_secret.config(show="" if secret_visible["shown"] else "*")
+                btn_toggle_secret.config(text="Ocultar" if secret_visible["shown"] else "Ver")
+
+            btn_toggle_secret = tk.Button(
+                secret_row,
+                text="Ver",
+                command=_toggle_secret_visibility,
+                bg="#1E2230",
+                fg=TEXT_SECONDARY,
+                activebackground="#2A3144",
+                activeforeground=TEXT_PRIMARY,
+                font=("Segoe UI", 9),
+                relief="flat",
+                padx=10,
+                pady=4,
+                cursor="hand2",
+            )
+            btn_toggle_secret.pack(side="right", padx=(8, 0))
+
+            # Campo Redirect URI
+            tk.Label(
+                content,
+                text="Redirect URI:",
+                font=("Segoe UI", 9, "bold"),
+                fg=TEXT_PRIMARY,
+                bg=CARD_BG,
+            ).pack(anchor="w", pady=(2, 2))
+            entry_redirect = tk.Entry(
+                content,
+                font=("Consolas", 10),
+                bg="#0F1117",
+                fg=TEXT_PRIMARY,
+                insertbackground=TEXT_PRIMARY,
+                relief="flat",
+                highlightthickness=1,
+                highlightbackground=CARD_BORDER,
+                highlightcolor="#1DB954",
+            )
+            entry_redirect.pack(fill="x", ipady=5, pady=(0, 12))
+            entry_redirect.insert(0, str(existing.get("redirect_uri") or SPOTIFY_DEFAULT_REDIRECT_URI))
+
+            # Área de estado dentro del modal
+            status_frame = tk.Frame(
+                content,
+                bg="#0F1117",
+                highlightbackground=CARD_BORDER,
+                highlightthickness=1,
+            )
+            status_frame.pack(fill="x", pady=(0, 14))
+
+            has_tokens = bool(existing.get("access_token") or existing.get("refresh_token"))
+            has_creds = bool(existing.get("client_id"))
+            if has_tokens:
+                initial_status = "Estado: Spotify autorizado con tokens cifrados en Windows DPAPI."
+                initial_color = COLOR_SUCCESS
+            elif has_creds:
+                initial_status = "Estado: Credenciales guardadas en DPAPI. Falta pulsar 'Autorizar con Spotify'."
+                initial_color = COLOR_WARNING
+            else:
+                initial_status = "Estado: Sin configurar (operando en modo básico multimedia)."
+                initial_color = TEXT_SECONDARY
+
+            lbl_dlg_status = tk.Label(
+                status_frame,
+                text=initial_status,
+                font=("Segoe UI", 9, "bold"),
+                fg=initial_color,
+                bg="#0F1117",
+                justify="left",
+                wraplength=455,
+                anchor="w",
+            )
+            lbl_dlg_status.pack(fill="x", padx=10, pady=8)
+
+            def _set_modal_status(msg: str, color: str) -> None:
+                try:
+                    if dlg.winfo_exists():
+                        lbl_dlg_status.config(text=msg, fg=color)
+                except Exception:
+                    pass
+
+            btn_box = tk.Frame(content, bg=CARD_BG)
+            btn_box.pack(fill="x", pady=(2, 0))
+
+            def _save_only() -> None:
+                try:
+                    cid = entry_id.get().strip()
+                    csec = entry_secret.get().strip() or None
+                    redirect = entry_redirect.get().strip() or SPOTIFY_DEFAULT_REDIRECT_URI
+                    if not cid:
+                        _set_modal_status("Error: El campo Client ID no puede estar vacío.", COLOR_DANGER)
+                        return
+                    set_spotify_credentials(
+                        client_id=cid,
+                        client_secret=csec,
+                        redirect_uri=redirect,
+                    )
+                    self._update_spotify_status_label()
+                    _set_modal_status(
+                        "Credenciales de Spotify cifradas y guardadas en Windows DPAPI.",
+                        COLOR_SUCCESS,
+                    )
+                except Exception as exc:
+                    logger.error("Error guardando credenciales de Spotify: %s", exc, exc_info=True)
+                    _set_modal_status(f"Error al guardar: {exc}", COLOR_DANGER)
+
+            def _save_and_authorize() -> None:
+                try:
+                    cid = entry_id.get().strip()
+                    csec = entry_secret.get().strip()
+                    redirect = entry_redirect.get().strip() or SPOTIFY_DEFAULT_REDIRECT_URI
+                    if not cid or not csec:
+                        _set_modal_status(
+                            "Introduce Client ID y Client Secret para autorizar con Spotify.",
+                            COLOR_WARNING,
+                        )
+                        return
+
+                    btn_auth.config(state="disabled", text="Autorizando...")
+                    btn_save.config(state="disabled")
+                    _set_modal_status(
+                        "Abriendo navegador para autorizar Spotify (escuchando en 127.0.0.1)...",
+                        COLOR_WARNING,
+                    )
+
+                    def _run_auth() -> None:
+                        try:
+                            res = authorize_spotify_oauth2(
+                                client_id=cid,
+                                client_secret=csec,
+                                redirect_uri=redirect,
+                                timeout_seconds=90.0,
+                                open_browser=True,
+                            )
+                            dname = res.get("display_name", "Usuario Spotify")
+
+                            def _on_ok() -> None:
+                                self._update_spotify_status_label()
+                                if dlg.winfo_exists():
+                                    btn_auth.config(state="normal", text="Autorizar con Spotify")
+                                    btn_save.config(state="normal")
+                                    _set_modal_status(
+                                        f"Conectado y autorizado como {dname}. Tokens cifrados en DPAPI.",
+                                        COLOR_SUCCESS,
+                                    )
+
+                            self.root.after(0, _on_ok)
+                        except Exception as exc:
+                            logger.error("Error autorizando Spotify OAuth2: %s", exc, exc_info=True)
+                            err_txt = str(exc)
+
+                            def _on_err() -> None:
+                                self._update_spotify_status_label()
+                                if dlg.winfo_exists():
+                                    btn_auth.config(state="normal", text="Autorizar con Spotify")
+                                    btn_save.config(state="normal")
+                                    _set_modal_status(f"Error de autorización: {err_txt}", COLOR_DANGER)
+
+                            self.root.after(0, _on_err)
+
+                    threading.Thread(target=_run_auth, daemon=True).start()
+                except Exception as exc:
+                    logger.error("Error iniciando autorización de Spotify: %s", exc, exc_info=True)
+                    _set_modal_status(f"Error iniciando autorización: {exc}", COLOR_DANGER)
+
+            def _remove_creds() -> None:
+                try:
+                    if not has_spotify_credentials():
+                        _set_modal_status("No hay credenciales de Spotify guardadas para eliminar.", TEXT_SECONDARY)
+                        return
+                    if messagebox.askyesno(
+                        "Eliminar credenciales",
+                        "¿Deseas eliminar las credenciales de Spotify cifradas en DPAPI?",
+                        parent=dlg,
+                    ):
+                        clear_spotify_credentials()
+                        entry_id.delete(0, tk.END)
+                        entry_secret.delete(0, tk.END)
+                        entry_redirect.delete(0, tk.END)
+                        entry_redirect.insert(0, SPOTIFY_DEFAULT_REDIRECT_URI)
+                        self._update_spotify_status_label()
+                        _set_modal_status("Credenciales de Spotify eliminadas de forma segura.", COLOR_WARNING)
+                except Exception as exc:
+                    logger.error("Error eliminando credenciales de Spotify: %s", exc, exc_info=True)
+                    _set_modal_status(f"Error al eliminar credenciales: {exc}", COLOR_DANGER)
+
+            btn_save = tk.Button(
+                btn_box,
+                text="Guardar",
+                command=_save_only,
+                bg="#2E384D",
+                fg="#FFFFFF",
+                activebackground="#3D4B66",
+                activeforeground="#FFFFFF",
+                font=("Segoe UI", 9, "bold"),
+                relief="flat",
+                padx=12,
+                pady=6,
+                cursor="hand2",
+            )
+            btn_save.pack(side="left", padx=(0, 6))
+
+            btn_auth = tk.Button(
+                btn_box,
+                text="Autorizar con Spotify",
+                command=_save_and_authorize,
+                bg="#1DB954",
+                fg="#09130D",
+                activebackground="#1AA34A",
+                activeforeground="#09130D",
+                font=("Segoe UI", 9, "bold"),
+                relief="flat",
+                padx=12,
+                pady=6,
+                cursor="hand2",
+            )
+            btn_auth.pack(side="left", padx=(0, 6))
+
+            btn_del = tk.Button(
+                btn_box,
+                text="Eliminar credenciales",
+                command=_remove_creds,
+                bg="#7F1D1D",
+                fg="#FCA5A5",
+                activebackground="#991B1B",
+                activeforeground="#FFFFFF",
+                font=("Segoe UI", 9),
+                relief="flat",
+                padx=10,
+                pady=6,
+                cursor="hand2",
+            )
+            btn_del.pack(side="left")
+
+            btn_cancel = tk.Button(
+                btn_box,
+                text="Cerrar",
+                command=dlg.destroy,
+                bg="#1E2230",
+                fg=TEXT_SECONDARY,
+                activebackground="#2A3144",
+                activeforeground=TEXT_PRIMARY,
+                font=("Segoe UI", 9),
+                relief="flat",
+                padx=10,
+                pady=6,
+                cursor="hand2",
+            )
+            btn_cancel.pack(side="right")
+
+            return dlg
+        except Exception as exc:
+            logger.error("Error construyendo diálogo de Spotify: %s", exc, exc_info=True)
+            messagebox.showerror(
+                "Error en Spotify API",
+                f"No se pudo abrir la configuración de Spotify:\n{exc}",
                 parent=self.root,
             )
             return None

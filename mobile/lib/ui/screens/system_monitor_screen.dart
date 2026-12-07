@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../../crypto/key_manager.dart';
 import '../../protocol/remote_models.dart';
 import '../../transport/control_client.dart';
+import '../utils/app_motion.dart';
 import '../widgets/app_background.dart';
 import 'apps_screen.dart';
 
@@ -161,7 +162,7 @@ class _SystemMonitorScreenState extends State<SystemMonitorScreen>
   void _openProcessesTab() {
     HapticFeedback.lightImpact();
     Navigator.of(context).push(
-      MaterialPageRoute(
+      AppPageRoute(
         builder: (_) => AppsScreen(
           controlClient: widget.controlClient,
           storage: widget.storage,
@@ -193,7 +194,9 @@ class _SystemMonitorScreenState extends State<SystemMonitorScreen>
               toolbarHeight: isLandscape ? 42 : 52,
               title: Row(
                 children: [
-                  Container(
+                  AnimatedContainer(
+                    duration: AppMotion.duration(context, AppMotion.state),
+                    curve: AppMotion.standardCurve,
                     width: 8,
                     height: 8,
                     decoration: BoxDecoration(
@@ -229,11 +232,17 @@ class _SystemMonitorScreenState extends State<SystemMonitorScreen>
               ),
               actions: [
                 IconButton(
-                  icon: Icon(
-                    _isPolling ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                    color: _isPolling
-                        ? const Color(0xFFF59E0B)
-                        : const Color(0xFF10B981),
+                  icon: SmoothStateSwitcher(
+                    duration: AppMotion.micro,
+                    child: Icon(
+                      _isPolling
+                          ? Icons.pause_rounded
+                          : Icons.play_arrow_rounded,
+                      key: ValueKey(_isPolling),
+                      color: _isPolling
+                          ? const Color(0xFFF59E0B)
+                          : const Color(0xFF10B981),
+                    ),
                   ),
                   tooltip: _isPolling ? 'Pausar lectura' : 'Reanudar lectura',
                   onPressed: _togglePolling,
@@ -521,7 +530,9 @@ class _SystemMonitorScreenState extends State<SystemMonitorScreen>
     required bool compact,
   }) {
     final gaugeSize = compact ? 64.0 : 78.0;
-    return Container(
+    return AnimatedContainer(
+      duration: AppMotion.duration(context, AppMotion.state),
+      curve: AppMotion.standardCurve,
       padding: EdgeInsets.symmetric(
         horizontal: compact ? 8 : 10,
         vertical: compact ? 8 : 12,
@@ -845,55 +856,53 @@ class _SystemMonitorScreenState extends State<SystemMonitorScreen>
   }
 
   Widget _buildProcessesBentoCard({bool compact = false}) {
-    return Material(
-      color: const Color(0xFF6366F1).withOpacity(0.16),
-      borderRadius: BorderRadius.circular(16),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        onTap: _openProcessesTab,
-        child: Container(
-          padding: EdgeInsets.all(compact ? 10 : 12),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: const Color(0xFF6366F1).withOpacity(0.45),
-              width: 1.2,
+    return SubtleTapScale(
+      onTap: _openProcessesTab,
+      child: AnimatedContainer(
+        duration: AppMotion.duration(context, AppMotion.micro),
+        curve: AppMotion.standardCurve,
+        padding: EdgeInsets.all(compact ? 10 : 12),
+        decoration: BoxDecoration(
+          color: const Color(0xFF6366F1).withOpacity(0.16),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: const Color(0xFF6366F1).withOpacity(0.45),
+            width: 1.2,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Row(
+              children: [
+                Icon(Icons.memory_rounded,
+                    color: Color(0xFF818CF8), size: 18),
+                Spacer(),
+                Icon(Icons.arrow_forward_ios_rounded,
+                    color: Color(0xFF818CF8), size: 13),
+              ],
             ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Row(
-                children: [
-                  Icon(Icons.memory_rounded,
-                      color: Color(0xFF818CF8), size: 18),
-                  Spacer(),
-                  Icon(Icons.arrow_forward_ios_rounded,
-                      color: Color(0xFF818CF8), size: 13),
-                ],
+            const SizedBox(height: 6),
+            Text(
+              'Procesos',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: compact ? 14 : 16,
+                fontWeight: FontWeight.w800,
               ),
-              const SizedBox(height: 6),
-              Text(
-                'Procesos',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: compact ? 14 : 16,
-                  fontWeight: FontWeight.w800,
-                ),
+            ),
+            const SizedBox(height: 2),
+            const Text(
+              'Ver y cerrar apps',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: Color(0xFFC7D2FE),
+                fontSize: 11,
               ),
-              const SizedBox(height: 2),
-              const Text(
-                'Ver y cerrar apps',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: Color(0xFFC7D2FE),
-                  fontSize: 11,
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

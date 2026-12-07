@@ -5,6 +5,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../../crypto/key_manager.dart';
 import '../../services/pairing_client.dart';
+import '../utils/app_motion.dart';
 import 'deck_screen.dart';
 
 /// Pantalla de emparejamiento con visor de cámara para escanear el código QR del Host.
@@ -65,7 +66,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
         if (!mounted) return;
 
         Navigator.of(context).pushReplacement(
-          MaterialPageRoute(
+          AppPageRoute(
             builder: (_) => DeckScreen(
               hostEndpoint: pairedEndpoint,
               keyManager: initializedKeyManager,

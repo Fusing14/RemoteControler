@@ -29,7 +29,13 @@ SENSITIVE_FIELD_NAMES = frozenset({
     "token",
     "access_token",
     "refresh_token",
+    "spotify_token",
+    "spotify_access_token",
+    "spotify_refresh_token",
+    "spotify_client_secret",
     "client_secret",
+    "authorization",
+    "bearer",
     "private_key",
     "host_private_key_der_hex",
     "secret",
@@ -39,9 +45,11 @@ SENSITIVE_FIELD_NAMES = frozenset({
 
 # Expresiones regulares para redactar secretos accidentales en cadenas de texto libre
 _SECRET_PATTERNS = [
-    re.compile(r'(?i)("?(?:password|pin|pairing_token|access_token|refresh_token|client_secret|private_key|secret)"?\s*[:=]\s*)"[^"]*"'),
-    re.compile(r"(?i)('?(?:password|pin|pairing_token|access_token|refresh_token|client_secret|private_key|secret)'?\s*[:=]\s*)'[^']*'"),
-    re.compile(r"(?i)(\b(?:password|pin|pairing_token|access_token|refresh_token|client_secret|secret)\s*=\s*)[^\s,;)]+"),
+    re.compile(r'(?i)("?(?:password|pin|pairing_token|access_token|refresh_token|spotify_access_token|spotify_refresh_token|spotify_client_secret|spotify_token|client_secret|private_key|secret)"?\s*[:=]\s*)"[^"]*"'),
+    re.compile(r"(?i)('?(?:password|pin|pairing_token|access_token|refresh_token|spotify_access_token|spotify_refresh_token|spotify_client_secret|spotify_token|client_secret|private_key|secret)'?\s*[:=]\s*)'[^']*'"),
+    re.compile(r"(?i)(\b(?:password|pin|pairing_token|access_token|refresh_token|spotify_access_token|spotify_refresh_token|spotify_client_secret|spotify_token|client_secret|secret)\s*=\s*)[^\s,;)]+"),
+    re.compile(r"(?i)(\bBearer\s+)[A-Za-z0-9\-._~+/]+=*"),
+    re.compile(r"(?i)(\bBasic\s+)[A-Za-z0-9+/]+=*"),
 ]
 
 
@@ -61,7 +69,9 @@ def redact_sensitive_dict(data: Any) -> Any:
         sanitized = {}
         for k, v in data.items():
             key_lower = str(k).strip().lower()
-            if key_lower in SENSITIVE_FIELD_NAMES or any(s in key_lower for s in ("password", "secret", "private_key", "pairing_token")):
+            if key_lower in SENSITIVE_FIELD_NAMES or any(
+                s in key_lower for s in ("password", "secret", "private_key", "pairing_token", "access_token", "refresh_token", "spotify_token")
+            ):
                 sanitized[k] = "***REDACTED***"
             else:
                 sanitized[k] = redact_sensitive_dict(v)

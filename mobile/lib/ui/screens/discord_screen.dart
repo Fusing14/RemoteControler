@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import '../../protocol/remote_models.dart';
 import '../../transport/control_client.dart';
+import '../utils/app_motion.dart';
 import '../widgets/app_background.dart';
 import '../widgets/brand_icon.dart';
 
@@ -327,7 +328,9 @@ class _DiscordScreenState extends State<DiscordScreen>
       text = 'Cerrado';
     }
 
-    return Container(
+    return AnimatedContainer(
+      duration: AppMotion.duration(context, AppMotion.state),
+      curve: AppMotion.standardCurve,
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
         color: color.withOpacity(0.16),
@@ -337,18 +340,23 @@ class _DiscordScreenState extends State<DiscordScreen>
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
+          AnimatedContainer(
+            duration: AppMotion.duration(context, AppMotion.state),
+            curve: AppMotion.standardCurve,
             width: 6,
             height: 6,
             decoration: BoxDecoration(color: color, shape: BoxShape.circle),
           ),
           const SizedBox(width: 5),
-          Text(
-            text,
-            style: TextStyle(
-              color: color,
-              fontSize: 10.5,
-              fontWeight: FontWeight.w800,
+          SmoothStateSwitcher(
+            child: Text(
+              text,
+              key: ValueKey(text),
+              style: TextStyle(
+                color: color,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w800,
+              ),
             ),
           ),
         ],
@@ -1076,37 +1084,46 @@ class _DiscordScreenState extends State<DiscordScreen>
         ? activeColor.withOpacity(0.24)
         : const Color(0xFF1A1F30).withOpacity(0.95);
 
-    return Material(
-      color: bg,
-      borderRadius: BorderRadius.circular(14),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: enabled ? onTap : null,
-        child: Container(
-          height: expandHeight ? null : 64,
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: enabled
-                  ? color.withOpacity(active ? 0.85 : 0.4)
-                  : const Color(0xFF232A3E),
-              width: active ? 1.6 : 1.1,
-            ),
+    return SubtleTapScale(
+      enabled: enabled,
+      onTap: enabled ? onTap : null,
+      child: AnimatedContainer(
+        duration: AppMotion.duration(context, AppMotion.micro),
+        curve: AppMotion.standardCurve,
+        height: expandHeight ? null : 64,
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: enabled
+                ? color.withOpacity(active ? 0.85 : 0.4)
+                : const Color(0xFF232A3E),
+            width: active ? 1.6 : 1.1,
           ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            SmoothStateSwitcher(
+              duration: AppMotion.micro,
+              child: Icon(
                 icon,
-                color: enabled ? (active ? activeColor : Colors.white) : Colors.white30,
+                key: ValueKey('${icon.codePoint}_$active'),
+                color: enabled
+                    ? (active ? activeColor : Colors.white)
+                    : Colors.white30,
                 size: 24,
               ),
-              const SizedBox(width: 8),
-              Flexible(
+            ),
+            const SizedBox(width: 8),
+            Flexible(
+              child: SmoothStateSwitcher(
+                duration: AppMotion.micro,
                 child: Text(
                   label,
+                  key: ValueKey(label),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -1116,8 +1133,8 @@ class _DiscordScreenState extends State<DiscordScreen>
                   ),
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
