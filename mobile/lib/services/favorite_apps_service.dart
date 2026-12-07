@@ -379,6 +379,53 @@ class FavoriteAppsService {
     }
   }
 
+  /// Reordena persistentemente los accesos rápidos del `hostId` moviendo
+  /// el elemento de `oldIndex` a `newIndex`.
+  Future<List<FavoriteApp>> reorderFavorites(
+    String hostId,
+    int oldIndex,
+    int newIndex,
+  ) async {
+    final map = await _readAllMap();
+    final key = _normalizeHostKey(hostId);
+    final list = List<FavoriteApp>.from(map[key] ?? const []);
+    if (list.length < 2) {
+      return List<FavoriteApp>.unmodifiable(list);
+    }
+    if (oldIndex < 0 || oldIndex >= list.length) {
+      throw RangeError.index(oldIndex, list, 'oldIndex');
+    }
+    final targetIndex = newIndex.clamp(0, list.length - 1);
+    if (oldIndex == targetIndex) {
+      return List<FavoriteApp>.unmodifiable(list);
+    }
+
+    final moved = list.removeAt(oldIndex);
+    list.insert(targetIndex, moved);
+    map[key] = list;
+    await _writeAllMap(map);
+    return List<FavoriteApp>.unmodifiable(list);
+  }
+
+  /// Guarda explícitamente el orden de la lista de favoritos de un `hostId`.
+  Future<List<FavoriteApp>> saveFavoritesOrder(
+    String hostId,
+    List<FavoriteApp> ordered,
+  ) async {
+    final map = await _readAllMap();
+    final key = _normalizeHostKey(hostId);
+    final seen = <String>{};
+    final cleaned = <FavoriteApp>[];
+    for (final item in ordered) {
+      if (seen.add(item.uniqueKey)) {
+        cleaned.add(item);
+      }
+    }
+    map[key] = cleaned;
+    await _writeAllMap(map);
+    return List<FavoriteApp>.unmodifiable(cleaned);
+  }
+
   int _findIndex(
     List<FavoriteApp> list, {
     String? appId,

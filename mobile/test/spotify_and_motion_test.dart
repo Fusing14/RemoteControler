@@ -24,6 +24,7 @@ void main() {
         'repeat_state': 'context',
         'volume_percent': 72,
         'device_name': 'PC Gaming',
+        'is_liked': true,
         'queue': [
           {
             'track_id': 'trk_02',
@@ -64,6 +65,7 @@ void main() {
       expect(snap.repeatState, equals('context'));
       expect(snap.volumePercent, equals(72));
       expect(snap.deviceName, equals('PC Gaming'));
+      expect(snap.isLiked, isTrue);
 
       expect(snap.queue.length, equals(2));
       expect(snap.queue[0].title, equals('Instant Crush'));
@@ -74,6 +76,9 @@ void main() {
       expect(snap.lyrics.available, isTrue);
       expect(snap.lyrics.synced, isTrue);
       expect(snap.lyrics.activeLineIndex(5000), equals(-1));
+      // Con compensación de latencia por defecto (250ms), 44800ms ya selecciona la línea de 45000ms
+      expect(snap.lyrics.activeLineIndex(44800), equals(1));
+      expect(snap.lyrics.activeLineIndex(44800, leadMs: 0), equals(0));
       expect(snap.lyrics.activeLineIndex(48000), equals(1));
       expect(snap.lyrics.activeLineIndex(90000), equals(2));
     });
@@ -132,11 +137,14 @@ void main() {
         shuffleState: true,
         repeatState: 'track',
         volumePercent: 120, // Debe acotarse a 100
+        isLiked: true,
       );
       expect(updated.isPlaying, isTrue);
       expect(updated.shuffleState, isTrue);
       expect(updated.repeatState, equals('track'));
       expect(updated.volumePercent, equals(100));
+      expect(updated.isLiked, isTrue);
+      expect(SpotifyStatusSnapshot.allowedActions.contains('toggle_like'), isTrue);
     });
   });
 

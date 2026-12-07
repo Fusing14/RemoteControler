@@ -622,12 +622,14 @@ class SpotifyLyrics {
     );
   }
 
-  /// Devuelve el índice de la línea sincronizada activa para `progressMs`, o -1 si no aplica.
-  int activeLineIndex(int progressMs) {
+  /// Devuelve el índice de la línea sincronizada activa para `progressMs`,
+  /// aplicando una compensación ligera (`leadMs`, por defecto 250ms) por latencia de red.
+  int activeLineIndex(int progressMs, {int leadMs = 250}) {
     if (!available || !synced || lines.isEmpty) return -1;
+    final effectiveMs = progressMs + leadMs;
     var active = -1;
     for (var i = 0; i < lines.length; i++) {
-      if (lines[i].timeMs <= progressMs) {
+      if (lines[i].timeMs <= effectiveMs) {
         active = i;
       } else {
         break;
@@ -656,6 +658,7 @@ class SpotifyStatusSnapshot {
   final String repeatState;
   final int volumePercent;
   final String? deviceName;
+  final bool? isLiked;
   final List<SpotifyQueueItem> queue;
   final SpotifyLyrics lyrics;
   final String? setupHint;
@@ -678,6 +681,7 @@ class SpotifyStatusSnapshot {
     required this.repeatState,
     required this.volumePercent,
     this.deviceName,
+    this.isLiked,
     required this.queue,
     required this.lyrics,
     this.setupHint,
@@ -691,6 +695,7 @@ class SpotifyStatusSnapshot {
     'cycle_repeat',
     'seek',
     'set_volume',
+    'toggle_like',
   };
 
   static String nextRepeatState(String current) {
@@ -731,6 +736,8 @@ class SpotifyStatusSnapshot {
     String? repeatState,
     int? volumePercent,
     String? deviceName,
+    bool? isLiked,
+    bool clearIsLiked = false,
     List<SpotifyQueueItem>? queue,
     SpotifyLyrics? lyrics,
     String? setupHint,
@@ -753,6 +760,7 @@ class SpotifyStatusSnapshot {
       repeatState: repeatState ?? this.repeatState,
       volumePercent: (volumePercent ?? this.volumePercent).clamp(0, 100),
       deviceName: deviceName ?? this.deviceName,
+      isLiked: clearIsLiked ? null : (isLiked ?? this.isLiked),
       queue: queue ?? this.queue,
       lyrics: lyrics ?? this.lyrics,
       setupHint: setupHint ?? this.setupHint,
@@ -806,6 +814,7 @@ class SpotifyStatusSnapshot {
           ((data['volume_percent'] as num?)?.toInt() ?? 50).clamp(0, 100),
       deviceName:
           (rawDevice != null && rawDevice.isNotEmpty) ? rawDevice : null,
+      isLiked: data['is_liked'] is bool ? data['is_liked'] as bool : null,
       queue: rawQueue
           .whereType<Map<String, dynamic>>()
           .map(SpotifyQueueItem.fromMap)

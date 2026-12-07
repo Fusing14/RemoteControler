@@ -34,7 +34,14 @@ class TestSpotifyContractsAndWhitelist:
     """Verifica el esquema Pydantic y la lista blanca cerrada de `SPOTIFY_ACTION`."""
 
     def test_allowed_spotify_actions_accepted(self):
-        for act in ("play_pause", "next", "previous", "toggle_shuffle", "cycle_repeat"):
+        for act in (
+            "play_pause",
+            "next",
+            "previous",
+            "toggle_shuffle",
+            "cycle_repeat",
+            "toggle_like",
+        ):
             p = SpotifyActionPayload(action=act)
             assert p.action == act
 
@@ -184,6 +191,8 @@ class TestSpotifyStatusQueueLyricsAndFallback:
                 return True, raw_player, 200
             if endpoint_path == "/me/player/queue":
                 return True, raw_queue, 200
+            if endpoint_path == "/me/tracks/contains":
+                return True, [True], 200
             return False, None, 404
 
         fake_creds = {
@@ -210,8 +219,10 @@ class TestSpotifyStatusQueueLyricsAndFallback:
             assert status1["album_art_url"] == "https://i.scdn.co/image/large.jpg"
             assert status1["volume_percent"] == 68
             assert status1["device_name"] == "PC Escritorio"
-            assert len(status1["queue"]) == spotify_controller.MAX_QUEUE_ITEMS
+            assert status1["is_liked"] is True
+            assert len(status1["queue"]) == 15
             assert status1["queue"][0]["title"] == "Song 0"
+            assert status1["queue"][14]["title"] == "Song 14"
             assert status1["lyrics"]["available"] is True
             assert status1["lyrics"]["synced"] is True
             assert len(status1["lyrics"]["lines"]) == 3
@@ -221,6 +232,108 @@ class TestSpotifyStatusQueueLyricsAndFallback:
             assert status2["lyrics"]["available"] is True
             mock_lrc.assert_called_once()
 
+        spotify_controller.clear_lyrics_cache()
+
+    def test_lrc_multi_timestamp_and_offset_and_full_automatic_queue(self):
+        lrc = (
+            "[ti:Test]\n"
+            "[offset:200]\n"
+            "[01:00.00][00:10.50] Estribillo repetido\n"
+            "[00:30.250] Verso intermedio\n"
+        )
+        lines = spotify_controller.parse_lrc_lyrics(lrc)
+        assert len(lines) == 3
+        assert [line["time_ms"] for line in lines] == [10700, 30450, 60200]
+        assert lines[0]["text"] == "Estribillo repetido"
+        assert lines[2]["text"] == "Estribillo repetido"
+
+        # Cola mixta: manual + playlist automática sin imágenes + episodio + wrapped track
+        mixed_queue = {
+            "queue": [
+                {
+                    "id": "manual_1",
+                    "name": "Manual Track",
+                    "artists": [{"name": "Artist M"}],
+                    "album": {"name": "Album M", "images": [{"url": "https://i.scdn.co/image/m.jpg"}]},
+                    "duration_ms": 180000,
+                },
+                {
+                    "id": "auto_no_img",
+                    "name": "Auto Playlist Track",
+                    "artists": [{"name": "Artist A"}],
+                    "album": {"name": "No Images Album"},
+                    "duration_ms": 210000,
+                },
+                {
+                    "id": None,
+                    "name": "Local Or Radio Track",
+                    "artists": [{"name": "Radio Artist"}],
+                    "duration_ms": 195000,
+                },
+                {
+                    "track": {
+                        "id": "wrapped_1",
+                        "name": "Wrapped Track",
+                        "artists": [{"name": "Wrapped Artist"}],
+                        "duration_ms": 170000,
+                    }
+                },
+            ]
+        }
+        parsed_q = spotify_controller.parse_spotify_queue(mixed_queue, max_items=15)
+        assert len(parsed_q) == 4
+        assert [q["title"] for q in parsed_q] == [
+            "Manual Track",
+            "Auto Playlist Track",
+            "Local Or Radio Track",
+            "Wrapped Track",
+        ]
+        assert parsed_q[1]["album_art_url"] is None
+
+    def test_toggle_like_and_missing_scope_graceful_null(self):
+        spotify_controller.clear_lyrics_cache()
+        fake_creds = {
+            "client_id": "cid",
+            "client_secret": "sec",
+            "access_token": "tok",
+            "refresh_token": "ref",
+            "expires_at": time.time() + 3600,
+        }
+        # 1. Si el token antiguo no tiene user-library-read (403) -> devuelve None sin fallar
+        with patch.object(
+            spotify_controller,
+            "_spotify_api_call_with_refresh",
+            return_value=(False, None, 403),
+        ):
+            assert spotify_controller.fetch_track_liked_cached("trk_old_scope") is None
+
+        # 2. toggle_like alterna PUT (guardar) -> DELETE (quitar) y actualiza caché
+        spotify_controller.clear_lyrics_cache()
+        calls = []
+
+        def fake_like_api(method, endpoint_path, query=None, json_body=None, timeout_seconds=3.0):
+            calls.append((method, endpoint_path, query))
+            if endpoint_path == "/me/player":
+                return True, {"item": {"id": "trk_fav_1", "name": "Fav Song"}}, 200
+            if endpoint_path == "/me/tracks/contains":
+                return True, [False], 200
+            if endpoint_path == "/me/tracks" and method in ("PUT", "DELETE"):
+                return True, None, 200
+            return False, None, 404
+
+        with patch.object(spotify_controller, "get_spotify_credentials", return_value=fake_creds), \
+             patch.object(spotify_controller, "_spotify_api_call_with_refresh", side_effect=fake_like_api):
+            res_add = spotify_controller.execute_spotify_action("toggle_like")
+            assert res_add["is_liked"] is True
+            assert ("PUT", "/me/tracks", {"ids": "trk_fav_1"}) in calls
+
+            res_rem = spotify_controller.execute_spotify_action("toggle_like")
+            assert res_rem["is_liked"] is False
+            assert ("DELETE", "/me/tracks", {"ids": "trk_fav_1"}) in calls
+
+        # Verificar scopes OAuth2 de biblioteca incluidos
+        assert "user-library-read" in spotify_controller.SPOTIFY_SCOPES
+        assert "user-library-modify" in spotify_controller.SPOTIFY_SCOPES
         spotify_controller.clear_lyrics_cache()
 
     def test_lyrics_failure_never_blocks_status(self):

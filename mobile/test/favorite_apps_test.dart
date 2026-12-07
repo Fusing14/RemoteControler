@@ -150,5 +150,51 @@ void main() {
         );
       }
     });
+
+    test('Reordena accesos rápidos de forma persistente por hostId', () async {
+      await service.addFavorite(
+        'host-order',
+        const FavoriteApp(
+          appId: 'app_1',
+          name: 'Discord',
+          targetPath: r'C:\Apps\Discord.lnk',
+        ),
+      );
+      await service.addFavorite(
+        'host-order',
+        const FavoriteApp(
+          appId: 'app_2',
+          name: 'Spotify',
+          targetPath: r'shell:AppsFolder\SpotifyAB.SpotifyMusic!Spotify',
+        ),
+      );
+      await service.addFavoriteWeb(
+        'host-order',
+        name: 'YouTube',
+        url: 'youtube.com',
+      );
+
+      // Mover YouTube (índice 2) al principio (índice 0)
+      final reordered = await service.reorderFavorites('host-order', 2, 0);
+      expect(
+        reordered.map((e) => e.name).toList(),
+        equals(['YouTube', 'Discord', 'Spotify']),
+      );
+
+      // Recargar en una nueva instancia para confirmar persistencia real
+      final reloaded = FavoriteAppsService(storage: storage);
+      final persisted = await reloaded.getFavorites('host-order');
+      expect(
+        persisted.map((e) => e.name).toList(),
+        equals(['YouTube', 'Discord', 'Spotify']),
+      );
+
+      // Mover YouTube (0) al final (2)
+      final movedEnd = await reloaded.reorderFavorites('host-order', 0, 2);
+      expect(
+        movedEnd.map((e) => e.name).toList(),
+        equals(['Discord', 'Spotify', 'YouTube']),
+      );
+    });
   });
 }

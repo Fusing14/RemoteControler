@@ -8,6 +8,7 @@ import '../../protocol/envelope_builder.dart';
 import '../../protocol/remote_models.dart';
 import '../../crypto/key_manager.dart';
 import '../utils/app_motion.dart';
+import '../widgets/brand_icon.dart';
 import '../widgets/deck_button.dart';
 import '../widgets/app_background.dart';
 import '../widgets/standby_wrapper.dart';
@@ -15,7 +16,6 @@ import '../widgets/wallpaper_settings_sheet.dart';
 import 'scanner_screen.dart';
 import 'screen_viewer_screen.dart';
 import 'camera_viewer_screen.dart';
-import 'games_screen.dart';
 import 'apps_screen.dart';
 import 'audio_mixer_screen.dart';
 import 'input_pad_screen.dart';
@@ -590,142 +590,6 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
         },
       ),
     ).whenComplete(passwordController.dispose);
-  }
-
-  void _showOpenUrlDialog() {
-    final urlController = TextEditingController();
-
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF161A23),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Row(
-          children: [
-            Icon(Icons.open_in_browser_rounded,
-                color: Color(0xFF0EA5E9), size: 26),
-            SizedBox(width: 10),
-            Text(
-              'Abrir URL en el PC',
-              style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold),
-            ),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Escribe o pega un enlace para abrirlo inmediatamente en el navegador predeterminado de tu ordenador:',
-              style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
-            ),
-            const SizedBox(height: 14),
-            TextField(
-              controller: urlController,
-              keyboardType: TextInputType.url,
-              style: const TextStyle(color: Colors.white, fontSize: 14),
-              decoration: InputDecoration(
-                hintText: 'https://ejemplo.com',
-                hintStyle: const TextStyle(color: Colors.white30, fontSize: 14),
-                filled: true,
-                fillColor: const Color(0xFF0F1117),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide.none,
-                ),
-                suffixIcon: IconButton(
-                  icon: const Icon(Icons.paste_rounded,
-                      color: Color(0xFF0EA5E9), size: 20),
-                  tooltip: 'Pegar del portapapeles',
-                  onPressed: () async {
-                    final clip = await Clipboard.getData(Clipboard.kTextPlain);
-                    if (clip?.text != null && clip!.text!.isNotEmpty) {
-                      urlController.text = clip.text!.trim();
-                    }
-                  },
-                ),
-              ),
-            ),
-            const SizedBox(height: 14),
-            const Text(
-              'Accesos directos rápidos:',
-              style: TextStyle(
-                  color: Color(0xFF64748B),
-                  fontSize: 11,
-                  fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                _buildUrlShortcutChip(
-                    'YouTube', 'https://youtube.com', urlController),
-                _buildUrlShortcutChip(
-                    'GitHub', 'https://github.com', urlController),
-                _buildUrlShortcutChip(
-                    'Twitch', 'https://twitch.tv', urlController),
-                _buildUrlShortcutChip(
-                    'Google', 'https://google.com', urlController),
-                _buildUrlShortcutChip(
-                    'ChatGPT', 'https://chatgpt.com', urlController),
-              ],
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child:
-                const Text('Cancelar', style: TextStyle(color: Colors.white54)),
-          ),
-          ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF0EA5E9),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8)),
-            ),
-            icon:
-                const Icon(Icons.launch_rounded, size: 18, color: Colors.white),
-            label: const Text('Abrir en PC',
-                style: TextStyle(
-                    color: Colors.white, fontWeight: FontWeight.bold)),
-            onPressed: () async {
-              final raw = urlController.text.trim();
-              if (raw.isEmpty) return;
-              Navigator.pop(ctx);
-              await _sendCommand('OPEN_URL', {'url': raw});
-            },
-          ),
-        ],
-      ),
-    ).whenComplete(urlController.dispose);
-  }
-
-  Widget _buildUrlShortcutChip(
-      String label, String url, TextEditingController controller) {
-    return InkWell(
-      onTap: () => controller.text = url,
-      borderRadius: BorderRadius.circular(6),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        decoration: BoxDecoration(
-          color: const Color(0xFF0F1117),
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: const Color(0xFF1E2230)),
-        ),
-        child: Text(
-          label,
-          style: const TextStyle(
-              color: Color(0xFFCBD5E1),
-              fontSize: 11,
-              fontWeight: FontWeight.w600),
-        ),
-      ),
-    );
   }
 
   Future<void> _fetchHostInfo() async {
@@ -1417,23 +1281,6 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                         childAspectRatio: gridAspectRatio,
                         children: [
                           DeckButton(
-                            label: 'Ver Pantalla',
-                            subtitle: 'Táctil 1:1 en vivo',
-                            icon: Icons.monitor_rounded,
-                            accentColor: const Color(0xFF8B5CF6),
-                            onPressed: () {
-                              if (_controlClient != null) {
-                                Navigator.of(context).push(
-                                  AppPageRoute(
-                                    builder: (_) => ScreenViewerScreen(
-                                        controlClient: _controlClient!),
-                                  ),
-                                );
-                              }
-                              return Future.value();
-                            },
-                          ),
-                          DeckButton(
                             label: 'Trackpad y Teclado',
                             subtitle: 'Ratón y texto remoto',
                             icon: Icons.touch_app_rounded,
@@ -1493,6 +1340,11 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                             label: 'Spotify',
                             subtitle: 'Carátula, letra y cola',
                             icon: Icons.music_note_rounded,
+                            iconWidget: BrandIcon(
+                              name: 'Spotify',
+                              size: isLandscape ? 26 : 32,
+                              borderRadius: 9,
+                            ),
                             accentColor: const Color(0xFF1DB954),
                             onPressed: () {
                               if (_controlClient != null) {
@@ -1510,6 +1362,11 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                             label: 'Discord',
                             subtitle: 'Voz, mute y llamadas',
                             icon: Icons.headset_mic_rounded,
+                            iconWidget: BrandIcon(
+                              name: 'Discord',
+                              size: isLandscape ? 26 : 32,
+                              borderRadius: 9,
+                            ),
                             accentColor: const Color(0xFF5865F2),
                             onPressed: () {
                               if (_controlClient != null) {
@@ -1525,7 +1382,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                           ),
                           DeckButton(
                             label: 'Aplicaciones',
-                            subtitle: 'Favoritas, Webs y PC',
+                            subtitle: 'Favoritas, Webs y Juegos',
                             icon: Icons.apps_rounded,
                             accentColor: const Color(0xFF6366F1),
                             onPressed: () {
@@ -1542,68 +1399,6 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                                   ),
                                 );
                               }
-                              return Future.value();
-                            },
-                          ),
-                          DeckButton(
-                            label: 'Juegos Instalados',
-                            subtitle: 'Steam y Epic Games',
-                            icon: Icons.sports_esports_rounded,
-                            accentColor: const Color(0xFF22C55E),
-                            onPressed: () {
-                              if (_controlClient != null) {
-                                Navigator.of(context).push(
-                                  AppPageRoute(
-                                    builder: (_) => GamesScreen(
-                                        controlClient: _controlClient!),
-                                  ),
-                                );
-                              }
-                              return Future.value();
-                            },
-                          ),
-                          DeckButton(
-                            label: 'Ver Cámara',
-                            subtitle: 'Webcam en vivo',
-                            icon: Icons.videocam_rounded,
-                            accentColor: const Color(0xFF14B8A6),
-                            onPressed: () {
-                              if (_controlClient != null) {
-                                Navigator.of(context).push(
-                                  AppPageRoute(
-                                    builder: (_) => CameraViewerScreen(
-                                        controlClient: _controlClient!),
-                                  ),
-                                );
-                              }
-                              return Future.value();
-                            },
-                          ),
-                          DeckButton(
-                            label: _isMicStreaming
-                                ? 'Micrófono (ON)'
-                                : 'Micrófono al PC',
-                            subtitle: _isMicStreaming
-                                ? 'Transmitiendo en vivo'
-                                : 'Intercom / Walkie-Talkie',
-                            icon: _isMicStreaming
-                                ? Icons.mic_rounded
-                                : Icons.mic_none_rounded,
-                            accentColor: _isMicStreaming
-                                ? const Color(0xFFEF4444)
-                                : const Color(0xFFEC4899),
-                            onPressed: () {
-                              _toggleMic();
-                              return Future.value();
-                            },
-                          ),
-                          DeckButton(
-                            label: 'Abrir URL',
-                            subtitle: 'Navegador del PC',
-                            icon: Icons.open_in_browser_rounded,
-                            accentColor: const Color(0xFF0EA5E9),
-                            onPressed: () {
-                              _showOpenUrlDialog();
                               return Future.value();
                             },
                           ),
@@ -1659,6 +1454,58 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                         crossAxisSpacing: isLandscape ? 8 : 10,
                         childAspectRatio: gridAspectRatio,
                         children: [
+                          DeckButton(
+                            label: 'Ver Pantalla',
+                            subtitle: 'Táctil 1:1 en vivo',
+                            icon: Icons.monitor_rounded,
+                            accentColor: const Color(0xFF8B5CF6),
+                            onPressed: () {
+                              if (_controlClient != null) {
+                                Navigator.of(context).push(
+                                  AppPageRoute(
+                                    builder: (_) => ScreenViewerScreen(
+                                        controlClient: _controlClient!),
+                                  ),
+                                );
+                              }
+                              return Future.value();
+                            },
+                          ),
+                          DeckButton(
+                            label: 'Ver Cámara',
+                            subtitle: 'Webcam en vivo',
+                            icon: Icons.videocam_rounded,
+                            accentColor: const Color(0xFF14B8A6),
+                            onPressed: () {
+                              if (_controlClient != null) {
+                                Navigator.of(context).push(
+                                  AppPageRoute(
+                                    builder: (_) => CameraViewerScreen(
+                                        controlClient: _controlClient!),
+                                  ),
+                                );
+                              }
+                              return Future.value();
+                            },
+                          ),
+                          DeckButton(
+                            label: _isMicStreaming
+                                ? 'Micrófono (ON)'
+                                : 'Micrófono al PC',
+                            subtitle: _isMicStreaming
+                                ? 'Transmitiendo en vivo'
+                                : 'Intercom / Walkie-Talkie',
+                            icon: _isMicStreaming
+                                ? Icons.mic_rounded
+                                : Icons.mic_none_rounded,
+                            accentColor: _isMicStreaming
+                                ? const Color(0xFFEF4444)
+                                : const Color(0xFFEC4899),
+                            onPressed: () {
+                              _toggleMic();
+                              return Future.value();
+                            },
+                          ),
                           DeckButton(
                             label: 'Bloquear PC',
                             subtitle: 'LockWorkStation',

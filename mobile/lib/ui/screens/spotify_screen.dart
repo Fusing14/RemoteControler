@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 import 'dart:ui' show FontFeature;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -52,12 +51,16 @@ class _SpotifyScreenState extends State<SpotifyScreen>
   SpotifyStatusSnapshot? _status;
 
   int _localProgressMs = 0;
+  int _progressAnchorMs = 0;
+  DateTime _progressAnchorAt = DateTime.now();
   bool _isDraggingSeek = false;
   double _dragSeekMs = 0.0;
   bool _isDraggingVolume = false;
   double _dragVolume = 50.0;
   int _lastScrolledLyricIdx = -1;
   String? _lastTrackId;
+  List<GlobalKey> _lyricLineKeys = const [];
+  DateTime? _manualScrollPauseUntil;
 
   @override
   void initState() {
@@ -96,7 +99,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
 
     _progressTickTimer?.cancel();
     _progressTickTimer = Timer.periodic(
-      const Duration(seconds: 1),
+      const Duration(milliseconds: 250),
       (_) => _onLocalProgressTick(),
     );
   }
@@ -108,16 +111,31 @@ class _SpotifyScreenState extends State<SpotifyScreen>
     _progressTickTimer = null;
   }
 
+  void _syncProgressAnchor(int progressMs) {
+    _progressAnchorMs = progressMs;
+    _progressAnchorAt = DateTime.now();
+    _localProgressMs = progressMs;
+  }
+
   void _onLocalProgressTick() {
     final snap = _status;
     if (!mounted || snap == null || _isDraggingSeek) return;
     if (!snap.connected || !snap.hasActiveTrack || !snap.isPlaying) return;
     if (snap.durationMs <= 0) return;
 
-    final nextMs = math.min(snap.durationMs, _localProgressMs + 1000);
+    final elapsed = DateTime.now().difference(_progressAnchorAt).inMilliseconds;
+    final nextMs = (_progressAnchorMs + elapsed).clamp(0, snap.durationMs);
     if (nextMs != _localProgressMs) {
+      final prevActiveIdx = snap.lyrics.activeLineIndex(_localProgressMs);
+      final nextActiveIdx = snap.lyrics.activeLineIndex(nextMs);
       setState(() => _localProgressMs = nextMs);
-      _maybeScrollToActiveLyric(snap);
+      if (nextActiveIdx != prevActiveIdx) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _status != null) {
+            _maybeScrollToActiveLyric(_status!);
+          }
+        });
+      }
     }
   }
 
@@ -131,29 +149,38 @@ class _SpotifyScreenState extends State<SpotifyScreen>
     );
   }
 
-  void _maybeScrollToActiveLyric(SpotifyStatusSnapshot snap) {
+  void _ensureLyricKeys(SpotifyStatusSnapshot snap) {
+    final count = snap.lyrics.lines.length;
+    if (_lyricLineKeys.length != count) {
+      _lyricLineKeys = List<GlobalKey>.generate(count, (_) => GlobalKey());
+    }
+  }
+
+  void _maybeScrollToActiveLyric(
+    SpotifyStatusSnapshot snap, {
+    bool force = false,
+  }) {
     if (!snap.lyrics.available || !snap.lyrics.synced) return;
-    if (!_lyricsScrollController.hasClients) return;
+    if (!force &&
+        _manualScrollPauseUntil != null &&
+        DateTime.now().isBefore(_manualScrollPauseUntil!)) {
+      return;
+    }
     final activeIdx = snap.lyrics.activeLineIndex(_effectiveProgressMs);
-    if (activeIdx < 0 || activeIdx == _lastScrolledLyricIdx) return;
+    if (activeIdx < 0 || (!force && activeIdx == _lastScrolledLyricIdx)) return;
+    if (activeIdx >= _lyricLineKeys.length) return;
+
+    final lineContext = _lyricLineKeys[activeIdx].currentContext;
+    if (lineContext == null) return;
     _lastScrolledLyricIdx = activeIdx;
 
-    const estimatedLineHeight = 30.0;
-    final viewport = _lyricsScrollController.position.viewportDimension;
-    final maxScroll = _lyricsScrollController.position.maxScrollExtent;
-    final target = ((activeIdx * estimatedLineHeight) - (viewport * 0.35))
-        .clamp(0.0, maxScroll);
-
     final dur = AppMotion.duration(context, AppMotion.state);
-    if (dur == Duration.zero) {
-      _lyricsScrollController.jumpTo(target);
-    } else {
-      _lyricsScrollController.animateTo(
-        target,
-        duration: dur,
-        curve: AppMotion.standardCurve,
-      );
-    }
+    Scrollable.ensureVisible(
+      lineContext,
+      alignment: 0.45,
+      duration: dur,
+      curve: AppMotion.standardCurve,
+    );
   }
 
   Future<void> _fetchStatus({bool force = false}) async {
@@ -177,7 +204,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
           _isLoading = false;
           _errorMessage = null;
           if (!_isDraggingSeek) {
-            _localProgressMs = snap.progressMs;
+            _syncProgressAnchor(snap.progressMs);
           }
           if (!_isDraggingVolume) {
             _dragVolume = snap.volumePercent.toDouble();
@@ -185,6 +212,13 @@ class _SpotifyScreenState extends State<SpotifyScreen>
           if (trackChanged) {
             _lastTrackId = snap.trackId;
             _lastScrolledLyricIdx = -1;
+            _manualScrollPauseUntil = null;
+            _lyricLineKeys = List<GlobalKey>.generate(
+              snap.lyrics.lines.length,
+              (_) => GlobalKey(),
+            );
+          } else {
+            _ensureLyricKeys(snap);
           }
         });
 
@@ -193,7 +227,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
         }
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted && _status != null) {
-            _maybeScrollToActiveLyric(_status!);
+            _maybeScrollToActiveLyric(_status!, force: trackChanged);
           }
         });
       } else {
@@ -246,6 +280,8 @@ class _SpotifyScreenState extends State<SpotifyScreen>
           return current.copyWith(volumePercent: volumePercent.clamp(0, 100));
         }
         return current;
+      case 'toggle_like':
+        return current.copyWith(isLiked: !(current.isLiked == true));
       default:
         return current;
     }
@@ -277,7 +313,9 @@ class _SpotifyScreenState extends State<SpotifyScreen>
         _status = optimistic;
       }
       if (action == 'seek' && positionMs != null) {
-        _localProgressMs = positionMs;
+        _syncProgressAnchor(positionMs);
+        _lastScrolledLyricIdx = -1;
+        _manualScrollPauseUntil = null;
       }
       if (action == 'set_volume' && volumePercent != null) {
         _dragVolume = volumePercent.clamp(0, 100).toDouble();
@@ -310,6 +348,9 @@ class _SpotifyScreenState extends State<SpotifyScreen>
               volumePercent: data['volume_percent'] is num
                   ? (data['volume_percent'] as num).toInt()
                   : _status!.volumePercent,
+              isLiked: data['is_liked'] is bool
+                  ? data['is_liked'] as bool
+                  : _status!.isLiked,
             );
           });
         }
@@ -396,7 +437,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
                       ),
                     ),
                   ),
-                  if (snap != null) ...[
+                  if (snap != null && !snap.connected) ...[
                     const SizedBox(width: 8),
                     _buildStatusPill(snap),
                   ],
@@ -455,15 +496,14 @@ class _SpotifyScreenState extends State<SpotifyScreen>
     );
   }
 
+  /// Muestra una píldora discreta ÚNICAMENTE si la API no está conectada o requiere atención.
   Widget _buildStatusPill(SpotifyStatusSnapshot s) {
+    if (s.connected) return const SizedBox.shrink();
     final Color color;
     final String label;
-    if (s.connected) {
-      color = _spotifyGreen;
-      label = 'API Viva';
-    } else if (s.configured) {
+    if (s.configured) {
       color = const Color(0xFFF59E0B);
-      label = 'Sin autorizar';
+      label = 'Reautorizar';
     } else {
       color = const Color(0xFF38BDF8);
       label = 'Modo Básico';
@@ -714,6 +754,10 @@ class _SpotifyScreenState extends State<SpotifyScreen>
               Expanded(
                 child: _buildTrackMetadata(s, centered: false, compact: true),
               ),
+              if (s.connected && s.hasActiveTrack) ...[
+                const SizedBox(width: 6),
+                _buildLikeButton(s),
+              ],
             ],
           )
         else ...[
@@ -721,7 +765,16 @@ class _SpotifyScreenState extends State<SpotifyScreen>
             child: _buildAlbumArt(s.albumArtUrl, size: artSize, keyId: trackKey),
           ),
           const SizedBox(height: 14),
-          _buildTrackMetadata(s, centered: true, compact: false),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              if (s.connected && s.hasActiveTrack) const SizedBox(width: 42),
+              Expanded(
+                child: _buildTrackMetadata(s, centered: true, compact: false),
+              ),
+              if (s.connected && s.hasActiveTrack) _buildLikeButton(s),
+            ],
+          ),
         ],
 
         if (s.setupHint != null && s.setupHint!.isNotEmpty) ...[
@@ -784,14 +837,21 @@ class _SpotifyScreenState extends State<SpotifyScreen>
                     });
                   }
                 : null,
-            onChangeEnd: (canFullApi && s.hasActiveTrack && s.durationMs > 0)
+                  onChangeEnd: (canFullApi && s.hasActiveTrack && s.durationMs > 0)
                 ? (v) {
                     final targetMs = v.round().clamp(0, s.durationMs);
                     setState(() {
                       _isDraggingSeek = false;
-                      _localProgressMs = targetMs;
+                      _syncProgressAnchor(targetMs);
+                      _lastScrolledLyricIdx = -1;
+                      _manualScrollPauseUntil = null;
                     });
                     _sendAction('seek', positionMs: targetMs);
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted && _status != null) {
+                        _maybeScrollToActiveLyric(_status!, force: true);
+                      }
+                    });
                   }
                 : null,
           ),
@@ -1206,13 +1266,54 @@ class _SpotifyScreenState extends State<SpotifyScreen>
     );
   }
 
+  Widget _buildLikeButton(SpotifyStatusSnapshot s) {
+    final liked = s.isLiked == true;
+    final enabled = s.connected && s.hasActiveTrack && !_isSendingAction;
+    return Tooltip(
+      message: liked ? 'Quitar de Me gusta' : 'Guardar en Me gusta',
+      child: SubtleTapScale(
+        enabled: enabled,
+        onTap: enabled ? () => _sendAction('toggle_like') : null,
+        child: AnimatedContainer(
+          duration: AppMotion.duration(context, AppMotion.micro),
+          curve: AppMotion.standardCurve,
+          width: 42,
+          height: 42,
+          decoration: BoxDecoration(
+            color: liked
+                ? _spotifyGreen.withOpacity(0.18)
+                : const Color(0xFF181D2B),
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: liked
+                  ? _spotifyGreen.withOpacity(0.7)
+                  : const Color(0xFF232A3E),
+            ),
+          ),
+          child: Center(
+            child: SmoothStateSwitcher(
+              duration: AppMotion.micro,
+              child: Icon(
+                liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                key: ValueKey(liked),
+                color: liked ? _spotifyGreen : const Color(0xFFCBD5E1),
+                size: 21,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   /// Panel de Letra de la canción — colocado justo encima de la cola.
-  /// Resalta la línea activa cuando viene sincronizada o muestra letra plana limpia.
+  /// Resalta y centra suavemente la línea activa sin interferir con el scroll manual del usuario.
   Widget _buildLyricsPanel(
     SpotifyStatusSnapshot s, {
     required bool compact,
   }) {
     final lyrics = s.lyrics;
+    _ensureLyricKeys(s);
     final activeIdx = lyrics.synced
         ? lyrics.activeLineIndex(_effectiveProgressMs)
         : -1;
@@ -1263,46 +1364,77 @@ class _SpotifyScreenState extends State<SpotifyScreen>
           ),
           const SizedBox(height: 8),
           Expanded(
-            child: lyrics.synced && lyrics.lines.isNotEmpty
-                ? ListView.builder(
-                    controller: _lyricsScrollController,
-                    itemCount: lyrics.lines.length,
-                    itemBuilder: (_, idx) {
-                      final line = lyrics.lines[idx];
-                      final isActive = idx == activeIdx;
-                      final isPast = activeIdx >= 0 && idx < activeIdx;
-                      return AnimatedDefaultTextStyle(
-                        duration: AppMotion.duration(context, AppMotion.micro),
-                        curve: AppMotion.standardCurve,
-                        style: TextStyle(
-                          color: isActive
-                              ? Colors.white
-                              : (isPast
-                                  ? const Color(0xFF64748B)
-                                  : const Color(0xFF94A3B8)),
-                          fontSize: isActive ? 14.5 : 13,
-                          fontWeight:
-                              isActive ? FontWeight.w800 : FontWeight.w500,
-                          height: 1.45,
+            child: NotificationListener<ScrollNotification>(
+              onNotification: (notification) {
+                if (notification is ScrollStartNotification &&
+                    notification.dragDetails != null) {
+                  _manualScrollPauseUntil =
+                      DateTime.now().add(const Duration(seconds: 4));
+                }
+                return false;
+              },
+              child: lyrics.synced && lyrics.lines.isNotEmpty
+                  ? SingleChildScrollView(
+                      controller: _lyricsScrollController,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: List<Widget>.generate(
+                          lyrics.lines.length,
+                          (idx) {
+                            final line = lyrics.lines[idx];
+                            final isActive = idx == activeIdx;
+                            final isPast = activeIdx >= 0 && idx < activeIdx;
+                            return Container(
+                              key: idx < _lyricLineKeys.length
+                                  ? _lyricLineKeys[idx]
+                                  : null,
+                              margin: const EdgeInsets.symmetric(vertical: 2),
+                              padding: EdgeInsets.symmetric(
+                                horizontal: isActive ? 8 : 4,
+                                vertical: isActive ? 5 : 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: isActive
+                                    ? _spotifyGreen.withOpacity(0.14)
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: AnimatedDefaultTextStyle(
+                                duration: AppMotion.duration(
+                                    context, AppMotion.micro),
+                                curve: AppMotion.standardCurve,
+                                style: TextStyle(
+                                  color: isActive
+                                      ? Colors.white
+                                      : (isPast
+                                          ? const Color(0xFF64748B)
+                                          : const Color(0xFF94A3B8)),
+                                  fontSize: isActive ? 14.5 : 13,
+                                  fontWeight: isActive
+                                      ? FontWeight.w800
+                                      : FontWeight.w500,
+                                  height: 1.4,
+                                ),
+                                child: Text(line.text),
+                              ),
+                            );
+                          },
                         ),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 3.5),
-                          child: Text(line.text),
+                      ),
+                    )
+                  : SingleChildScrollView(
+                      controller: _lyricsScrollController,
+                      child: Text(
+                        lyrics.plain,
+                        style: const TextStyle(
+                          color: Color(0xFFE2E8F0),
+                          fontSize: 13.5,
+                          height: 1.55,
                         ),
-                      );
-                    },
-                  )
-                : SingleChildScrollView(
-                    controller: _lyricsScrollController,
-                    child: Text(
-                      lyrics.plain,
-                      style: const TextStyle(
-                        color: Color(0xFFE2E8F0),
-                        fontSize: 13.5,
-                        height: 1.55,
                       ),
                     ),
-                  ),
+            ),
           ),
         ],
       ),

@@ -16,6 +16,7 @@ Soporta:
 
 import base64
 from collections import OrderedDict
+import gzip
 import hmac
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
@@ -56,6 +57,8 @@ SPOTIFY_SCOPES = (
     "user-read-playback-state",
     "user-modify-playback-state",
     "user-read-currently-playing",
+    "user-library-read",
+    "user-library-modify",
 )
 
 ALLOWED_SPOTIFY_ACTIONS = frozenset({
@@ -66,19 +69,29 @@ ALLOWED_SPOTIFY_ACTIONS = frozenset({
     "cycle_repeat",
     "seek",
     "set_volume",
+    "toggle_like",
 })
 
 SPOTIFY_PROCESS_NAMES = frozenset({"spotify.exe"})
-MAX_QUEUE_ITEMS = 12
+MAX_QUEUE_ITEMS = 15
 MAX_LYRICS_CACHE_SIZE = 128
+MAX_LIKED_CACHE_SIZE = 256
+LIKED_CACHE_TTL_SECONDS = 120.0
 LYRICS_ERROR_CACHE_TTL_SECONDS = 60.0
 TOKEN_REFRESH_MARGIN_SECONDS = 90.0
 
-_LRC_LINE_RE = re.compile(r"^\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]\s*(.*)$")
+_LRC_TIMESTAMP_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
+_LRC_OFFSET_RE = re.compile(r"^\[offset:\s*([+-]?\d+)\s*\]$", re.IGNORECASE)
 
 _spotify_lock = threading.RLock()
 _lyrics_cache: "OrderedDict[str, Tuple[float, Dict[str, Any]]]" = OrderedDict()
+_liked_cache: "OrderedDict[str, Tuple[float, Optional[bool]]]" = OrderedDict()
+_last_known_queue: Dict[str, Any] = {
+    "track_id": None,
+    "items": [],
+}
 _last_known_playback: Dict[str, Any] = {
+    "track_id": None,
     "is_playing": False,
     "shuffle_state": False,
     "repeat_state": "off",
@@ -224,9 +237,12 @@ def clear_spotify_credentials() -> None:
 
 
 def clear_lyrics_cache() -> None:
-    """Limpia la caché de letras en memoria."""
+    """Limpia las cachés en memoria de letras, favoritos y cola."""
     with _spotify_lock:
         _lyrics_cache.clear()
+        _liked_cache.clear()
+        _last_known_queue["track_id"] = None
+        _last_known_queue["items"] = []
 
 
 def is_spotify_process_running() -> bool:
@@ -553,9 +569,9 @@ def _spotify_api_request(
     access_token: str,
     query: Optional[Dict[str, Any]] = None,
     json_body: Optional[Dict[str, Any]] = None,
-    timeout_seconds: float = 2.5,
-) -> Optional[Dict[str, Any]]:
-    """Ejecuta una llamada HTTPS controlada a la Web API oficial de Spotify."""
+    timeout_seconds: float = 3.0,
+) -> Any:
+    """Ejecuta una llamada HTTPS controlada a la Web API oficial de Spotify (con soporte gzip)."""
     clean_path = endpoint_path if endpoint_path.startswith("/") else f"/{endpoint_path}"
     url = f"{SPOTIFY_API_BASE_URL}{clean_path}"
     if query:
@@ -570,12 +586,14 @@ def _spotify_api_request(
     data_bytes = None
     headers = {
         "Authorization": f"Bearer {access_token}",
+        "Accept": "application/json",
+        "Accept-Encoding": "gzip",
         "User-Agent": "SecureDeck-Host/1.0",
     }
     if json_body is not None:
         data_bytes = json.dumps(json_body).encode("utf-8")
         headers["Content-Type"] = "application/json"
-    elif method.upper() in ("POST", "PUT"):
+    elif method.upper() in ("POST", "PUT", "DELETE"):
         data_bytes = b""
 
     req = urllib.request.Request(
@@ -588,11 +606,24 @@ def _spotify_api_request(
         status_code = getattr(resp, "status", 200)
         if status_code == 204:
             return None
-        raw = resp.read().decode("utf-8", errors="replace").strip()
+        raw_bytes = resp.read()
+        if not raw_bytes:
+            return None
+        encoding = ""
+        if hasattr(resp, "headers") and resp.headers is not None:
+            encoding = str(resp.headers.get("Content-Encoding") or "").lower()
+        if "gzip" in encoding or raw_bytes[:2] == b"\x1f\x8b":
+            try:
+                raw_bytes = gzip.decompress(raw_bytes)
+            except OSError:
+                pass
+        raw = raw_bytes.decode("utf-8", errors="replace").strip()
         if not raw:
             return None
         parsed_json = json.loads(raw)
-        return parsed_json if isinstance(parsed_json, dict) else None
+        if isinstance(parsed_json, (dict, list)):
+            return parsed_json
+        return None
 
 
 def _spotify_api_call_with_refresh(
@@ -600,8 +631,8 @@ def _spotify_api_call_with_refresh(
     endpoint_path: str,
     query: Optional[Dict[str, Any]] = None,
     json_body: Optional[Dict[str, Any]] = None,
-    timeout_seconds: float = 2.5,
-) -> Tuple[bool, Optional[Dict[str, Any]], Optional[int]]:
+    timeout_seconds: float = 3.0,
+) -> Tuple[bool, Any, Optional[int]]:
     """
     Ejecuta una llamada a Spotify Web API con refresco silencioso automático si caduca el token.
     Retorna `(ok, data, http_status)`.
@@ -681,36 +712,54 @@ def parse_spotify_queue(
     raw_queue: Optional[Dict[str, Any]],
     max_items: int = MAX_QUEUE_ITEMS,
 ) -> List[Dict[str, Any]]:
-    """Normaliza la cola de reproducción devuelta por `GET /v1/me/player/queue`."""
+    """
+    Normaliza la cola completa devuelta por `GET /v1/me/player/queue`, incluyendo tanto
+    las canciones añadidas manualmente como las siguientes pistas automáticas de la
+    playlist, álbum o radio, sin descartar pistas sin carátula ni episodios.
+    """
     if not isinstance(raw_queue, dict):
         return []
     items = raw_queue.get("queue")
     if not isinstance(items, list):
         return []
 
-    limit = max(1, min(int(max_items), 15))
+    limit = max(1, min(int(max_items), 20))
     result: List[Dict[str, Any]] = []
-    for entry in items:
+    for raw_entry in items:
         if len(result) >= limit:
             break
-        if not isinstance(entry, dict):
+        if not isinstance(raw_entry, dict):
             continue
+        # Soportar tanto objetos track/episode directos como envoltorios {"track": {...}}
+        entry = (
+            raw_entry["track"]
+            if isinstance(raw_entry.get("track"), dict) and not raw_entry.get("name")
+            else raw_entry
+        )
         title = str(entry.get("name") or "").strip()
         if not title:
             continue
         album_obj = entry.get("album") if isinstance(entry.get("album"), dict) else {}
+        show_obj = entry.get("show") if isinstance(entry.get("show"), dict) else {}
         art_url = _pick_album_art_url(album_obj, prefer_small=True)
-        if not art_url and isinstance(entry.get("images"), list):
+        if not art_url:
             art_url = _pick_album_art_url(entry, prefer_small=True)
+        if not art_url and show_obj:
+            art_url = _pick_album_art_url(show_obj, prefer_small=True)
 
         duration_raw = entry.get("duration_ms")
-        duration_ms = int(duration_raw) if isinstance(duration_raw, (int, float)) and duration_raw >= 0 else 0
+        duration_ms = (
+            int(duration_raw)
+            if isinstance(duration_raw, (int, float)) and duration_raw >= 0
+            else 0
+        )
+        album_name = str(album_obj.get("name") or show_obj.get("name") or "").strip() or None
 
         result.append({
             "track_id": str(entry.get("id") or "").strip() or None,
             "title": title,
             "artist": _extract_artists_str(entry),
-            "album": str(album_obj.get("name") or "").strip() or None,
+            "album": album_name,
             "album_art_url": art_url,
             "duration_ms": duration_ms,
         })
@@ -718,30 +767,44 @@ def parse_spotify_queue(
 
 
 def parse_lrc_lyrics(synced_lrc: str) -> List[Dict[str, Any]]:
-    """Convierte letras sincronizadas formato LRC (`[mm:ss.xx] texto`) a lista ordenada."""
+    """
+    Convierte letras sincronizadas LRC (`[mm:ss.xx]`, `[mm:ss.xxx]`, `[mm:ss:xx]` y
+    múltiples marcas por línea `[00:12.50][01:02.00] estribillo`) a una lista ordenada
+    ascendentemente por `time_ms`, respetando `[offset:...]` si está presente.
+    """
     if not synced_lrc or not isinstance(synced_lrc, str):
         return []
+
+    global_offset_ms = 0
+    raw_lines = synced_lrc.splitlines()
+    for raw_line in raw_lines:
+        off_match = _LRC_OFFSET_RE.match(raw_line.strip())
+        if off_match:
+            try:
+                global_offset_ms = int(off_match.group(1))
+            except ValueError:
+                global_offset_ms = 0
+            break
+
     lines: List[Dict[str, Any]] = []
-    for raw_line in synced_lrc.splitlines():
+    for raw_line in raw_lines:
         line = raw_line.strip()
         if not line:
             continue
-        match = _LRC_LINE_RE.match(line)
-        if not match:
+        matches = list(_LRC_TIMESTAMP_RE.finditer(line))
+        if not matches:
             continue
-        minutes = int(match.group(1))
-        seconds = int(match.group(2))
-        frac_str = match.group(3) or "0"
-        if len(frac_str) == 1:
-            millis = int(frac_str) * 100
-        elif len(frac_str) == 2:
-            millis = int(frac_str) * 10
-        else:
-            millis = int(frac_str[:3])
-        time_ms = (minutes * 60 + seconds) * 1000 + millis
-        text = match.group(4).strip()
-        if text:
+        text = _LRC_TIMESTAMP_RE.sub("", line).strip()
+        if not text:
+            continue
+        for match in matches:
+            minutes = int(match.group(1))
+            seconds = int(match.group(2))
+            frac_str = match.group(3) or "0"
+            millis = int(frac_str.ljust(3, "0")[:3])
+            time_ms = max(0, (minutes * 60 + seconds) * 1000 + millis + global_offset_ms)
             lines.append({"time_ms": time_ms, "text": text})
+
     lines.sort(key=lambda item: item["time_ms"])
     return lines
 
@@ -860,6 +923,61 @@ def fetch_lyrics_cached(
     return dict(result)
 
 
+def fetch_track_liked_cached(
+    track_id: Optional[str],
+    force_refresh: bool = False,
+) -> Optional[bool]:
+    """
+    Consulta `GET /v1/me/tracks/contains?ids={track_id}` con caché en memoria por `track_id`.
+    Si el token antiguo no dispone del scope `user-library-read` (HTTP 403/401) o falla,
+    retorna `None` limpiamente sin interrumpir nunca el estado de reproducción.
+    """
+    clean_id = (track_id or "").strip()
+    if not clean_id:
+        return None
+    now = time.monotonic()
+
+    if not force_refresh:
+        with _spotify_lock:
+            cached = _liked_cache.get(clean_id)
+            if cached is not None:
+                exp_mono, val = cached
+                if now < exp_mono:
+                    _liked_cache.move_to_end(clean_id)
+                    return val
+                del _liked_cache[clean_id]
+
+    ok, data, status_code = _spotify_api_call_with_refresh(
+        method="GET",
+        endpoint_path="/me/tracks/contains",
+        query={"ids": clean_id},
+        timeout_seconds=2.5,
+    )
+    liked_val: Optional[bool] = None
+    if ok and isinstance(data, list) and len(data) > 0 and isinstance(data[0], bool):
+        liked_val = bool(data[0])
+    elif status_code in (401, 403):
+        liked_val = None
+
+    with _spotify_lock:
+        _liked_cache[clean_id] = (now + LIKED_CACHE_TTL_SECONDS, liked_val)
+        _liked_cache.move_to_end(clean_id)
+        while len(_liked_cache) > MAX_LIKED_CACHE_SIZE:
+            _liked_cache.popitem(last=False)
+    return liked_val
+
+
+def _set_track_liked_cache(track_id: str, liked: bool) -> None:
+    clean_id = track_id.strip()
+    if not clean_id:
+        return
+    with _spotify_lock:
+        _liked_cache[clean_id] = (time.monotonic() + LIKED_CACHE_TTL_SECONDS, liked)
+        _liked_cache.move_to_end(clean_id)
+        while len(_liked_cache) > MAX_LIKED_CACHE_SIZE:
+            _liked_cache.popitem(last=False)
+
+
 def parse_spotify_player_payload(
     raw_player: Optional[Dict[str, Any]],
     raw_queue: Optional[Dict[str, Any]] = None,
@@ -868,8 +986,15 @@ def parse_spotify_player_payload(
     connected: bool = True,
     spotify_running: bool = True,
     setup_hint: Optional[str] = None,
+    is_liked: Optional[bool] = None,
+    fallback_queue: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Construye la respuesta unificada de `SPOTIFY_STATUS` a partir de Spotify Web API."""
+    parsed_queue = (
+        parse_spotify_queue(raw_queue, max_items=MAX_QUEUE_ITEMS)
+        if raw_queue is not None
+        else list(fallback_queue or [])
+    )
     base: Dict[str, Any] = {
         "connected": connected,
         "configured": configured,
@@ -888,7 +1013,8 @@ def parse_spotify_player_payload(
         "repeat_state": "off",
         "volume_percent": 50,
         "device_name": None,
-        "queue": parse_spotify_queue(raw_queue, max_items=MAX_QUEUE_ITEMS),
+        "is_liked": is_liked,
+        "queue": parsed_queue,
         "lyrics": lyrics if isinstance(lyrics, dict) else _empty_lyrics(),
         "setup_hint": setup_hint,
     }
@@ -937,6 +1063,7 @@ def parse_spotify_player_payload(
             base["progress_ms"] = min(progress_ms, duration_ms)
 
     with _spotify_lock:
+        _last_known_playback["track_id"] = base["track_id"]
         _last_known_playback["is_playing"] = base["is_playing"]
         _last_known_playback["shuffle_state"] = base["shuffle_state"]
         _last_known_playback["repeat_state"] = base["repeat_state"]
@@ -1004,27 +1131,42 @@ def get_spotify_status() -> Dict[str, Any]:
             setup_hint="Spotify conectado. Inicia la reproducción en tu PC para ver la carátula, letra y cola.",
         )
 
-    # Cola de reproducción (acotada a MAX_QUEUE_ITEMS, nunca bloquea el estado principal)
+    # Cola de reproducción completa (manual + playlist/álbum/radio automática, hasta 15 pistas)
     ok_queue, raw_queue, _ = _spotify_api_call_with_refresh(
         method="GET",
         endpoint_path="/me/player/queue",
-        timeout_seconds=2.5,
+        timeout_seconds=4.0,
     )
-    queue_payload = raw_queue if ok_queue else None
-
-    # Letras cacheadas por track_id (timeout corto, nunca bloquea si falla)
     item = raw_player.get("item") if isinstance(raw_player.get("item"), dict) else None
+    current_track_id = str(item.get("id") or "").strip() or None if item is not None else None
+
+    queue_payload = raw_queue if (ok_queue and isinstance(raw_queue, dict)) else None
+    fallback_queue: List[Dict[str, Any]] = []
+    if queue_payload is not None:
+        parsed_q = parse_spotify_queue(queue_payload, max_items=MAX_QUEUE_ITEMS)
+        with _spotify_lock:
+            _last_known_queue["track_id"] = current_track_id
+            _last_known_queue["items"] = parsed_q
+    else:
+        with _spotify_lock:
+            if _last_known_queue.get("track_id") == current_track_id:
+                fallback_queue = list(_last_known_queue.get("items") or [])
+
+    # Letras cacheadas por track_id + estado de Me gusta (cacheado por track_id)
     lyrics_payload = _empty_lyrics()
+    is_liked: Optional[bool] = None
     if item is not None:
         album_obj = item.get("album") if isinstance(item.get("album"), dict) else {}
         lyrics_payload = fetch_lyrics_cached(
-            track_id=str(item.get("id") or "").strip() or None,
+            track_id=current_track_id,
             title=str(item.get("name") or "").strip() or None,
             artist=_extract_artists_str(item),
             album=str(album_obj.get("name") or "").strip() or None,
             duration_ms=int(item["duration_ms"]) if isinstance(item.get("duration_ms"), (int, float)) else None,
             timeout_seconds=2.5,
         )
+        if current_track_id and item.get("type", "track") == "track":
+            is_liked = fetch_track_liked_cached(current_track_id)
 
     return parse_spotify_player_payload(
         raw_player=raw_player,
@@ -1034,6 +1176,8 @@ def get_spotify_status() -> Dict[str, Any]:
         connected=True,
         spotify_running=spotify_running,
         setup_hint=None,
+        is_liked=is_liked,
+        fallback_queue=fallback_queue,
     )
 
 
@@ -1208,6 +1352,42 @@ def execute_spotify_action(
             "action": clean_action,
             "mode": "spotify_api",
             "position_ms": position_ms,
+        }
+
+    if clean_action == "toggle_like":
+        ok_p, raw_p, _ = _spotify_api_call_with_refresh("GET", "/me/player", timeout_seconds=2.5)
+        item = raw_p.get("item") if isinstance(raw_p, dict) and isinstance(raw_p.get("item"), dict) else None
+        track_id = (
+            str(item.get("id") or "").strip()
+            if item is not None
+            else str(_last_known_playback.get("track_id") or "").strip()
+        )
+        if not track_id:
+            raise SpotifyControllerError("No hay ninguna canción activa en Spotify para guardar en Me gusta.")
+
+        current_liked = fetch_track_liked_cached(track_id, force_refresh=False)
+        target_liked = not bool(current_liked)
+        method = "PUT" if target_liked else "DELETE"
+        ok_act, _, status_act = _spotify_api_call_with_refresh(
+            method=method,
+            endpoint_path="/me/tracks",
+            query={"ids": track_id},
+            timeout_seconds=3.0,
+        )
+        if not ok_act:
+            if status_act == 403:
+                raise SpotifyControllerError(
+                    "Vuelve a pulsar 'Autorizar con Spotify' en el Host para activar los permisos de Me gusta."
+                )
+            raise SpotifyControllerError("No se pudo actualizar favoritos (Me gusta) en Spotify.")
+
+        _set_track_liked_cache(track_id, target_liked)
+        return {
+            "status": "success",
+            "action": clean_action,
+            "mode": "spotify_api",
+            "track_id": track_id,
+            "is_liked": target_liked,
         }
 
     # clean_action == "set_volume"

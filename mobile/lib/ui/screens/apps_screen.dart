@@ -36,12 +36,16 @@ class _AppsScreenState extends State<AppsScreen> {
     storage: widget.storage ?? MemorySecureStorageAdapter(),
   );
 
-  // Estado Apartado 1: Mis Aplicaciones / Acceso Rápido (Apps + Webs) + Modo Selección
+  // Estado Apartado 1: Mis Aplicaciones / Acceso Rápido (Apps + Webs) + Drag&Drop / Selección
   List<FavoriteApp> _favoriteApps = [];
   bool _isLoadingFavorites = true;
   final Set<String> _selectedFavoriteKeys = {};
+  bool _selectionModeActive = false;
+  int? _draggingFavoriteIndex;
+  int? _hoverTargetFavoriteIndex;
 
-  bool get _isSelectionMode => _selectedFavoriteKeys.isNotEmpty;
+  bool get _isSelectionMode =>
+      _selectionModeActive || _selectedFavoriteKeys.isNotEmpty;
 
   // Estado Pestaña 1: Instaladas
   List<Map<String, dynamic>> _apps = [];
@@ -58,12 +62,21 @@ class _AppsScreenState extends State<AppsScreen> {
   int? _closingPid;
   bool _showBackgroundProcesses = false;
 
+  // Estado Pestaña 3: Juegos instalados (Steam y Epic Games)
+  List<Map<String, dynamic>> _games = [];
+  bool _isLoadingGames = true;
+  String? _gamesErrorMessage;
+  String _gamesSearchQuery = '';
+  String _gamesPlatformFilter = 'ALL';
+  String? _launchingGameId;
+
   @override
   void initState() {
     super.initState();
     _loadFavoriteApps();
     _loadInstalledApps();
     _loadRunningApps();
+    _loadGames();
   }
 
   Future<void> _loadFavoriteApps() async {
@@ -151,8 +164,9 @@ class _AppsScreenState extends State<AppsScreen> {
   }
 
   void _toggleFavoriteSelection(FavoriteApp fav) {
-    HapticFeedback.mediumImpact();
+    HapticFeedback.selectionClick();
     setState(() {
+      _selectionModeActive = true;
       if (_selectedFavoriteKeys.contains(fav.uniqueKey)) {
         _selectedFavoriteKeys.remove(fav.uniqueKey);
       } else {
@@ -161,14 +175,90 @@ class _AppsScreenState extends State<AppsScreen> {
     });
   }
 
+  void _toggleSelectionModeHeader() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      if (_isSelectionMode) {
+        _selectionModeActive = false;
+        _selectedFavoriteKeys.clear();
+      } else {
+        _selectionModeActive = true;
+      }
+    });
+  }
+
   void _cancelSelectionMode() {
-    if (_selectedFavoriteKeys.isNotEmpty) {
-      setState(() => _selectedFavoriteKeys.clear());
+    if (_isSelectionMode) {
+      setState(() {
+        _selectionModeActive = false;
+        _selectedFavoriteKeys.clear();
+      });
+    }
+  }
+
+  Future<void> _reorderFavorite(int oldIndex, int newIndex) async {
+    if (oldIndex == newIndex ||
+        oldIndex < 0 ||
+        oldIndex >= _favoriteApps.length ||
+        newIndex < 0 ||
+        newIndex >= _favoriteApps.length) {
+      return;
+    }
+    HapticFeedback.selectionClick();
+    final optimistic = List<FavoriteApp>.from(_favoriteApps);
+    final moved = optimistic.removeAt(oldIndex);
+    optimistic.insert(newIndex, moved);
+    setState(() {
+      _favoriteApps = optimistic;
+    });
+    try {
+      final saved = await _favoritesService.reorderFavorites(
+        widget.hostId,
+        oldIndex,
+        newIndex,
+      );
+      if (mounted) {
+        setState(() => _favoriteApps = saved);
+      }
+    } catch (_) {
+      await _loadFavoriteApps();
+    }
+  }
+
+  Future<void> _removeFavoriteByIndex(int index) async {
+    if (index < 0 || index >= _favoriteApps.length) return;
+    final fav = _favoriteApps[index];
+    final updated = await _favoritesService.removeFavorite(
+      widget.hostId,
+      appId: fav.appId,
+      name: fav.name,
+      targetPath: fav.targetPath,
+      url: fav.url,
+    );
+    HapticFeedback.mediumImpact();
+    if (mounted) {
+      setState(() {
+        _favoriteApps = updated;
+        _selectedFavoriteKeys.remove(fav.uniqueKey);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: const Color(0xFF334155),
+          content: Text(
+            '"${fav.name}" eliminada de Acceso Rápido.',
+            style: const TextStyle(color: Colors.white),
+          ),
+          duration: const Duration(seconds: 2),
+        ),
+      );
     }
   }
 
   Future<void> _deleteSelectedFavorites() async {
-    if (_selectedFavoriteKeys.isEmpty) return;
+    if (_selectedFavoriteKeys.isEmpty) {
+      _cancelSelectionMode();
+      return;
+    }
     final toRemove = _favoriteApps
         .where((f) => _selectedFavoriteKeys.contains(f.uniqueKey))
         .toList();
@@ -189,6 +279,7 @@ class _AppsScreenState extends State<AppsScreen> {
       setState(() {
         _favoriteApps = updated;
         _selectedFavoriteKeys.clear();
+        _selectionModeActive = false;
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -202,6 +293,212 @@ class _AppsScreenState extends State<AppsScreen> {
           duration: const Duration(seconds: 2),
         ),
       );
+    }
+  }
+
+  void _showOpenUrlDialog() {
+    final urlController = TextEditingController();
+    String? urlError;
+
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (dialogCtx, setDialogState) {
+          return AlertDialog(
+            backgroundColor: const Color(0xFF161A23),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: const Row(
+              children: [
+                Icon(Icons.open_in_browser_rounded,
+                    color: Color(0xFF0EA5E9), size: 26),
+                SizedBox(width: 10),
+                Text(
+                  'Abrir URL en el PC',
+                  style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold),
+                ),
+              ],
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Escribe o pega un enlace para abrirlo directamente en el navegador del PC:',
+                  style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: urlController,
+                  keyboardType: TextInputType.url,
+                  style: const TextStyle(color: Colors.white, fontSize: 14),
+                  decoration: InputDecoration(
+                    hintText: 'https://ejemplo.com',
+                    hintStyle:
+                        const TextStyle(color: Colors.white30, fontSize: 14),
+                    filled: true,
+                    fillColor: const Color(0xFF0F1117),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide.none,
+                    ),
+                    suffixIcon: IconButton(
+                      icon: const Icon(Icons.paste_rounded,
+                          color: Color(0xFF0EA5E9), size: 20),
+                      tooltip: 'Pegar del portapapeles',
+                      onPressed: () async {
+                        final clip =
+                            await Clipboard.getData(Clipboard.kTextPlain);
+                        if (clip?.text != null && clip!.text!.isNotEmpty) {
+                          urlController.text = clip.text!.trim();
+                        }
+                      },
+                    ),
+                  ),
+                ),
+                if (urlError != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    urlError!,
+                    style: const TextStyle(
+                        color: Color(0xFFEF4444), fontSize: 12),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                const Text(
+                  'Accesos rápidos:',
+                  style: TextStyle(
+                      color: Color(0xFF64748B),
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    _buildUrlShortcutChip(
+                        'YouTube', 'https://youtube.com', urlController),
+                    _buildUrlShortcutChip(
+                        'GitHub', 'https://github.com', urlController),
+                    _buildUrlShortcutChip(
+                        'Twitch', 'https://twitch.tv', urlController),
+                    _buildUrlShortcutChip(
+                        'Google', 'https://google.com', urlController),
+                    _buildUrlShortcutChip(
+                        'ChatGPT', 'https://chatgpt.com', urlController),
+                  ],
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancelar',
+                    style: TextStyle(color: Colors.white54)),
+              ),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF0EA5E9),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8)),
+                ),
+                icon: const Icon(Icons.launch_rounded,
+                    size: 18, color: Colors.white),
+                label: const Text('Abrir en PC',
+                    style: TextStyle(
+                        color: Colors.white, fontWeight: FontWeight.bold)),
+                onPressed: () async {
+                  final raw = urlController.text.trim();
+                  if (raw.isEmpty) {
+                    setDialogState(
+                        () => urlError = 'Introduce una URL válida.');
+                    return;
+                  }
+                  String validatedUrl;
+                  try {
+                    validatedUrl =
+                        FavoriteApp.normalizeAndValidateWebUrl(raw);
+                  } catch (e) {
+                    setDialogState(() => urlError = e
+                        .toString()
+                        .replaceAll('Invalid argument(s): ', ''));
+                    return;
+                  }
+                  Navigator.pop(ctx);
+                  await _openUrlOnPc(validatedUrl);
+                },
+              ),
+            ],
+          );
+        },
+      ),
+    ).whenComplete(urlController.dispose);
+  }
+
+  Widget _buildUrlShortcutChip(
+      String label, String url, TextEditingController controller) {
+    return InkWell(
+      onTap: () => controller.text = url,
+      borderRadius: BorderRadius.circular(6),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: const Color(0xFF0F1117),
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: const Color(0xFF1E2230)),
+        ),
+        child: Text(
+          label,
+          style: const TextStyle(
+              color: Color(0xFFCBD5E1),
+              fontSize: 11,
+              fontWeight: FontWeight.w600),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openUrlOnPc(String validatedUrl) async {
+    try {
+      final res = await widget.controlClient.openUrl(validatedUrl);
+      final status = res['status'] as String?;
+      if (mounted) {
+        if (status == 'SUCCESS') {
+          HapticFeedback.lightImpact();
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: const Color(0xFF0EA5E9),
+              content: Text(
+                'Abriendo $validatedUrl en el navegador del PC...',
+                style: const TextStyle(
+                    color: Colors.white, fontWeight: FontWeight.bold),
+              ),
+              duration: const Duration(seconds: 2),
+            ),
+          );
+        } else {
+          throw Exception(
+              res['message'] ?? 'No se pudo abrir la URL en el PC.');
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: const Color(0xFFEF4444),
+            content: Text(
+              'Error al abrir URL: ${e.toString().replaceAll('Exception: ', '')}',
+              style: const TextStyle(
+                  color: Colors.white, fontWeight: FontWeight.w600),
+            ),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
     }
   }
 
@@ -907,6 +1204,122 @@ class _AppsScreenState extends State<AppsScreen> {
     }
   }
 
+  Future<void> _loadGames() async {
+    setState(() {
+      _isLoadingGames = true;
+      _gamesErrorMessage = null;
+    });
+
+    try {
+      final res = await widget.controlClient.sendCommand(
+        commandId: 'GAMES_LIST',
+        payload: {},
+        timeout: const Duration(seconds: 12),
+      );
+
+      final status = res['status'] as String?;
+      if (status == 'SUCCESS') {
+        final data = res['data'] as Map<String, dynamic>?;
+        final list = (data?['games'] as List<dynamic>? ?? [])
+            .whereType<Map<String, dynamic>>()
+            .toList();
+        if (mounted) {
+          setState(() {
+            _games = list;
+            _isLoadingGames = false;
+          });
+        }
+      } else if (mounted) {
+        setState(() {
+          _gamesErrorMessage = res['message'] as String? ??
+              'No se pudieron listar los juegos.';
+          _isLoadingGames = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _gamesErrorMessage = e
+              .toString()
+              .replaceAll('NetworkConnectionException: ', '')
+              .replaceAll('Exception: ', '');
+          _isLoadingGames = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _launchGame(Map<String, dynamic> game) async {
+    final gameId = (game['game_id']?.toString() ?? '').trim();
+    if (gameId.isEmpty) return;
+    final platform = game['platform']?.toString().toLowerCase() ?? 'steam';
+    final gameName = game['name']?.toString() ?? 'Juego';
+    final cardId = game['id']?.toString() ?? gameId;
+
+    setState(() => _launchingGameId = cardId);
+
+    try {
+      final res = await widget.controlClient.sendCommand(
+        commandId: 'GAME_LAUNCH',
+        payload: {
+          'platform': platform,
+          'game_id': gameId,
+        },
+      );
+
+      final status = res['status'] as String?;
+      if (mounted) {
+        if (status == 'SUCCESS') {
+          HapticFeedback.lightImpact();
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: const Color(0xFF10B981),
+              content: Text(
+                'Lanzando $gameName en el PC...',
+                style: const TextStyle(
+                    color: Colors.white, fontWeight: FontWeight.bold),
+              ),
+              duration: const Duration(seconds: 2),
+            ),
+          );
+        } else {
+          throw Exception(
+              res['message'] ?? 'Fallo al lanzar el juego en el PC.');
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: const Color(0xFFEF4444),
+            content: Text(
+              'Error al lanzar: ${e.toString().replaceAll('Exception: ', '')}',
+              style: const TextStyle(
+                  color: Colors.white, fontWeight: FontWeight.w600),
+            ),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _launchingGameId = null);
+      }
+    }
+  }
+
+  List<Map<String, dynamic>> get _filteredGames {
+    return _games.where((game) {
+      final name = (game['name'] as String? ?? '').toLowerCase();
+      final plat = (game['platform'] as String? ?? '').toUpperCase();
+      final matchesQuery = _gamesSearchQuery.isEmpty ||
+          name.contains(_gamesSearchQuery.toLowerCase());
+      final matchesPlatform =
+          _gamesPlatformFilter == 'ALL' || plat == _gamesPlatformFilter;
+      return matchesQuery && matchesPlatform;
+    }).toList();
+  }
+
   List<Map<String, dynamic>> get _filteredInstalledApps {
     if (_searchQuery.isEmpty) return _apps;
     final q = _searchQuery.toLowerCase();
@@ -928,14 +1341,14 @@ class _AppsScreenState extends State<AppsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final safeInitialIndex = widget.initialTabIndex.clamp(0, 1);
+    final safeInitialIndex = widget.initialTabIndex.clamp(0, 2);
 
     return LayoutBuilder(
       builder: (context, constraints) {
         final isLandscape = constraints.maxWidth > constraints.maxHeight;
 
         return DefaultTabController(
-          length: 2,
+          length: 3,
           initialIndex: safeInitialIndex,
           child: AppBackground(
             child: Scaffold(
@@ -952,7 +1365,9 @@ class _AppsScreenState extends State<AppsScreen> {
                         onPressed: _cancelSelectionMode,
                       ),
                       title: Text(
-                        '${_selectedFavoriteKeys.length} seleccionada(s)',
+                        _selectedFavoriteKeys.isEmpty
+                            ? 'Selecciona accesos a eliminar'
+                            : '${_selectedFavoriteKeys.length} seleccionada(s)',
                         style: const TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.bold,
@@ -960,16 +1375,17 @@ class _AppsScreenState extends State<AppsScreen> {
                         ),
                       ),
                       actions: [
-                        IconButton(
-                          icon: const Icon(Icons.delete_outline_rounded,
-                              color: Color(0xFFEF4444), size: 24),
-                          tooltip: 'Eliminar seleccionadas',
-                          onPressed: _deleteSelectedFavorites,
-                        ),
+                        if (_selectedFavoriteKeys.isNotEmpty)
+                          IconButton(
+                            icon: const Icon(Icons.delete_outline_rounded,
+                                color: Color(0xFFEF4444), size: 24),
+                            tooltip: 'Eliminar seleccionadas',
+                            onPressed: _deleteSelectedFavorites,
+                          ),
                       ],
                     )
                   : isLandscape
-                      // EN HORIZONTAL: Una única barra ultrafina (42px) integrando pestañas + recarga
+                      // EN HORIZONTAL: Una única barra ultrafina (42px) integrando 3 pestañas + recarga
                       ? AppBar(
                           backgroundColor:
                               const Color(0xFF11141C).withOpacity(0.92),
@@ -982,10 +1398,11 @@ class _AppsScreenState extends State<AppsScreen> {
                             labelColor: Colors.white,
                             unselectedLabelColor: Color(0xFF94A3B8),
                             labelStyle: TextStyle(
-                                fontWeight: FontWeight.bold, fontSize: 12.5),
+                                fontWeight: FontWeight.bold, fontSize: 12),
                             tabs: [
                               Tab(height: 38, text: 'Instaladas y Webs'),
                               Tab(height: 38, text: 'Abiertas (Procesos)'),
+                              Tab(height: 38, text: 'Juegos instalados'),
                             ],
                           ),
                           actions: [
@@ -996,17 +1413,18 @@ class _AppsScreenState extends State<AppsScreen> {
                               onPressed: () {
                                 _loadInstalledApps();
                                 _loadRunningApps();
+                                _loadGames();
                               },
                             ),
                           ],
                         )
-                      // EN VERTICAL: Barra estándar con pestañas claras
+                      // EN VERTICAL: Barra estándar con 3 pestañas claras
                       : AppBar(
                           backgroundColor:
                               const Color(0xFF11141C).withOpacity(0.92),
                           elevation: 0,
                           title: const Text(
-                            'Aplicaciones y Webs',
+                            'Aplicaciones, Webs y Juegos',
                             style: TextStyle(
                                 fontSize: 16,
                                 fontWeight: FontWeight.bold,
@@ -1018,16 +1436,21 @@ class _AppsScreenState extends State<AppsScreen> {
                             labelColor: Colors.white,
                             unselectedLabelColor: Color(0xFF94A3B8),
                             labelStyle: TextStyle(
-                                fontWeight: FontWeight.bold, fontSize: 13),
+                                fontWeight: FontWeight.bold, fontSize: 11.5),
                             tabs: [
                               Tab(
-                                icon: Icon(Icons.apps_rounded, size: 20),
-                                text: 'Instaladas (Abrir)',
+                                icon: Icon(Icons.apps_rounded, size: 19),
+                                text: 'Instaladas',
                               ),
                               Tab(
                                 icon:
-                                    Icon(Icons.view_carousel_rounded, size: 20),
-                                text: 'Abiertas (Cerrar)',
+                                    Icon(Icons.view_carousel_rounded, size: 19),
+                                text: 'Abiertas',
+                              ),
+                              Tab(
+                                icon:
+                                    Icon(Icons.sports_esports_rounded, size: 19),
+                                text: 'Juegos instalados',
                               ),
                             ],
                           ),
@@ -1035,10 +1458,11 @@ class _AppsScreenState extends State<AppsScreen> {
                             IconButton(
                               icon: const Icon(Icons.refresh,
                                   color: Colors.white70),
-                              tooltip: 'Recargar aplicaciones y procesos',
+                              tooltip: 'Recargar aplicaciones, procesos y juegos',
                               onPressed: () {
                                 _loadInstalledApps();
                                 _loadRunningApps();
+                                _loadGames();
                               },
                             ),
                           ],
@@ -1048,6 +1472,7 @@ class _AppsScreenState extends State<AppsScreen> {
                   children: [
                     _buildInstalledTab(isLandscape: isLandscape),
                     _buildRunningTab(isLandscape: isLandscape),
+                    _buildGamesTab(isLandscape: isLandscape),
                   ],
                 ),
               ),
@@ -1064,13 +1489,14 @@ class _AppsScreenState extends State<AppsScreen> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final isWide = constraints.maxWidth >= 600;
-        final favCrossAxisCount =
-            constraints.maxWidth >= 820 ? 4 : (isWide ? 3 : 2);
+        final favCrossAxisCount = constraints.maxWidth >= 820
+            ? 6
+            : (isWide ? 5 : (constraints.maxWidth < 360 ? 3 : 4));
 
         return CustomScrollView(
           slivers: [
             // =================================================================
-            // PRIMER APARTADO: MIS APLICACIONES • ACCESO RÁPIDO (APPS + WEBS)
+            // PRIMER APARTADO: MIS APLICACIONES • ACCESO RÁPIDO (CUADRADAS + DRAG&DROP)
             // =================================================================
             SliverToBoxAdapter(
               child: Container(
@@ -1103,7 +1529,26 @@ class _AppsScreenState extends State<AppsScreen> {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 8),
+                        if (_favoriteApps.isNotEmpty) ...[
+                          const SizedBox(width: 4),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            icon: Icon(
+                              _isSelectionMode
+                                  ? Icons.close_rounded
+                                  : Icons.checklist_rounded,
+                              color: _isSelectionMode
+                                  ? const Color(0xFFEF4444)
+                                  : const Color(0xFF94A3B8),
+                              size: 19,
+                            ),
+                            tooltip: _isSelectionMode
+                                ? 'Salir de selección'
+                                : 'Seleccionar para eliminar',
+                            onPressed: _toggleSelectionModeHeader,
+                          ),
+                        ],
+                        const SizedBox(width: 4),
                         TextButton.icon(
                           style: TextButton.styleFrom(
                             backgroundColor:
@@ -1118,13 +1563,86 @@ class _AppsScreenState extends State<AppsScreen> {
                           ),
                           icon: const Icon(Icons.add_rounded, size: 16),
                           label: const Text(
-                            '+ Añadir',
+                            'Añadir',
                             style: TextStyle(
                                 fontSize: 12, fontWeight: FontWeight.bold),
                           ),
                           onPressed: _showAddFavoriteModal,
                         ),
                       ],
+                    ),
+                    // Zona de papelera visible solo mientras se arrastra una tarjeta
+                    AnimatedSize(
+                      duration: AppMotion.duration(context, AppMotion.micro),
+                      curve: AppMotion.standardCurve,
+                      child: _draggingFavoriteIndex != null
+                          ? Padding(
+                              padding: const EdgeInsets.only(top: 6, bottom: 2),
+                              child: DragTarget<int>(
+                                onWillAcceptWithDetails: (_) => true,
+                                onAcceptWithDetails: (details) {
+                                  final idx = details.data;
+                                  setState(() {
+                                    _draggingFavoriteIndex = null;
+                                    _hoverTargetFavoriteIndex = null;
+                                  });
+                                  _removeFavoriteByIndex(idx);
+                                },
+                                builder: (ctx, candidateData, rejectedData) {
+                                  final isHot = candidateData.isNotEmpty;
+                                  return AnimatedContainer(
+                                    duration: AppMotion.duration(
+                                        context, AppMotion.micro),
+                                    curve: AppMotion.standardCurve,
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 12, vertical: 9),
+                                    decoration: BoxDecoration(
+                                      color: isHot
+                                          ? const Color(0xFFEF4444)
+                                              .withOpacity(0.28)
+                                          : const Color(0xFFEF4444)
+                                              .withOpacity(0.12),
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                        color: const Color(0xFFEF4444)
+                                            .withOpacity(isHot ? 0.95 : 0.45),
+                                        width: isHot ? 1.8 : 1.1,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: [
+                                        Icon(
+                                          Icons.delete_outline_rounded,
+                                          color: isHot
+                                              ? Colors.white
+                                              : const Color(0xFFFCA5A5),
+                                          size: 18,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          isHot
+                                              ? 'Suelta para eliminar'
+                                              : 'Arrastra aquí para eliminar • O suelta sobre otra tarjeta para reordenar',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: isHot
+                                                ? Colors.white
+                                                : const Color(0xFFFCA5A5),
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                },
+                              ),
+                            )
+                          : const SizedBox.shrink(),
                     ),
                     const SizedBox(height: 8),
                     if (_isLoadingFavorites)
@@ -1181,149 +1699,13 @@ class _AppsScreenState extends State<AppsScreen> {
                           crossAxisCount: favCrossAxisCount,
                           mainAxisSpacing: 8,
                           crossAxisSpacing: 8,
-                          childAspectRatio: isWide ? 3.2 : 2.55,
+                          childAspectRatio: 1.0,
                         ),
                         itemBuilder: (_, idx) {
                           final fav = _favoriteApps[idx];
-                          final isLaunching = _launchingKey == fav.uniqueKey;
-                          final isSelected =
-                              _selectedFavoriteKeys.contains(fav.uniqueKey);
-                          final meta = BrandCatalog.resolve(
-                            name: fav.name,
-                            targetPath: fav.targetPath,
-                            url: fav.url,
-                            isWeb: fav.isWeb,
-                          );
-                          final brandColor = Color(meta.primaryColorHex);
-
-                          return AnimatedScale(
-                            scale: AppMotion.pressScale(
-                              context,
-                              pressed: isSelected,
-                              activeScale: 0.98,
-                            ),
-                            duration: AppMotion.duration(
-                                context, AppMotion.micro),
-                            curve: AppMotion.standardCurve,
-                            child: Material(
-                              color: isSelected
-                                  ? const Color(0xFF261C2E)
-                                  : const Color(0xFF161A23).withOpacity(0.92),
-                              borderRadius: BorderRadius.circular(14),
-                              child: InkWell(
-                                borderRadius: BorderRadius.circular(14),
-                                onTap: isLaunching
-                                    ? null
-                                    : () {
-                                        if (_isSelectionMode) {
-                                          _toggleFavoriteSelection(fav);
-                                        } else {
-                                          _launchFavoriteItem(fav);
-                                        }
-                                      },
-                                onLongPress: () =>
-                                    _toggleFavoriteSelection(fav),
-                                child: AnimatedContainer(
-                                  duration: AppMotion.duration(
-                                      context, AppMotion.micro),
-                                  curve: AppMotion.standardCurve,
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 10, vertical: 6),
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(14),
-                                    border: Border.all(
-                                      color: isSelected
-                                          ? const Color(0xFFEF4444)
-                                          : brandColor.withOpacity(0.38),
-                                      width: isSelected ? 2.0 : 1.1,
-                                    ),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      SmoothStateSwitcher(
-                                        duration: AppMotion.micro,
-                                        child: isLaunching
-                                            ? Container(
-                                                key: const ValueKey(
-                                                    'fav_launching'),
-                                                width: 36,
-                                                height: 36,
-                                                decoration: BoxDecoration(
-                                                  color: brandColor
-                                                      .withOpacity(0.18),
-                                                  borderRadius:
-                                                      BorderRadius.circular(10),
-                                                ),
-                                                child: Padding(
-                                                  padding:
-                                                      const EdgeInsets.all(8),
-                                                  child:
-                                                      CircularProgressIndicator(
-                                                    strokeWidth: 2,
-                                                    color: brandColor,
-                                                  ),
-                                                ),
-                                              )
-                                            : BrandIcon(
-                                                key: ValueKey(fav.uniqueKey),
-                                                name: fav.name,
-                                                targetPath: fav.targetPath,
-                                                url: fav.url,
-                                                isWeb: fav.isWeb,
-                                                size: 36,
-                                                borderRadius: 10,
-                                              ),
-                                      ),
-                                      const SizedBox(width: 10),
-                                      Expanded(
-                                        child: Column(
-                                          mainAxisAlignment:
-                                              MainAxisAlignment.center,
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              fav.name,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: const TextStyle(
-                                                color: Colors.white,
-                                                fontWeight: FontWeight.bold,
-                                                fontSize: 13,
-                                              ),
-                                            ),
-                                            if (fav.isWeb)
-                                              Text(
-                                                fav.url.replaceFirst(
-                                                    RegExp(r'^https?://'), ''),
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
-                                                  color: Color(0xFF7DD3FC),
-                                                  fontSize: 10,
-                                                ),
-                                              ),
-                                          ],
-                                        ),
-                                      ),
-                                      SmoothStateSwitcher(
-                                        duration: AppMotion.micro,
-                                        child: isSelected
-                                            ? const Icon(
-                                                Icons.check_circle_rounded,
-                                                key: ValueKey('fav_selected'),
-                                                color: Color(0xFFEF4444),
-                                                size: 20,
-                                              )
-                                            : const SizedBox.shrink(
-                                                key: ValueKey('fav_unselected'),
-                                              ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
+                          return _buildDraggableSquareFavoriteCard(
+                            fav: fav,
+                            index: idx,
                           );
                         },
                       ),
@@ -1333,34 +1715,75 @@ class _AppsScreenState extends State<AppsScreen> {
             ),
 
             // =================================================================
-            // BUSCADOR COMPACTO DEL CATÁLOGO COMPLETO
+            // BUSCADOR COMPACTO + ACCIÓN "ABRIR URL" JUSTO DEBAJO
             // =================================================================
             SliverToBoxAdapter(
               child: Container(
                 padding: EdgeInsets.fromLTRB(
                     14, isLandscape ? 6 : 10, 14, isLandscape ? 6 : 10),
                 color: const Color(0xFF0F1117).withOpacity(0.84),
-                child: TextField(
-                  onChanged: (val) =>
-                      setState(() => _searchQuery = val.trim()),
-                  style: const TextStyle(color: Colors.white, fontSize: 14),
-                  decoration: InputDecoration(
-                    hintText:
-                        'Buscar en ${filtered.length} aplicaciones del PC...',
-                    hintStyle:
-                        const TextStyle(color: Colors.white38, fontSize: 13.5),
-                    prefixIcon: const Icon(Icons.search,
-                        color: Colors.white54, size: 20),
-                    filled: true,
-                    fillColor: const Color(0xFF161A23),
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                        vertical: 10, horizontal: 14),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide.none,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextField(
+                      onChanged: (val) =>
+                          setState(() => _searchQuery = val.trim()),
+                      style: const TextStyle(color: Colors.white, fontSize: 14),
+                      decoration: InputDecoration(
+                        hintText:
+                            'Buscar en ${filtered.length} aplicaciones del PC...',
+                        hintStyle: const TextStyle(
+                            color: Colors.white38, fontSize: 13.5),
+                        prefixIcon: const Icon(Icons.search,
+                            color: Colors.white54, size: 20),
+                        filled: true,
+                        fillColor: const Color(0xFF161A23),
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                            vertical: 10, horizontal: 14),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
                     ),
-                  ),
+                    const SizedBox(height: 8),
+                    SubtleTapScale(
+                      onTap: _showOpenUrlDialog,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 9),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0EA5E9).withOpacity(0.14),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: const Color(0xFF0EA5E9).withOpacity(0.4),
+                          ),
+                        ),
+                        child: const Row(
+                          children: [
+                            Icon(Icons.open_in_browser_rounded,
+                                color: Color(0xFF38BDF8), size: 19),
+                            SizedBox(width: 9),
+                            Expanded(
+                              child: Text(
+                                'Abrir URL en el navegador del PC',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            Icon(Icons.arrow_forward_ios_rounded,
+                                color: Color(0xFF38BDF8), size: 13),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -2041,6 +2464,504 @@ class _AppsScreenState extends State<AppsScreen> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  /// Tarjeta cuadrada (1:1) con icono centrado + nombre debajo y reordenación arrastrando.
+  Widget _buildDraggableSquareFavoriteCard({
+    required FavoriteApp fav,
+    required int index,
+  }) {
+    final isLaunching = _launchingKey == fav.uniqueKey;
+    final isSelected = _selectedFavoriteKeys.contains(fav.uniqueKey);
+    final isHoverTarget = _hoverTargetFavoriteIndex == index;
+    final meta = BrandCatalog.resolve(
+      name: fav.name,
+      targetPath: fav.targetPath,
+      url: fav.url,
+      isWeb: fav.isWeb,
+    );
+    final brandColor = Color(meta.primaryColorHex);
+
+    Widget buildSquareBody({bool isDraggingFeedback = false}) {
+      return AnimatedContainer(
+        duration: AppMotion.duration(context, AppMotion.micro),
+        curve: AppMotion.standardCurve,
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+        decoration: BoxDecoration(
+          color: isSelected
+              ? const Color(0xFF261C2E)
+              : (isHoverTarget
+                  ? brandColor.withOpacity(0.22)
+                  : const Color(0xFF161A23).withOpacity(0.94)),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: isSelected
+                ? const Color(0xFFEF4444)
+                : (isHoverTarget
+                    ? const Color(0xFFF59E0B)
+                    : brandColor.withOpacity(isDraggingFeedback ? 0.85 : 0.36)),
+            width: (isSelected || isHoverTarget || isDraggingFeedback)
+                ? 2.0
+                : 1.1,
+          ),
+          boxShadow: isDraggingFeedback
+              ? [
+                  BoxShadow(
+                    color: Colors.black.withOpacity(0.45),
+                    blurRadius: 16,
+                    offset: const Offset(0, 6),
+                  ),
+                ]
+              : null,
+        ),
+        child: Stack(
+          children: [
+            Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SmoothStateSwitcher(
+                    duration: AppMotion.micro,
+                    child: isLaunching
+                        ? Container(
+                            key: const ValueKey('sq_fav_loading'),
+                            width: 38,
+                            height: 38,
+                            decoration: BoxDecoration(
+                              color: brandColor.withOpacity(0.18),
+                              borderRadius: BorderRadius.circular(11),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.all(8),
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: brandColor,
+                              ),
+                            ),
+                          )
+                        : BrandIcon(
+                            key: ValueKey('sq_${fav.uniqueKey}'),
+                            name: fav.name,
+                            targetPath: fav.targetPath,
+                            url: fav.url,
+                            isWeb: fav.isWeb,
+                            size: 38,
+                            borderRadius: 11,
+                          ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    fav.name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 11,
+                      height: 1.15,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (isSelected)
+              const Positioned(
+                top: 0,
+                right: 0,
+                child: Icon(
+                  Icons.check_circle_rounded,
+                  color: Color(0xFFEF4444),
+                  size: 17,
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
+    final tappableCard = GestureDetector(
+      onTap: isLaunching
+          ? null
+          : () {
+              if (_isSelectionMode) {
+                _toggleFavoriteSelection(fav);
+              } else {
+                _launchFavoriteItem(fav);
+              }
+            },
+      child: buildSquareBody(),
+    );
+
+    if (_isSelectionMode) {
+      return AnimatedScale(
+        scale: AppMotion.pressScale(
+          context,
+          pressed: isSelected,
+          activeScale: 0.96,
+        ),
+        duration: AppMotion.duration(context, AppMotion.micro),
+        curve: AppMotion.standardCurve,
+        child: tappableCard,
+      );
+    }
+
+    return DragTarget<int>(
+      onWillAcceptWithDetails: (details) => details.data != index,
+      onMove: (_) {
+        if (_hoverTargetFavoriteIndex != index) {
+          setState(() => _hoverTargetFavoriteIndex = index);
+        }
+      },
+      onLeave: (_) {
+        if (_hoverTargetFavoriteIndex == index) {
+          setState(() => _hoverTargetFavoriteIndex = null);
+        }
+      },
+      onAcceptWithDetails: (details) {
+        final fromIdx = details.data;
+        setState(() {
+          _hoverTargetFavoriteIndex = null;
+          _draggingFavoriteIndex = null;
+        });
+        _reorderFavorite(fromIdx, index);
+      },
+      builder: (ctx, candidateData, rejectedData) {
+        return LongPressDraggable<int>(
+          data: index,
+          delay: const Duration(milliseconds: 220),
+          onDragStarted: () {
+            HapticFeedback.mediumImpact();
+            setState(() => _draggingFavoriteIndex = index);
+          },
+          onDraggableCanceled: (_, __) {
+            if (mounted) {
+              setState(() {
+                _draggingFavoriteIndex = null;
+                _hoverTargetFavoriteIndex = null;
+              });
+            }
+          },
+          onDragCompleted: () {
+            if (mounted) {
+              setState(() {
+                _draggingFavoriteIndex = null;
+                _hoverTargetFavoriteIndex = null;
+              });
+            }
+          },
+          feedback: Material(
+            color: Colors.transparent,
+            child: SizedBox(
+              width: 88,
+              height: 88,
+              child: buildSquareBody(isDraggingFeedback: true),
+            ),
+          ),
+          childWhenDragging: Opacity(
+            opacity: 0.32,
+            child: buildSquareBody(),
+          ),
+          child: tappableCard,
+        );
+      },
+    );
+  }
+
+  /// Pestaña 3: Juegos instalados (Steam y Epic Games) integrada en Aplicaciones.
+  Widget _buildGamesTab({required bool isLandscape}) {
+    final filtered = _filteredGames;
+
+    return CustomScrollView(
+      slivers: [
+        SliverToBoxAdapter(
+          child: Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: isLandscape ? 12 : 14,
+              vertical: isLandscape ? 6 : 10,
+            ),
+            color: const Color(0xFF0F1117).withOpacity(0.84),
+            child: isLandscape
+                ? Row(
+                    children: [
+                      Expanded(child: _buildGamesSearchField()),
+                      const SizedBox(width: 8),
+                      _buildGameFilterChip('Todos', 'ALL'),
+                      const SizedBox(width: 6),
+                      _buildGameFilterChip('Steam', 'STEAM'),
+                      const SizedBox(width: 6),
+                      _buildGameFilterChip('Epic', 'EPIC'),
+                    ],
+                  )
+                : Column(
+                    children: [
+                      _buildGamesSearchField(),
+                      const SizedBox(height: 8),
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            _buildGameFilterChip('Todos', 'ALL'),
+                            const SizedBox(width: 8),
+                            _buildGameFilterChip('Steam', 'STEAM'),
+                            const SizedBox(width: 8),
+                            _buildGameFilterChip('Epic Games', 'EPIC'),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+          ),
+        ),
+        if (_isLoadingGames)
+          const SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CircularProgressIndicator(color: Color(0xFF10B981)),
+                  SizedBox(height: 14),
+                  Text('Escaneando bibliotecas de Steam y Epic...',
+                      style: TextStyle(color: Colors.white70)),
+                ],
+              ),
+            ),
+          )
+        else if (_gamesErrorMessage != null)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.error_outline,
+                        size: 48, color: Color(0xFFEF4444)),
+                    const SizedBox(height: 12),
+                    Text(
+                      _gamesErrorMessage!,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.white),
+                    ),
+                    const SizedBox(height: 16),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF10B981)),
+                      icon: const Icon(Icons.refresh, color: Colors.white),
+                      label: const Text('Reintentar',
+                          style: TextStyle(color: Colors.white)),
+                      onPressed: _loadGames,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          )
+        else if (filtered.isEmpty)
+          const SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Text(
+                  'No se encontraron juegos con ese filtro.',
+                  style: TextStyle(color: Colors.white54, fontSize: 14),
+                ),
+              ),
+            ),
+          )
+        else
+          SliverPadding(
+            padding: EdgeInsets.all(isLandscape ? 10 : 14),
+            sliver: isLandscape
+                ? SliverGrid(
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 2,
+                      mainAxisSpacing: 8,
+                      crossAxisSpacing: 8,
+                      mainAxisExtent: 74,
+                    ),
+                    delegate: SliverChildBuilderDelegate(
+                      (ctx, index) => _buildGameTile(filtered[index]),
+                      childCount: filtered.length,
+                    ),
+                  )
+                : SliverList(
+                    delegate: SliverChildBuilderDelegate(
+                      (ctx, index) => Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: _buildGameTile(filtered[index]),
+                      ),
+                      childCount: filtered.length,
+                    ),
+                  ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildGamesSearchField() {
+    return TextField(
+      onChanged: (val) => setState(() => _gamesSearchQuery = val.trim()),
+      style: const TextStyle(color: Colors.white, fontSize: 14),
+      decoration: InputDecoration(
+        hintText: 'Buscar juego por título...',
+        hintStyle: const TextStyle(color: Colors.white38, fontSize: 13.5),
+        prefixIcon: const Icon(Icons.search, color: Colors.white54, size: 20),
+        filled: true,
+        fillColor: const Color(0xFF161A23),
+        isDense: true,
+        contentPadding:
+            const EdgeInsets.symmetric(vertical: 10, horizontal: 14),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide.none,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildGameFilterChip(String label, String value) {
+    final isSelected = _gamesPlatformFilter == value;
+    return GestureDetector(
+      onTap: () => setState(() => _gamesPlatformFilter = value),
+      child: AnimatedContainer(
+        duration: AppMotion.duration(context, AppMotion.micro),
+        curve: AppMotion.standardCurve,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: isSelected ? const Color(0xFF6366F1) : const Color(0xFF161A23),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color:
+                isSelected ? const Color(0xFF6366F1) : const Color(0xFF1E2230),
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: isSelected ? Colors.white : Colors.white60,
+            fontSize: 12,
+            fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildGameTile(Map<String, dynamic> game) {
+    final isSteam = (game['platform'] as String?)?.toLowerCase() == 'steam';
+    final cardId = game['id']?.toString() ?? game['game_id']?.toString() ?? '';
+    final isLaunching = _launchingGameId == cardId;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF161A23),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFF1E2230)),
+      ),
+      child: Row(
+        children: [
+          BrandIcon(
+            name: isSteam ? 'Steam' : 'Epic Games',
+            size: 40,
+            borderRadius: 10,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  game['name']?.toString() ?? 'Desconocido',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13.5,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: (isSteam
+                                ? const Color(0xFF66C0F4)
+                                : const Color(0xFF0078F2))
+                            .withOpacity(0.15),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        isSteam ? 'STEAM' : 'EPIC',
+                        style: TextStyle(
+                          color: isSteam
+                              ? const Color(0xFF66C0F4)
+                              : const Color(0xFF3B82F6),
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        'ID: ${game['game_id']}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            color: Colors.white38, fontSize: 10.5),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF10B981),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              minimumSize: const Size(64, 40),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8)),
+            ),
+            onPressed: isLaunching ? null : () => _launchGame(game),
+            child: isLaunching
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, color: Colors.white),
+                  )
+                : const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.play_arrow, size: 16, color: Colors.white),
+                      SizedBox(width: 3),
+                      Text(
+                        'Jugar',
+                        style: TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 12),
+                      ),
+                    ],
+                  ),
+          ),
+        ],
       ),
     );
   }

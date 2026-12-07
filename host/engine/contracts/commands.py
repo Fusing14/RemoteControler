@@ -536,6 +536,7 @@ AllowedSpotifyAction = Literal[
     "cycle_repeat",
     "seek",
     "set_volume",
+    "toggle_like",
 ]
 
 

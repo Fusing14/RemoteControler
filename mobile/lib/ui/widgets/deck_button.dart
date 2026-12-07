@@ -7,6 +7,7 @@ import '../utils/app_motion.dart';
 class DeckButton extends StatefulWidget {
   final String label;
   final IconData icon;
+  final Widget? iconWidget;
   final Color accentColor;
   final Future<void> Function() onPressed;
   final String? subtitle;
@@ -16,6 +17,7 @@ class DeckButton extends StatefulWidget {
     required this.label,
     required this.icon,
     required this.onPressed,
+    this.iconWidget,
     this.accentColor = const Color(0xFF6366F1), // Indigo por defecto
     this.subtitle,
   });
@@ -147,12 +149,22 @@ class _DeckButtonState extends State<DeckButton> {
                                                 effectiveColor),
                                       ),
                                     )
-                                  : Icon(
-                                      widget.icon,
-                                      key: ValueKey(widget.icon.codePoint),
-                                      size: iconSize,
-                                      color: effectiveColor,
-                                    ),
+                                  : (widget.iconWidget != null
+                                      ? SizedBox(
+                                          key: ValueKey(
+                                              'custom_icon_${widget.label}'),
+                                          width: iconSize,
+                                          height: iconSize,
+                                          child: Center(
+                                            child: widget.iconWidget,
+                                          ),
+                                        )
+                                      : Icon(
+                                          widget.icon,
+                                          key: ValueKey(widget.icon.codePoint),
+                                          size: iconSize,
+                                          color: effectiveColor,
+                                        )),
                             ),
                           ),
                           SizedBox(height: gap),

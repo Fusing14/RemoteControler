@@ -383,6 +383,41 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
   - Re-ejecución íntegra de `py_compile` (**68/68 OK**), auditoría AST/Zero-Trust/Flutter 3.19 (**0 violaciones**), `pytest tests -v` (**169/169 passed**), parseo AST Dart (**48/48 OK**), `dart analyze` (**0 issues**) y 11 suites de `mobile/test/` (**60/60 passed**).
   - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
 
+---
+
+## 15. Reorganización del Deck, Apps Cuadradas Arrastrables, Fix de Spotify (Letra/Cola/Me gusta) y Limpieza del Mezclador
+
+### 15.1 Cambios Implementados
+1. **Reorganización del Deck Principal e Iconos de Marca (`deck_screen.dart`, `deck_button.dart`):**
+   - Añadido soporte `iconWidget` en `DeckButton` para renderizar logotipos oficiales de marca (`BrandIcon`) en los botones de **Spotify** (`#1DB954`) y **Discord** (`#5865F2`).
+   - En **Control y Herramientas**: retirados `Abrir URL`, `Juegos Instalados`, `Ver Pantalla`, `Ver Cámara` y `Micrófono al PC`.
+   - En **Energía & Sistema**: movidos `Ver Pantalla`, `Ver Cámara` y `Micrófono al PC` sin duplicados.
+2. **Apartado de Aplicaciones (`apps_screen.dart`, `favorite_apps_service.dart`):**
+   - Añadida la acción **Abrir URL en el navegador del PC** (validación Zero-Trust `OPEN_URL`) justo debajo del buscador de aplicaciones.
+   - Añadida la **3ª pestaña "Juegos instalados"** (`DefaultTabController(length: 3)`) con búsqueda, filtros Steam/Epic y lanzamiento (`GAMES_LIST` / `GAME_LAUNCH`) en vertical y horizontal.
+   - Corregido el bug visual de doble cruz (`+`) en el botón **Añadir**.
+   - Cambiadas las tarjetas de **Mis Aplicaciones • Acceso Rápido** a **cuadradas (`aspectRatio: 1.0`)** con icono centrado y nombre debajo (máx. 2 líneas).
+   - Implementada **reordenación arrastrando (`LongPressDraggable` + `DragTarget`)** persistida por `hostId` en `FavoriteAppsService.reorderFavorites()`, con **zona de papelera** al arrastrar y botón discreto de selección en la cabecera para evitar conflictos entre arrastrar y eliminar.
+3. **Correcciones y Mejoras en Spotify (`spotify_controller.py`, `commands.py`, `remote_models.dart`, `spotify_screen.dart`):**
+   - **Sincronización y centrado real de letras:** Parseo LRC multi-timestamp (`[00:12.50][01:20.00]`) y soporte de `[offset:...]`, ancla temporal cada `250ms` con compensación de latencia (`leadMs: 250`), `GlobalKey` por línea + `Scrollable.ensureVisible(alignment: 0.45)` y pausa automática de `4s` si el usuario hace scroll manual.
+   - **Favorito (Me gusta):** Añadidos scopes `user-library-read` y `user-library-modify`, `is_liked` cacheado en memoria por `track_id` (`GET /v1/me/tracks/contains` con retorno limpio `None` si falta scope), acción `toggle_like` en la whitelist (`PUT`/`DELETE /v1/me/tracks`) y botón de corazón con actualización optimista.
+   - **Ocultación de píldora "API Viva":** Eliminada la píldora de estado cuando la API funciona correctamente; solo aparece un aviso discreto si falta autorización o está en modo básico.
+   - **Lectura completa de cola (hasta 15 canciones):** Descompresión `gzip` (`Accept-Encoding: gzip`) en `_spotify_api_request` para evitar timeouts en payloads grandes de `/v1/me/player/queue`, timeout de `4.0s`, soporte de pistas manuales + automáticas (playlist/álbum/radio, sin imágenes, locales o episodios) y caché de respaldo por `track_id`.
+4. **Limpieza Visual del Mezclador (`audio_mixer_screen.dart`):**
+   - Eliminada la línea secundaria (`proceso.exe • PID`) bajo cada aplicación, dejando únicamente el nombre limpio, botón de silencio, porcentaje y slider.
+
+### 15.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
+- **Tests ampliados:** [test_spotify_controller.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_spotify_controller.py) (+2 tests: LRC multi-timestamp + cola mixta automática/manual + `is_liked`/`toggle_like` + fallback `403` sin scope), [favorite_apps_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/favorite_apps_test.dart) (+1 test de reordenación persistente por `hostId`) y [spotify_and_motion_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/spotify_and_motion_test.dart) (compensación `leadMs` y `isLiked`/`toggle_like`).
+- **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
+  - `py_compile`: **68/68 OK**; auditoría AST Zero-Trust / Flutter 3.19 / Contratos: **29/29 comandos, 0 violaciones**.
+  - `pytest tests -v`: **171/171 passed**.
+  - `dart format --output=none`: **48/48 OK**; `dart analyze`: **0 issues**; **11 suites en `mobile/test/`**: **61/61 passed**.
+  - Modificaciones durante la Vuelta 1: **0 líneas**.
+- **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
+  - Re-ejecución íntegra de `py_compile` (**68/68 OK**), auditoría AST (**0 violaciones**), `pytest tests -v` (**171/171 passed**), `dart format --output=none` (**48/48 OK**), `dart analyze` (**0 issues**) y 11 suites de `mobile/test/` (**61/61 passed**).
+  - Modificaciones durante la Vuelta 2: **0 líneas**.
+
+
 
 
 
