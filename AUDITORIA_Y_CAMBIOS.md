@@ -594,3 +594,32 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 - **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
   - Re-ejecución íntegra idéntica: `py_compile` + auditoría AST/Flutter 3.19/XML/Workflow (**70 py / 49 dart OK, 0 violaciones**), `pytest tests` (**186/186 passed**), `dart format --output=none lib test` (**0 errores**), `dart analyze` (**No issues found!**) y **12 suites en `mobile/test/`** (**79/79 passed**).
   - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
+
+
+---
+
+## 21. Estabilización de Compartir Pantalla (Go Live) en Discord y Aislamiento Total UI/RPC
+
+### 21.1 Cambios Implementados
+1. **Blindaje de la UI de Discord en Móvil (`remote_models.dart`, `discord_screen.dart`, `discord_stream_sheet.dart`):**
+   - **Deduplicación estricta por PID y selección resiliente:** Añadidos `DiscordStreamWindow.deduplicateByPid()` y `DiscordStreamWindow.resolveValidSelection()` invocados automáticamente en `DiscordStatusSnapshot.fromMap`, `_fetchStatus()` y `_buildScreenShareCard()`. Si llegan PIDs duplicados/inválidos o la ventana seleccionada se cierra entre polls, la selección regresa limpiamente a `null` (*"Ventana activa actual"*) sin romper el árbol de widgets.
+   - **Aislamiento de estado (`_isStreamBusy`) y flujo dedicado (`_sendStreamAction`):** Las acciones de Go Live (`toggle_stream`, `set_stream_config`, `focus_discord`) utilizan su propio flag `_isStreamBusy` con `try / finally` (al igual que `_isSaving` y `_isRunningQuickAction` en `discord_stream_sheet.dart`), sin tocar `_isSendingAction`, sin pausar el polling de voz y sin revertir `DiscordStatusSnapshot`. Pulsar **Compartir** o **Configurar** jamás bloquea ni deshabilita **Mutear**, **Ensordecer**, **Colgar** ni el estado del canal.
+   - **Feedback inmediato y transparente:** Muestra un `SnackBar` breve con el resultado exacto devuelto por el Host (por ejemplo, `"Atajo CTRL+SHIFT+F9 enviado a [Ventana]"` o el motivo exacto si Discord está cerrado, fuera de canal de voz o si falló).
+2. **Reparación de `toggle_stream` y Aislamiento de RPC en Host (`host/engine/handlers/discord_rpc.py`):**
+   - **Envío fiable del atajo Go Live (`_send_raw_hotkey_win32`):** Separado en dos lotes `SendInput` con `wVk` + `wScan` (`MapVirtualKeyW`): `KEY_DOWN` completo → pausa de `35ms` (`HOTKEY_HOLD_SECONDS`) para que Windows y el hook global de Discord registren el acorde → liberación garantizada `KEY_UP` en **orden inverso** dentro de `try / finally` para que `Ctrl`, `Shift` o `Alt` nunca queden pulsados.
+   - **Enfoque seguro de ventana destino (`_bring_window_to_foreground_win32`):** Usa `AllowSetForegroundWindow(ASFW_ANY)` + `ShowWindow(SW_RESTORE)` si está minimizada + `BringWindowToTop` + `SetForegroundWindow` sin colgar hilos.
+   - **Cero contención con Discord RPC y aislamiento de `DISCORD_STATUS`:** `toggle_stream`, `focus_discord` y `list_streamable_windows` nunca adquieren `_rpc_client._lock` (las comprobaciones de voz usan instantáneas sin bloqueo `rpc_connected_snapshot` / `in_voice_channel_snapshot`). `list_streamable_windows()` incorpora caché corta TTL de `2.5s`, deduplicación estricta por `pid` y doble guarda `try / except` devolviendo `[]` en caso de fallo Win32 sin romper nunca `DISCORD_STATUS`.
+   - **Respuestas controladas sin excepciones:** Si Discord está cerrado, fuera de canal de voz o la ventana destino se cerró, `toggle_stream` retorna un resultado estructurado (`ok: False`, `stream_triggered: False`, `message` claro) sin lanzar excepciones.
+
+### 21.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
+- **Tests añadidos:**
+  - [test_discord_rpc.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_discord_rpc.py) (**+3 tests**): liberación garantizada en orden inverso de `_send_raw_hotkey_win32` (incluso ante excepción durante la pausa), aislamiento de fallo en `list_streamable_windows` dentro de `DISCORD_STATUS`, y comportamiento no bloqueante/sin excepciones de `toggle_stream` cuando Discord está cerrado, fuera de voz o con `_rpc_client._lock` ocupado por otro hilo.
+  - [brand_wallpaper_discord_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/brand_wallpaper_discord_test.dart) (**+1 test**): deduplicación de `stream_windows` por PID y resolución segura de `resolveValidSelection` ante ventanas cambiantes o listas vacías.
+- **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
+  - `py_compile` + auditoría AST Zero-Trust / Flutter 3.19: **70/70 Python OK, 49 Dart lib OK, 0 violaciones** (`0` `shell=True`, `0` `os.system()`, `0` `.withValues(`, `0` `WidgetStateProperty`, `0` `MaterialPageRoute(`, `0` `// TODO`).
+  - `pytest tests`: **189/189 passed**.
+  - `dart format --output=none lib test`: **0 errores**; `dart analyze`: **No issues found!**; **12 suites en `mobile/test/`**: **80/80 passed**.
+  - Modificaciones realizadas durante la Vuelta 1: **0 líneas**.
+- **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
+  - Re-ejecución íntegra idéntica: `py_compile` + auditoría AST/Flutter 3.19 (**70 py / 49 dart OK, 0 violaciones**), `pytest tests` (**189/189 passed**), `dart format --output=none lib test` (**0 errores**), `dart analyze` (**No issues found!**) y **12 suites en `mobile/test/`** (**80/80 passed**).
+  - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.

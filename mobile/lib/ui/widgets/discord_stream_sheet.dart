@@ -89,15 +89,20 @@ class _DiscordStreamSettingsSheetState
     if (rawHotkey.isEmpty) return;
 
     setState(() => _isSaving = true);
-    final ok = await widget.onSaveConfig(
-      streamHotkey: rawHotkey,
-      preferredQuality: _quality,
-      preferredFps: _fps,
-      streamAudio: _streamAudio,
-    );
-    if (!mounted) return;
-    setState(() => _isSaving = false);
-    if (ok) {
+    var ok = false;
+    try {
+      ok = await widget.onSaveConfig(
+        streamHotkey: rawHotkey,
+        preferredQuality: _quality,
+        preferredFps: _fps,
+        streamAudio: _streamAudio,
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isSaving = false);
+      }
+    }
+    if (ok && mounted) {
       Navigator.of(context).pop();
     }
   }
@@ -106,20 +111,25 @@ class _DiscordStreamSettingsSheetState
     if (_isRunningQuickAction) return;
     HapticFeedback.selectionClick();
     setState(() => _isRunningQuickAction = true);
-    final ok = await widget.onQuickAction(action);
-    if (!mounted) return;
-    setState(() {
-      _isRunningQuickAction = false;
-      if (ok) {
-        if (action == 'toggle_mute') {
-          _muted = !_muted;
-        } else if (action == 'toggle_noise_suppression') {
-          _noiseSuppression = !_noiseSuppression;
-        } else if (action == 'toggle_echo_cancellation') {
-          _echoCancellation = !_echoCancellation;
-        }
+    var ok = false;
+    try {
+      ok = await widget.onQuickAction(action);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isRunningQuickAction = false;
+          if (ok) {
+            if (action == 'toggle_mute') {
+              _muted = !_muted;
+            } else if (action == 'toggle_noise_suppression') {
+              _noiseSuppression = !_noiseSuppression;
+            } else if (action == 'toggle_echo_cancellation') {
+              _echoCancellation = !_echoCancellation;
+            }
+          }
+        });
       }
-    });
+    }
   }
 
   @override

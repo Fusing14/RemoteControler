@@ -111,9 +111,16 @@ IPC_OP_PONG = 4
 MAX_IPC_FRAME_BYTES = 1048576  # 1 MiB límite defensivo contra frames malformados
 INCOMING_CALL_TTL_SECONDS = 45.0
 AUTH_FAILURE_BACKOFF_SECONDS = 3.0
+STREAM_WINDOWS_CACHE_TTL_SECONDS = 2.5
+HOTKEY_HOLD_SECONDS = 0.035
 
 # Estado local en memoria para modo fallback y seguimiento de llamadas entrantes
 _state_lock = threading.RLock()
+_stream_windows_cache_lock = threading.Lock()
+_stream_windows_cache: Dict[str, Any] = {
+    "items": [],
+    "fetched_at": 0.0,
+}
 _fallback_muted: bool = False
 _fallback_deafened: bool = False
 _cached_incoming_call: Dict[str, Any] = {
@@ -900,6 +907,9 @@ class DiscordRpcClient:
         self._channel_name: Optional[str] = None
         self._voice_states: Dict[str, Dict[str, Any]] = {}
         self._speaking_users: Set[str] = set()
+        # Instantánea sin bloqueo para comprobaciones rápidas en acciones Win32 locales (ej. Go Live)
+        self.rpc_connected_snapshot: bool = False
+        self.in_voice_channel_snapshot: bool = False
 
     @property
     def is_connected(self) -> bool:
@@ -932,6 +942,8 @@ class DiscordRpcClient:
         self._channel_name = None
         self._voice_states.clear()
         self._speaking_users.clear()
+        self.rpc_connected_snapshot = False
+        self.in_voice_channel_snapshot = False
 
     def _handle_event_locked(self, frame: Dict[str, Any]) -> None:
         """Procesa un evento DISPATCH recibido por la tubería IPC de Discord."""
@@ -955,6 +967,7 @@ class DiscordRpcClient:
                 if old_ch:
                     self._unsubscribe_channel_events_locked(old_ch)
                 self._subscribed_channel_id = None
+                self.in_voice_channel_snapshot = bool(new_ch_str)
                 if new_ch_str:
                     with _state_lock:
                         _cached_incoming_call = {
@@ -1256,6 +1269,7 @@ class DiscordRpcClient:
 
         self._connected_client_id = client_id
         self._authenticated = True
+        self.rpc_connected_snapshot = True
         self._last_error = None
         self._last_auth_fail_ts = 0.0
         self._subscribe_base_events_locked()
@@ -1264,9 +1278,10 @@ class DiscordRpcClient:
     def sync_channel_subscription(self, channel_id: Optional[str]) -> None:
         """Asegura que las suscripciones SPEAKING/VOICE_STATE coincidan con el canal activo."""
         with self._lock:
+            clean_ch = str(channel_id) if channel_id else None
+            self.in_voice_channel_snapshot = bool(clean_ch)
             if not self.is_connected:
                 return
-            clean_ch = str(channel_id) if channel_id else None
             if clean_ch == self._subscribed_channel_id:
                 return
             if self._subscribed_channel_id:
@@ -1495,12 +1510,19 @@ def _find_discord_window_hwnd() -> Optional[int]:
     return found_hwnd[0] if found_hwnd else None
 
 
-def _send_raw_hotkey_win32(vk_codes: Tuple[int, ...]) -> None:
+def _send_raw_hotkey_win32(
+    vk_codes: Tuple[int, ...],
+    hold_seconds: float = HOTKEY_HOLD_SECONDS,
+) -> None:
     """
     Envía una combinación de teclas mediante Win32 SendInput con hardware ScanCodes reales
-    sobre la ventana actualmente enfocada, sin cambiar de foco ni usar shell=True.
+    sobre la ventana actualmente enfocada, sin retener locks de RPC ni usar shell=True:
+    1. Envía todos los KEY_DOWN (wVk + wScan).
+    2. Espera 25-40 ms para que Windows y el hook global de Discord registren el acorde.
+    3. En bloque `finally`, libera SIEMPRE todas las teclas en orden inverso (KEY_UP)
+       para garantizar que Ctrl, Shift o Alt jamás queden pulsados en Windows.
     """
-    if sys.platform != "win32":
+    if sys.platform != "win32" or not vk_codes:
         return
 
     from host.engine.handlers.input_remote import (
@@ -1514,9 +1536,13 @@ def _send_raw_hotkey_win32(vk_codes: Tuple[int, ...]) -> None:
     user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
     user32.MapVirtualKeyW.restype = wintypes.UINT
 
-    events: List[_INPUT] = []
-    for vk in vk_codes:
-        scan = int(user32.MapVirtualKeyW(int(vk), 0) or 0)
+    key_pairs: List[Tuple[int, int]] = [
+        (int(vk), int(user32.MapVirtualKeyW(int(vk), 0) or 0))
+        for vk in vk_codes
+    ]
+
+    down_events: List[_INPUT] = []
+    for vk, scan in key_pairs:
         down = _INPUT()
         down.type = INPUT_KEYBOARD
         down.union.ki.wVk = vk
@@ -1524,10 +1550,10 @@ def _send_raw_hotkey_win32(vk_codes: Tuple[int, ...]) -> None:
         down.union.ki.dwFlags = 0
         down.union.ki.time = 0
         down.union.ki.dwExtraInfo = 0
-        events.append(down)
+        down_events.append(down)
 
-    for vk in reversed(vk_codes):
-        scan = int(user32.MapVirtualKeyW(int(vk), 0) or 0)
+    up_events: List[_INPUT] = []
+    for vk, scan in reversed(key_pairs):
         up = _INPUT()
         up.type = INPUT_KEYBOARD
         up.union.ki.wVk = vk
@@ -1535,10 +1561,26 @@ def _send_raw_hotkey_win32(vk_codes: Tuple[int, ...]) -> None:
         up.union.ki.dwFlags = KEYEVENTF_KEYUP
         up.union.ki.time = 0
         up.union.ki.dwExtraInfo = 0
-        events.append(up)
+        up_events.append(up)
 
     _sync_input_desktop()
-    _dispatch_win32_inputs(events)
+    try:
+        _dispatch_win32_inputs(down_events)
+        if hold_seconds > 0:
+            time.sleep(max(0.025, min(float(hold_seconds), 0.08)))
+    finally:
+        # Liberar SIEMPRE todas las teclas en orden inverso para impedir modificadores atascados
+        try:
+            _dispatch_win32_inputs(up_events)
+        except Exception as exc:
+            logger.warning("Error liberando teclas en _send_raw_hotkey_win32: %s", exc)
+
+
+def invalidate_stream_windows_cache() -> None:
+    """Invalida la caché TTL de ventanas visibles de Go Live."""
+    with _stream_windows_cache_lock:
+        _stream_windows_cache["items"] = []
+        _stream_windows_cache["fetched_at"] = 0.0
 
 
 def _get_process_name_cached(pid: int, cache: Dict[int, str]) -> str:
@@ -1553,89 +1595,145 @@ def _get_process_name_cached(pid: int, cache: Dict[int, str]) -> str:
     return name
 
 
-def list_streamable_windows(max_items: int = 16) -> List[Dict[str, Any]]:
+def list_streamable_windows(
+    max_items: int = 16,
+    use_cache: bool = True,
+) -> List[Dict[str, Any]]:
     """
-    Devuelve una lista compacta de ventanas de usuario visibles aptas para compartir en Discord Go Live:
-    [{"pid": int, "title": str, "process_name": str}].
-    Filtra ventanas ocultas, tool windows, sistema y la propia ventana de SecureDeck/Discord.
+    Devuelve una lista compacta y deduplicada por PID de ventanas de usuario visibles aptas
+    para compartir en Discord Go Live: [{"pid": int, "title": str, "process_name": str}].
+    Usa caché corta (2.5s) y captura cualquier fallo Win32 devolviendo [] para no romper DISCORD_STATUS.
     """
     if sys.platform != "win32":
         return []
 
-    user32 = ctypes.windll.user32
-    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    GWL_EXSTYLE = -20
-    WS_EX_TOOLWINDOW = 0x00000080
-
-    user32.IsWindowVisible.argtypes = [wintypes.HWND]
-    user32.IsWindowVisible.restype = wintypes.BOOL
-    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
-    user32.GetWindowTextLengthW.restype = ctypes.c_int
-    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-    user32.GetWindowTextW.restype = ctypes.c_int
-    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
-    user32.GetWindowLongW.restype = ctypes.c_long
-    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
-
-    current_pid = os.getpid()
-    proc_cache: Dict[int, str] = {}
-    seen_keys: Set[Tuple[int, str]] = set()
-    windows: List[Dict[str, Any]] = []
-
-    def _enum_cb(hwnd: int, _lparam: int) -> bool:
-        try:
-            if len(windows) >= max_items:
-                return False
-            if not user32.IsWindowVisible(hwnd):
-                return True
-            ex_style = int(user32.GetWindowLongW(hwnd, GWL_EXSTYLE) or 0)
-            if ex_style & WS_EX_TOOLWINDOW:
-                return True
-
-            length = int(user32.GetWindowTextLengthW(hwnd) or 0)
-            if length <= 0:
-                return True
-            buf = ctypes.create_unicode_buffer(min(length + 1, 256))
-            user32.GetWindowTextW(hwnd, buf, len(buf))
-            title = buf.value.strip()
-            if not title:
-                return True
-            title_lower = title.lower()
-            if title_lower in _STREAM_EXCLUDED_TITLES or title_lower.startswith("securedeck"):
-                return True
-
-            pid_dw = wintypes.DWORD(0)
-            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_dw))
-            pid = int(pid_dw.value)
-            if pid <= 0 or pid == current_pid:
-                return True
-
-            proc_name = _get_process_name_cached(pid, proc_cache)
-            if proc_name.lower() in _STREAM_EXCLUDED_PROCESSES:
-                return True
-
-            clean_title = title[:80]
-            dedup_key = (pid, clean_title.lower())
-            if dedup_key in seen_keys:
-                return True
-            seen_keys.add(dedup_key)
-
-            windows.append({
-                "pid": pid,
-                "title": clean_title,
-                "process_name": proc_name or f"PID {pid}",
-            })
-        except Exception:
-            pass
-        return True
+    now = time.monotonic()
+    if use_cache:
+        with _stream_windows_cache_lock:
+            cached_at = float(_stream_windows_cache.get("fetched_at") or 0.0)
+            cached_items = _stream_windows_cache.get("items")
+            if cached_at > 0.0 and (now - cached_at) < STREAM_WINDOWS_CACHE_TTL_SECONDS and isinstance(cached_items, list):
+                return [dict(item) for item in cached_items[:max_items]]
 
     try:
+        user32 = ctypes.windll.user32
+        WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        GWL_EXSTYLE = -20
+        WS_EX_TOOLWINDOW = 0x00000080
+
+        user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        user32.IsWindowVisible.restype = wintypes.BOOL
+        user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetWindowTextW.restype = ctypes.c_int
+        user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.GetWindowLongW.restype = ctypes.c_long
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+
+        current_pid = os.getpid()
+        proc_cache: Dict[int, str] = {}
+        seen_pids: Set[int] = set()
+        windows: List[Dict[str, Any]] = []
+
+        def _enum_cb(hwnd: int, _lparam: int) -> bool:
+            try:
+                if len(windows) >= max_items:
+                    return False
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                ex_style = int(user32.GetWindowLongW(hwnd, GWL_EXSTYLE) or 0)
+                if ex_style & WS_EX_TOOLWINDOW:
+                    return True
+
+                length = int(user32.GetWindowTextLengthW(hwnd) or 0)
+                if length <= 0:
+                    return True
+                buf = ctypes.create_unicode_buffer(min(length + 1, 256))
+                user32.GetWindowTextW(hwnd, buf, len(buf))
+                title = buf.value.strip()
+                if not title:
+                    return True
+                title_lower = title.lower()
+                if title_lower in _STREAM_EXCLUDED_TITLES or title_lower.startswith("securedeck"):
+                    return True
+
+                pid_dw = wintypes.DWORD(0)
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_dw))
+                pid = int(pid_dw.value)
+                if pid <= 0 or pid == current_pid or pid in seen_pids:
+                    return True
+
+                proc_name = _get_process_name_cached(pid, proc_cache)
+                if proc_name.lower() in _STREAM_EXCLUDED_PROCESSES:
+                    return True
+
+                seen_pids.add(pid)
+                windows.append({
+                    "pid": pid,
+                    "title": title[:80],
+                    "process_name": proc_name or f"PID {pid}",
+                })
+            except Exception:
+                pass
+            return True
+
         user32.EnumWindows(WNDENUMPROC(_enum_cb), 0)
-    except Exception:
+    except Exception as exc:
+        logger.debug("Fallo controlado listando ventanas Go Live: %s", exc)
         return []
 
+    if use_cache:
+        with _stream_windows_cache_lock:
+            _stream_windows_cache["items"] = [dict(item) for item in windows]
+            _stream_windows_cache["fetched_at"] = time.monotonic()
+
     return windows
+
+
+def _bring_window_to_foreground_win32(hwnd: int) -> bool:
+    """
+    Trae una ventana HWND a primer plano de forma segura sin colgar hilos:
+    AllowSetForegroundWindow(ASFW_ANY) + ShowWindow(SW_RESTORE si minimizada) +
+    BringWindowToTop + SetForegroundWindow.
+    """
+    if sys.platform != "win32" or not hwnd:
+        return False
+
+    user32 = ctypes.windll.user32
+    SW_RESTORE = 9
+    ASFW_ANY = 0xFFFFFFFF
+
+    try:
+        user32.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
+        user32.AllowSetForegroundWindow.restype = wintypes.BOOL
+        user32.AllowSetForegroundWindow(ASFW_ANY)
+    except Exception:
+        pass
+
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+    try:
+        user32.BringWindowToTop.argtypes = [wintypes.HWND]
+        user32.BringWindowToTop.restype = wintypes.BOOL
+    except Exception:
+        pass
+
+    try:
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, SW_RESTORE)
+        try:
+            user32.BringWindowToTop(hwnd)
+        except Exception:
+            pass
+        return bool(user32.SetForegroundWindow(hwnd))
+    except Exception:
+        return False
 
 
 def _focus_target_window_win32(
@@ -1644,7 +1742,7 @@ def _focus_target_window_win32(
 ) -> Optional[Dict[str, Any]]:
     """
     Localiza una ventana visible por PID y/o título y la trae a primer plano mediante
-    ShowWindow(SW_RESTORE) + SetForegroundWindow sin usar shell=True.
+    AllowSetForegroundWindow + ShowWindow(SW_RESTORE) + SetForegroundWindow sin shell=True.
     """
     if sys.platform != "win32":
         return None
@@ -1655,16 +1753,9 @@ def _focus_target_window_win32(
 
     user32 = ctypes.windll.user32
     WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    SW_RESTORE = 9
 
     user32.IsWindowVisible.argtypes = [wintypes.HWND]
     user32.IsWindowVisible.restype = wintypes.BOOL
-    user32.IsIconic.argtypes = [wintypes.HWND]
-    user32.IsIconic.restype = wintypes.BOOL
-    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-    user32.ShowWindow.restype = wintypes.BOOL
-    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
-    user32.SetForegroundWindow.restype = wintypes.BOOL
     user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
     user32.GetWindowTextLengthW.restype = ctypes.c_int
     user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -1714,12 +1805,10 @@ def _focus_target_window_win32(
 
     match = best_match[0]
     hwnd = match["hwnd"]
-    try:
-        if user32.IsIconic(hwnd):
-            user32.ShowWindow(hwnd, SW_RESTORE)
-        user32.SetForegroundWindow(hwnd)
-    except Exception as exc:
-        logger.warning(f"No se pudo enfocar ventana destino (PID {match['pid']}): {exc}")
+    focused = _bring_window_to_foreground_win32(hwnd)
+    if not focused:
+        logger.debug("SetForegroundWindow devolvió False para ventana destino (PID %s)", match["pid"])
+    match["focused"] = focused
     return match
 
 
@@ -1735,20 +1824,18 @@ def focus_discord_window() -> Dict[str, Any]:
         )
 
     if sys.platform == "win32":
-        user32 = ctypes.windll.user32
-        SW_RESTORE = 9
-        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-        user32.ShowWindow.restype = wintypes.BOOL
-        user32.SetForegroundWindow.argtypes = [wintypes.HWND]
-        user32.SetForegroundWindow.restype = wintypes.BOOL
-        try:
-            user32.ShowWindow(hwnd, SW_RESTORE)
-            user32.SetForegroundWindow(hwnd)
-        except Exception as exc:
-            raise DiscordRpcError(f"No se pudo enfocar la ventana de Discord: {exc}")
+        if not _bring_window_to_foreground_win32(hwnd):
+            user32 = ctypes.windll.user32
+            SW_RESTORE = 9
+            try:
+                user32.ShowWindow(hwnd, SW_RESTORE)
+                user32.SetForegroundWindow(hwnd)
+            except Exception as exc:
+                raise DiscordRpcError(f"No se pudo enfocar la ventana de Discord: {exc}")
 
     return {
         "status": "success",
+        "ok": True,
         "mode": "win32",
         "action": "focus_discord",
         "focused": True,
@@ -1814,7 +1901,11 @@ def get_discord_status() -> Dict[str, Any]:
     creds = get_discord_rpc_credentials()
     rpc_configured = bool(creds and creds.get("client_id"))
     stream_config = get_discord_stream_config()
-    stream_windows = list_streamable_windows()
+    try:
+        stream_windows = list_streamable_windows()
+    except Exception as exc:
+        logger.debug("Error aislado en list_streamable_windows durante DISCORD_STATUS: %s", exc)
+        stream_windows = []
 
     with _state_lock:
         incoming = parse_incoming_call_payload(_cached_incoming_call)
@@ -1975,13 +2066,30 @@ def execute_discord_action(
         }
 
     discord_running = is_discord_process_running()
-    if not discord_running:
-        raise DiscordRpcError("Discord no está abierto actualmente en el PC.")
 
-    if clean_action == "focus_discord":
-        return focus_discord_window()
-
+    # toggle_stream es una operación Win32 local: nunca bloquea el lock RPC ni lanza
+    # excepciones si Discord está cerrado o fuera de un canal de voz.
     if clean_action == "toggle_stream":
+        if not discord_running:
+            return {
+                "status": "skipped",
+                "ok": False,
+                "mode": "stream_hotkey",
+                "action": clean_action,
+                "stream_triggered": False,
+                "message": "Discord no está abierto en el PC. Ábrelo y únete a un canal de voz para compartir pantalla.",
+            }
+
+        if _rpc_client.rpc_connected_snapshot and not _rpc_client.in_voice_channel_snapshot:
+            return {
+                "status": "skipped",
+                "ok": False,
+                "mode": "stream_hotkey",
+                "action": clean_action,
+                "stream_triggered": False,
+                "message": "No estás conectado a un canal de voz en Discord. Únete a un canal antes de compartir pantalla.",
+            }
+
         cfg = get_discord_stream_config()
         norm_hotkey, vk_codes = validate_and_parse_stream_hotkey(cfg["stream_hotkey"])
         focused_target: Optional[Dict[str, Any]] = None
@@ -1991,21 +2099,35 @@ def execute_discord_action(
                 window_title=window_title,
             )
             if focused_target is None:
-                raise DiscordRpcError(
-                    "No se encontró la ventana seleccionada para transmitir. Actualiza la lista de ventanas."
-                )
+                return {
+                    "status": "skipped",
+                    "ok": False,
+                    "mode": "stream_hotkey",
+                    "action": clean_action,
+                    "stream_triggered": False,
+                    "message": "La ventana seleccionada ya no está abierta. Elige otra fuente o usa 'Ventana activa actual'.",
+                }
             time.sleep(0.12)
+
         _send_raw_hotkey_win32(vk_codes)
         target_label = focused_target["title"] if focused_target else "Ventana activa actual"
         return {
             "status": "success",
+            "ok": True,
             "mode": "stream_hotkey",
             "action": clean_action,
+            "stream_triggered": True,
             "stream_hotkey": norm_hotkey,
             "target_pid": focused_target["pid"] if focused_target else None,
             "target_title": target_label,
-            "message": f"Atajo Go Live ({norm_hotkey.upper()}) enviado sobre: {target_label}.",
+            "message": f"Atajo {norm_hotkey.upper()} enviado a {target_label}.",
         }
+
+    if not discord_running:
+        raise DiscordRpcError("Discord no está abierto actualmente en el PC.")
+
+    if clean_action == "focus_discord":
+        return focus_discord_window()
 
     creds = get_discord_rpc_credentials()
 

@@ -539,6 +539,34 @@ class DiscordStreamWindow {
     return trimmed.isNotEmpty ? trimmed : 'App';
   }
 
+  /// Deduplica una lista de ventanas por PID preservando el orden y filtrando PIDs inválidos.
+  static List<DiscordStreamWindow> deduplicateByPid(
+    Iterable<DiscordStreamWindow> windows,
+  ) {
+    final seenPids = <int>{};
+    final result = <DiscordStreamWindow>[];
+    for (final win in windows) {
+      if (win.pid <= 0) continue;
+      if (seenPids.add(win.pid)) {
+        result.add(win);
+      }
+    }
+    return result;
+  }
+
+  /// Resuelve de forma segura la ventana seleccionada contra la lista actual.
+  /// Si el PID dejó de existir o es nulo, retorna `null` ("Ventana activa actual").
+  static DiscordStreamWindow? resolveValidSelection(
+    Iterable<DiscordStreamWindow> windows,
+    int? selectedPid,
+  ) {
+    if (selectedPid == null || selectedPid <= 0) return null;
+    for (final win in deduplicateByPid(windows)) {
+      if (win.pid == selectedPid) return win;
+    }
+    return null;
+  }
+
   factory DiscordStreamWindow.fromMap(Map<String, dynamic> map) {
     final pid = _safeInt(map['pid']);
     final rawTitle = map['title']?.toString().trim() ?? '';
@@ -669,12 +697,12 @@ class DiscordStatusSnapshot {
           .toList(),
       incomingCall: DiscordIncomingCall.fromMap(rawIncoming),
       streamConfig: DiscordStreamConfig.fromMap(rawStreamConfig),
-      streamWindows: rawStreamWindows
-          .map(_safeMap)
-          .whereType<Map<String, dynamic>>()
-          .map(DiscordStreamWindow.fromMap)
-          .where((w) => w.pid > 0)
-          .toList(),
+      streamWindows: DiscordStreamWindow.deduplicateByPid(
+        rawStreamWindows
+            .map(_safeMap)
+            .whereType<Map<String, dynamic>>()
+            .map(DiscordStreamWindow.fromMap),
+      ),
       setupHint: data['setup_hint']?.toString(),
     );
   }

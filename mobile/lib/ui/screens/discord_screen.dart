@@ -33,6 +33,7 @@ class _DiscordScreenState extends State<DiscordScreen>
   bool _isRequestInFlight = false;
   bool _isLoading = true;
   bool _isSendingAction = false;
+  bool _isStreamBusy = false;
   int _stateEpoch = 0;
   String? _errorMessage;
   DiscordStatusSnapshot? _status;
@@ -94,10 +95,19 @@ class _DiscordScreenState extends State<DiscordScreen>
       if (status == 'SUCCESS') {
         final data = res['data'] as Map<String, dynamic>? ?? const {};
         final snap = DiscordStatusSnapshot.fromMap(data);
+        final validWin = DiscordStreamWindow.resolveValidSelection(
+          snap.streamWindows,
+          _selectedTargetPid,
+        );
         setState(() {
           _status = snap;
           _isLoading = false;
           _errorMessage = null;
+          _selectedTargetPid = validWin?.pid;
+          _selectedWindowTitle = validWin?.title;
+          if (!snap.discordRunning || (snap.rpcConnected && !snap.inVoiceChannel)) {
+            _isStreamActiveLocal = false;
+          }
         });
       } else {
         setState(() {
@@ -298,6 +308,125 @@ class _DiscordScreenState extends State<DiscordScreen>
     return succeeded;
   }
 
+  void _showBriefSnack(String message, {Color backgroundColor = const Color(0xFF1E2436)}) {
+    if (!mounted || message.trim().isEmpty) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        backgroundColor: backgroundColor,
+        content: Text(
+          message,
+          style: const TextStyle(
+            color: Colors.white,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        duration: const Duration(milliseconds: 2200),
+      ),
+    );
+  }
+
+  /// Ejecuta acciones de Compartir Pantalla / Go Live de forma totalmente aislada
+  /// del estado global de voz (_isSendingAction, polling y DiscordStatusSnapshot).
+  Future<bool> _sendStreamAction(
+    String action, {
+    int? targetPid,
+    String? windowTitle,
+    String? streamHotkey,
+    String? preferredQuality,
+    int? preferredFps,
+    bool? streamAudio,
+  }) async {
+    if (_isStreamBusy) return false;
+    HapticFeedback.lightImpact();
+
+    setState(() => _isStreamBusy = true);
+    var succeeded = false;
+    try {
+      final res = await widget.controlClient.sendDiscordAction(
+        action,
+        targetPid: targetPid,
+        windowTitle: windowTitle,
+        streamHotkey: streamHotkey,
+        preferredQuality: preferredQuality,
+        preferredFps: preferredFps,
+        streamAudio: streamAudio,
+      );
+      if (!mounted) return false;
+
+      final status = res['status'] as String?;
+      final data = res['data'] is Map<String, dynamic>
+          ? res['data'] as Map<String, dynamic>
+          : (res['data'] is Map
+              ? (res['data'] as Map)
+                  .map((k, v) => MapEntry(k.toString(), v))
+              : const <String, dynamic>{});
+
+      if (status == 'SUCCESS') {
+        final actionOk = data['ok'] != false &&
+            data['stream_triggered'] != false &&
+            data['status'] != 'skipped';
+        succeeded = actionOk;
+
+        final rawStreamCfg = data['stream_config'];
+        if (rawStreamCfg is Map && _status != null) {
+          final updatedCfg = DiscordStreamConfig.fromMap(
+            rawStreamCfg.map((k, v) => MapEntry(k.toString(), v)),
+          );
+          setState(() {
+            _status = _status!.copyWith(streamConfig: updatedCfg);
+          });
+        }
+
+        if (action == 'toggle_stream' && actionOk) {
+          setState(() {
+            _isStreamActiveLocal = !_isStreamActiveLocal;
+          });
+        }
+
+        final hostMsg = (data['message'] as String?)?.trim();
+        if (hostMsg != null && hostMsg.isNotEmpty) {
+          _showBriefSnack(
+            hostMsg,
+            backgroundColor: actionOk
+                ? const Color(0xFF1E2436)
+                : const Color(0xFFB45309),
+          );
+        } else if (action == 'toggle_stream' && actionOk) {
+          final targetLabel = (windowTitle != null && windowTitle.isNotEmpty)
+              ? windowTitle
+              : 'Ventana activa actual';
+          final hk = _status?.streamConfig.formattedHotkey ?? 'Ctrl+Shift+F9';
+          _showBriefSnack('Atajo $hk enviado a $targetLabel');
+        }
+      } else {
+        final errMsg = (res['message'] as String?)?.trim() ??
+            'No se pudo ejecutar la acción de transmisión.';
+        _showBriefSnack(
+          errMsg,
+          backgroundColor: const Color(0xFFEF4444),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        final errMsg = e
+            .toString()
+            .replaceAll('NetworkConnectionException: ', '')
+            .replaceAll('Exception: ', '');
+        _showBriefSnack(
+          'Error en Go Live: $errMsg',
+          backgroundColor: const Color(0xFFEF4444),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isStreamBusy = false);
+      }
+    }
+    return succeeded;
+  }
+
   Future<void> _openStreamSettingsSheet(DiscordStatusSnapshot snap) async {
     await showDiscordStreamSettingsSheet(
       context: context,
@@ -308,14 +437,19 @@ class _DiscordScreenState extends State<DiscordScreen>
         required int preferredFps,
         required bool streamAudio,
       }) =>
-          _sendAction(
+          _sendStreamAction(
         'set_stream_config',
         streamHotkey: streamHotkey,
         preferredQuality: preferredQuality,
         preferredFps: preferredFps,
         streamAudio: streamAudio,
       ),
-      onQuickAction: (action) => _sendAction(action),
+      onQuickAction: (action) {
+        if (action == 'focus_discord') {
+          return _sendStreamAction('focus_discord');
+        }
+        return _sendAction(action);
+      },
     );
   }
 
@@ -980,16 +1114,21 @@ class _DiscordScreenState extends State<DiscordScreen>
   }
 
   /// Tarjeta dedicada a Compartir Pantalla (Go Live) y selección rápida de ventana.
+  /// Totalmente aislada del estado global de voz: nunca bloquea Mutear, Ensordecer ni Colgar.
   Widget _buildScreenShareCard(
     DiscordStatusSnapshot s, {
     bool compact = false,
   }) {
     final cfg = s.streamConfig;
-    final hasSelectedInList = _selectedTargetPid != null &&
-        s.streamWindows.any((w) => w.pid == _selectedTargetPid);
-    final activePid = hasSelectedInList ? _selectedTargetPid : null;
-    final activeTitle = hasSelectedInList ? _selectedWindowTitle : null;
-    final canShare = s.discordRunning && !_isSendingAction;
+    final uniqueWindows =
+        DiscordStreamWindow.deduplicateByPid(s.streamWindows);
+    final selectedWindow = DiscordStreamWindow.resolveValidSelection(
+      uniqueWindows,
+      _selectedTargetPid,
+    );
+    final activePid = selectedWindow?.pid;
+    final activeTitle = selectedWindow?.title;
+    final canShare = s.discordRunning && !_isStreamBusy;
     final accentColor = _isStreamActiveLocal
         ? const Color(0xFF10B981)
         : const Color(0xFF38BDF8);
@@ -1118,9 +1257,10 @@ class _DiscordScreenState extends State<DiscordScreen>
                     });
                   },
                 ),
-                ...s.streamWindows.map((win) {
+                ...uniqueWindows.map((win) {
                   final isSelected = activePid == win.pid;
                   return Padding(
+                    key: ValueKey<int>(win.pid),
                     padding: const EdgeInsets.only(left: 7),
                     child: _buildSourceChip(
                       label: win.title,
@@ -1161,17 +1301,28 @@ class _DiscordScreenState extends State<DiscordScreen>
                         borderRadius: BorderRadius.circular(13),
                       ),
                     ),
-                    icon: Icon(
-                      _isStreamActiveLocal
-                          ? Icons.stop_screen_share_rounded
-                          : Icons.screen_share_rounded,
-                      color: canShare ? Colors.white : Colors.white38,
-                      size: 19,
-                    ),
+                    icon: _isStreamBusy
+                        ? const SizedBox(
+                            width: 17,
+                            height: 17,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : Icon(
+                            _isStreamActiveLocal
+                                ? Icons.stop_screen_share_rounded
+                                : Icons.screen_share_rounded,
+                            color: canShare ? Colors.white : Colors.white38,
+                            size: 19,
+                          ),
                     label: Text(
-                      _isStreamActiveLocal
-                          ? 'Detener / Alternar'
-                          : 'Compartir / Detener',
+                      _isStreamBusy
+                          ? 'Enviando...'
+                          : (_isStreamActiveLocal
+                              ? 'Detener / Alternar'
+                              : 'Compartir / Detener'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -1181,7 +1332,7 @@ class _DiscordScreenState extends State<DiscordScreen>
                       ),
                     ),
                     onPressed: canShare
-                        ? () => _sendAction(
+                        ? () => _sendStreamAction(
                               'toggle_stream',
                               targetPid: activePid,
                               windowTitle: activeTitle,

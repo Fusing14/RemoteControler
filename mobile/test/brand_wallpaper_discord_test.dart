@@ -339,5 +339,57 @@ void main() {
         ]),
       );
     });
+
+    test(
+        'Deduplica stream_windows por PID y resuelve selección válida ante ventanas cambiantes',
+        () {
+      // Lista con PIDs duplicados y PIDs inválidos (0 / negativos)
+      final snap1 = DiscordStatusSnapshot.fromMap({
+        'discord_running': true,
+        'rpc_connected': true,
+        'in_voice_channel': true,
+        'stream_windows': [
+          {'pid': 4242, 'title': 'Chrome - Pestaña 1', 'process_name': 'chrome.exe'},
+          {'pid': 4242, 'title': 'Chrome - Pestaña 2', 'process_name': 'chrome.exe'},
+          {'pid': 7777, 'title': 'Valorant', 'process_name': 'VALORANT.exe'},
+          {'pid': 0, 'title': 'Inválida', 'process_name': 'bad.exe'},
+          {'pid': -3, 'title': 'Negativa', 'process_name': 'neg.exe'},
+        ],
+      });
+
+      expect(snap1.streamWindows.length, equals(2));
+      expect(snap1.streamWindows.map((w) => w.pid).toList(), equals([4242, 7777]));
+
+      // Selección válida cuando el PID existe en la lista actual
+      final selected = DiscordStreamWindow.resolveValidSelection(
+        snap1.streamWindows,
+        7777,
+      );
+      expect(selected, isNotNull);
+      expect(selected!.pid, equals(7777));
+      expect(selected.title, equals('Valorant'));
+
+      // Si la ventana desaparece en el siguiente poll, vuelve de forma segura a null ("Ventana activa actual")
+      final snap2 = DiscordStatusSnapshot.fromMap({
+        'discord_running': true,
+        'rpc_connected': true,
+        'in_voice_channel': true,
+        'stream_windows': [
+          {'pid': 4242, 'title': 'Chrome - Pestaña 1', 'process_name': 'chrome.exe'},
+        ],
+      });
+      final afterClose = DiscordStreamWindow.resolveValidSelection(
+        snap2.streamWindows,
+        7777,
+      );
+      expect(afterClose, isNull);
+
+      // Con lista vacía o selección nula, siempre retorna null sin lanzar excepciones
+      expect(DiscordStreamWindow.resolveValidSelection(const [], 4242), isNull);
+      expect(
+        DiscordStreamWindow.resolveValidSelection(snap2.streamWindows, null),
+        isNull,
+      );
+    });
   });
 }

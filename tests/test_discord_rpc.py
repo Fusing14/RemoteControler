@@ -728,3 +728,121 @@ class TestDiscordScreenShareAndStreamConfig:
             res_ec = discord_rpc.execute_discord_action("toggle_echo_cancellation")
             assert res_ec["echo_cancellation"] is True
             assert ("SET_VOICE_SETTINGS", {"echo_cancellation": True}) in captured_cmds
+
+    def test_send_raw_hotkey_releases_all_keys_in_reverse_order_even_on_error(self):
+        from host.engine.handlers import input_remote
+
+        batches = []
+        sleeps = []
+
+        def fake_dispatch(inputs, force_desktop_sync=False):
+            batches.append([
+                (int(i.union.ki.wVk), int(i.union.ki.wScan), int(i.union.ki.dwFlags))
+                for i in inputs
+            ])
+            return len(inputs)
+
+        with patch.object(discord_rpc.sys, "platform", "win32"), \
+             patch.object(discord_rpc, "_sync_input_desktop"), \
+             patch.object(input_remote, "_dispatch_win32_inputs", side_effect=fake_dispatch), \
+             patch.object(discord_rpc.time, "sleep", side_effect=lambda s: sleeps.append(s)):
+            discord_rpc._send_raw_hotkey_win32((0xA2, 0xA0, 0x78))
+
+        assert len(batches) == 2
+        assert len(sleeps) == 1 and 0.025 <= sleeps[0] <= 0.08
+        # Primer lote: KEY_DOWN en orden directo (Ctrl, Shift, F9)
+        assert [vk for vk, _scan, flags in batches[0] if flags == 0] == [0xA2, 0xA0, 0x78]
+        # Segundo lote: KEY_UP en orden inverso (F9, Shift, Ctrl)
+        assert [
+            vk for vk, _scan, flags in batches[1]
+            if flags == input_remote.KEYEVENTF_KEYUP
+        ] == [0x78, 0xA0, 0xA2]
+
+        # Incluso si ocurre una excepción durante la pausa, finally SIEMPRE libera las teclas en orden inverso
+        batches.clear()
+        with patch.object(discord_rpc.sys, "platform", "win32"), \
+             patch.object(discord_rpc, "_sync_input_desktop"), \
+             patch.object(input_remote, "_dispatch_win32_inputs", side_effect=fake_dispatch), \
+             patch.object(discord_rpc.time, "sleep", side_effect=RuntimeError("interrupted")):
+            with pytest.raises(RuntimeError):
+                discord_rpc._send_raw_hotkey_win32((0xA2, 0xA0, 0x78))
+
+        assert len(batches) == 2
+        assert [
+            vk for vk, _scan, flags in batches[1]
+            if flags == input_remote.KEYEVENTF_KEYUP
+        ] == [0x78, 0xA0, 0xA2]
+
+    def test_list_streamable_windows_failure_does_not_break_discord_status(self):
+        fake_creds = {"client_id": "1234567890", "client_secret": None, "access_token": "tok"}
+        fake_responses = [
+            {"data": {"mute": True, "deaf": False, "noise_suppression": True, "echo_cancellation": True}},
+            {"data": {"id": "chan-9", "name": "Squad", "voice_states": []}},
+        ]
+        with patch.object(discord_rpc, "is_discord_process_running", return_value=True), \
+             patch.object(discord_rpc, "get_discord_rpc_credentials", return_value=fake_creds), \
+             patch.object(discord_rpc, "_rpc_session_exchange", return_value=fake_responses), \
+             patch.object(discord_rpc, "list_streamable_windows", side_effect=RuntimeError("Win32 EnumWindows failed")):
+            status = discord_rpc.get_discord_status()
+            assert status["discord_running"] is True
+            assert status["rpc_connected"] is True
+            assert status["mute"] is True
+            assert status["in_voice_channel"] is True
+            assert status["channel_name"] == "Squad"
+            assert status["stream_windows"] == []
+
+    def test_toggle_stream_graceful_when_closed_or_not_in_voice_and_nonblocking_rpc_lock(self, tmp_path):
+        import threading
+
+        cfg_file = tmp_path / "discord_stream_config.json"
+
+        # 1. Discord cerrado -> respuesta limpia sin excepción
+        with patch.object(discord_rpc, "get_discord_stream_config_path", return_value=cfg_file), \
+             patch.object(discord_rpc, "is_discord_process_running", return_value=False):
+            res_closed = discord_rpc.execute_discord_action("toggle_stream")
+            assert res_closed["ok"] is False
+            assert res_closed["stream_triggered"] is False
+            assert "Discord no está abierto" in res_closed["message"]
+
+        # 2. RPC conectado pero fuera de canal de voz -> respuesta limpia sin enviar atajo ni excepción
+        prev_conn = discord_rpc._rpc_client.rpc_connected_snapshot
+        prev_voice = discord_rpc._rpc_client.in_voice_channel_snapshot
+        try:
+            discord_rpc._rpc_client.rpc_connected_snapshot = True
+            discord_rpc._rpc_client.in_voice_channel_snapshot = False
+            with patch.object(discord_rpc, "get_discord_stream_config_path", return_value=cfg_file), \
+                 patch.object(discord_rpc, "is_discord_process_running", return_value=True), \
+                 patch.object(discord_rpc, "_send_raw_hotkey_win32") as mock_send:
+                res_no_voice = discord_rpc.execute_discord_action("toggle_stream")
+                assert res_no_voice["ok"] is False
+                assert res_no_voice["stream_triggered"] is False
+                assert "canal de voz" in res_no_voice["message"]
+                mock_send.assert_not_called()
+
+            # 3. Con RPC en voz y _rpc_client._lock retenido en otro hilo -> toggle_stream NO se bloquea
+            discord_rpc._rpc_client.in_voice_channel_snapshot = True
+            lock_held = threading.Event()
+            release_lock = threading.Event()
+
+            def hold_rpc_lock():
+                with discord_rpc._rpc_client._lock:
+                    lock_held.set()
+                    release_lock.wait(timeout=3.0)
+
+            holder = threading.Thread(target=hold_rpc_lock, daemon=True)
+            holder.start()
+            assert lock_held.wait(timeout=1.0)
+            try:
+                with patch.object(discord_rpc, "get_discord_stream_config_path", return_value=cfg_file), \
+                     patch.object(discord_rpc, "is_discord_process_running", return_value=True), \
+                     patch.object(discord_rpc, "_send_raw_hotkey_win32") as mock_send:
+                    res_ok = discord_rpc.execute_discord_action("toggle_stream")
+                    assert res_ok["ok"] is True
+                    assert res_ok["stream_triggered"] is True
+                    mock_send.assert_called_once()
+            finally:
+                release_lock.set()
+                holder.join(timeout=1.0)
+        finally:
+            discord_rpc._rpc_client.rpc_connected_snapshot = prev_conn
+            discord_rpc._rpc_client.in_voice_channel_snapshot = prev_voice
