@@ -129,21 +129,35 @@ class CertificatePinningVerifier {
     return sb.toString();
   }
 
+  /// Comprueba si una cadena es una huella SHA-256 válida (64 caracteres hexadecimales).
+  static bool hasValidFingerprint(String? pinnedFingerprint) {
+    if (pinnedFingerprint == null) return false;
+    final norm = pinnedFingerprint
+        .trim()
+        .toLowerCase()
+        .replaceAll(':', '')
+        .replaceAll(' ', '');
+    return RegExp(r'^[0-9a-f]{64}$').hasMatch(norm);
+  }
+
   /// Verifica si los bytes DER de un certificado X.509 coinciden exactamente
   /// con la huella SHA-256 anclada (pinnedFingerprint).
   static bool verifyCertificateDer(Uint8List certDerBytes, String? pinnedFingerprint) {
-    if (pinnedFingerprint == null || pinnedFingerprint.trim().isEmpty) {
+    if (!hasValidFingerprint(pinnedFingerprint)) {
       return false;
     }
     final actualHex = computeSha256HexSync(certDerBytes);
-    return constantTimeEquals(actualHex, pinnedFingerprint);
+    return constantTimeEquals(actualHex, pinnedFingerprint!);
   }
 
   /// Crea un HttpClient con Certificate Pinning estricto.
   /// badCertificateCallback SOLO acepta un certificado autofirmado si su hash SHA-256
   /// coincide exactamente con pinnedFingerprint.
-  static HttpClient createPinnedHttpClient({required String? pinnedFingerprint}) {
-    final client = HttpClient();
+  static HttpClient createPinnedHttpClient({
+    required String? pinnedFingerprint,
+    Duration connectionTimeout = const Duration(seconds: 8),
+  }) {
+    final client = HttpClient()..connectionTimeout = connectionTimeout;
     client.badCertificateCallback = (X509Certificate cert, String host, int port) {
       return verifyCertificateDer(cert.der, pinnedFingerprint);
     };

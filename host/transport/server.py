@@ -140,6 +140,8 @@ def create_app(
             response.headers["X-Content-Type-Options"] = "nosniff"
             response.headers["X-Frame-Options"] = "DENY"
             response.headers["Cache-Control"] = "no-store"
+            if request.url.scheme == "https":
+                response.headers["Strict-Transport-Security"] = "max-age=31536000"
             return response
         except Exception as exc:
             # Mitigación CWE-209: jamás filtrar stack traces ni rutas locales al cliente
@@ -154,7 +156,11 @@ def create_app(
         client_ip = request.client.host if request.client else "UNKNOWN"
         if not is_allowed_source_ip(client_ip, allow_loopback=allow_loopback):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Acceso denegado a nivel de red.")
-        return {"status": "OK", "service": "RemoteControler Host"}
+        return {
+            "status": "OK",
+            "service": "RemoteControler Host",
+            "tls": request.url.scheme == "https",
+        }
 
     @app.post("/pair")
     async def pair_device(body: PairRequestBody, request: Request):

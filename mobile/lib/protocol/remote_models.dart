@@ -515,6 +515,24 @@ class DiscordStatusSnapshot {
   }
 }
 
+int _safeInt(dynamic value, {int fallback = 0}) {
+  if (value is int) return value;
+  if (value is num) return value.round();
+  if (value is String) {
+    final parsed = num.tryParse(value.trim());
+    if (parsed != null) return parsed.round();
+  }
+  return fallback;
+}
+
+Map<String, dynamic>? _safeMap(dynamic value) {
+  if (value is Map<String, dynamic>) return value;
+  if (value is Map) {
+    return value.map((k, v) => MapEntry(k.toString(), v));
+  }
+  return null;
+}
+
 /// Elemento individual de la cola de reproducción de Spotify.
 class SpotifyQueueItem {
   final String? trackId;
@@ -539,7 +557,7 @@ class SpotifyQueueItem {
     final rawArt = map['album_art_url']?.toString().trim();
     final rawId = map['track_id']?.toString().trim();
     final rawAlbum = map['album']?.toString().trim();
-    final rawDuration = (map['duration_ms'] as num?)?.toInt() ?? 0;
+    final rawDuration = _safeInt(map['duration_ms']);
 
     return SpotifyQueueItem(
       trackId: (rawId != null && rawId.isNotEmpty) ? rawId : null,
@@ -565,7 +583,7 @@ class SpotifyLyricLine {
   });
 
   factory SpotifyLyricLine.fromMap(Map<String, dynamic> map) {
-    final rawMs = (map['time_ms'] as num?)?.toInt() ?? 0;
+    final rawMs = _safeInt(map['time_ms']);
     return SpotifyLyricLine(
       timeMs: rawMs < 0 ? 0 : rawMs,
       text: (map['text']?.toString() ?? '').trim(),
@@ -598,8 +616,10 @@ class SpotifyLyrics {
     if (map == null || map['available'] != true) {
       return SpotifyLyrics.unavailable;
     }
-    final rawLines = map['lines'] as List<dynamic>? ?? const [];
+    final rawLinesVal = map['lines'];
+    final rawLines = rawLinesVal is List ? rawLinesVal : const [];
     final parsedLines = rawLines
+        .map(_safeMap)
         .whereType<Map<String, dynamic>>()
         .map(SpotifyLyricLine.fromMap)
         .where((l) => l.text.isNotEmpty)
@@ -767,9 +787,13 @@ class SpotifyStatusSnapshot {
     );
   }
 
+  factory SpotifyStatusSnapshot.fromJson(Map<String, dynamic> data) =>
+      SpotifyStatusSnapshot.fromMap(data);
+
   factory SpotifyStatusSnapshot.fromMap(Map<String, dynamic> data) {
-    final rawQueue = data['queue'] as List<dynamic>? ?? const [];
-    final rawLyrics = data['lyrics'] as Map<String, dynamic>?;
+    final rawQueueVal = data['queue'];
+    final rawQueue = rawQueueVal is List ? rawQueueVal : const [];
+    final rawLyrics = _safeMap(data['lyrics']);
     final rawRepeat = (data['repeat_state']?.toString() ?? 'off').trim().toLowerCase();
     final safeRepeat =
         (rawRepeat == 'off' || rawRepeat == 'context' || rawRepeat == 'track')
@@ -781,8 +805,8 @@ class SpotifyStatusSnapshot {
     final rawAlbum = data['album']?.toString().trim();
     final rawTrackId = data['track_id']?.toString().trim();
     final rawDevice = data['device_name']?.toString().trim();
-    final rawDuration = (data['duration_ms'] as num?)?.toInt() ?? 0;
-    final rawProgress = (data['progress_ms'] as num?)?.toInt() ?? 0;
+    final rawDuration = _safeInt(data['duration_ms']);
+    final rawProgress = _safeInt(data['progress_ms']);
     final safeDuration = rawDuration < 0 ? 0 : rawDuration;
     final safeProgress = rawProgress < 0
         ? 0
@@ -810,17 +834,161 @@ class SpotifyStatusSnapshot {
       durationMs: safeDuration,
       shuffleState: data['shuffle_state'] == true,
       repeatState: safeRepeat,
-      volumePercent:
-          ((data['volume_percent'] as num?)?.toInt() ?? 50).clamp(0, 100),
+      volumePercent: _safeInt(data['volume_percent'], fallback: 50).clamp(0, 100),
       deviceName:
           (rawDevice != null && rawDevice.isNotEmpty) ? rawDevice : null,
       isLiked: data['is_liked'] is bool ? data['is_liked'] as bool : null,
       queue: rawQueue
+          .map(_safeMap)
           .whereType<Map<String, dynamic>>()
           .map(SpotifyQueueItem.fromMap)
           .toList(),
       lyrics: SpotifyLyrics.fromMap(rawLyrics),
       setupHint: data['setup_hint']?.toString(),
+    );
+  }
+}
+
+/// Estado de un interruptor rápido (Wi-Fi, Bluetooth, Luz Nocturna) del Centro de Control.
+class QuickToggleState {
+  final bool available;
+  final bool enabled;
+  final String? subtitle;
+
+  const QuickToggleState({
+    required this.available,
+    required this.enabled,
+    this.subtitle,
+  });
+
+  QuickToggleState copyWith({
+    bool? available,
+    bool? enabled,
+    String? subtitle,
+    bool clearSubtitle = false,
+  }) {
+    return QuickToggleState(
+      available: available ?? this.available,
+      enabled: enabled ?? this.enabled,
+      subtitle: clearSubtitle ? null : (subtitle ?? this.subtitle),
+    );
+  }
+
+  factory QuickToggleState.fromMap(
+    Map<String, dynamic>? map, {
+    String? subtitleKey,
+  }) {
+    if (map == null) {
+      return const QuickToggleState(available: false, enabled: false);
+    }
+    final rawSub = subtitleKey != null ? map[subtitleKey]?.toString().trim() : null;
+    return QuickToggleState(
+      available: map['available'] == true,
+      enabled: map['enabled'] == true,
+      subtitle: (rawSub != null && rawSub.isNotEmpty) ? rawSub : null,
+    );
+  }
+}
+
+/// Estado del brillo de pantalla (WMI portátil o DDC/CI monitor de sobremesa).
+class QuickBrightnessState {
+  final bool available;
+  final int level;
+  final String? method;
+
+  const QuickBrightnessState({
+    required this.available,
+    required this.level,
+    this.method,
+  });
+
+  QuickBrightnessState copyWith({
+    bool? available,
+    int? level,
+    String? method,
+  }) {
+    return QuickBrightnessState(
+      available: available ?? this.available,
+      level: (level ?? this.level).clamp(0, 100),
+      method: method ?? this.method,
+    );
+  }
+
+  factory QuickBrightnessState.fromMap(Map<String, dynamic>? map) {
+    if (map == null) {
+      return const QuickBrightnessState(available: false, level: 100);
+    }
+    final rawMethod = map['method']?.toString().trim();
+    return QuickBrightnessState(
+      available: map['available'] == true,
+      level: _safeInt(map['level'], fallback: 100).clamp(0, 100),
+      method: (rawMethod != null && rawMethod.isNotEmpty) ? rawMethod : null,
+    );
+  }
+}
+
+/// Instantánea completa del Centro de Control estilo `Win + A` (`QUICK_SETTINGS_STATUS`).
+class QuickSettingsSnapshot {
+  final QuickToggleState bluetooth;
+  final QuickToggleState wifi;
+  final QuickBrightnessState brightness;
+  final QuickToggleState nightLight;
+  final bool volumeMuted;
+  final int volumePercent;
+  final String? outputDevice;
+
+  const QuickSettingsSnapshot({
+    required this.bluetooth,
+    required this.wifi,
+    required this.brightness,
+    required this.nightLight,
+    required this.volumeMuted,
+    required this.volumePercent,
+    this.outputDevice,
+  });
+
+  static const Set<String> allowedSettings = {
+    'bluetooth',
+    'wifi',
+    'brightness',
+    'night_light',
+  };
+
+  QuickSettingsSnapshot copyWith({
+    QuickToggleState? bluetooth,
+    QuickToggleState? wifi,
+    QuickBrightnessState? brightness,
+    QuickToggleState? nightLight,
+    bool? volumeMuted,
+    int? volumePercent,
+    String? outputDevice,
+  }) {
+    return QuickSettingsSnapshot(
+      bluetooth: bluetooth ?? this.bluetooth,
+      wifi: wifi ?? this.wifi,
+      brightness: brightness ?? this.brightness,
+      nightLight: nightLight ?? this.nightLight,
+      volumeMuted: volumeMuted ?? this.volumeMuted,
+      volumePercent: (volumePercent ?? this.volumePercent).clamp(0, 100),
+      outputDevice: outputDevice ?? this.outputDevice,
+    );
+  }
+
+  factory QuickSettingsSnapshot.fromJson(Map<String, dynamic> data) =>
+      QuickSettingsSnapshot.fromMap(data);
+
+  factory QuickSettingsSnapshot.fromMap(Map<String, dynamic> data) {
+    final rawOutput = data['output_device']?.toString().trim();
+    return QuickSettingsSnapshot(
+      bluetooth: QuickToggleState.fromMap(_safeMap(data['bluetooth'])),
+      wifi: QuickToggleState.fromMap(_safeMap(data['wifi']), subtitleKey: 'ssid'),
+      brightness: QuickBrightnessState.fromMap(_safeMap(data['brightness'])),
+      nightLight: QuickToggleState.fromMap(_safeMap(data['night_light'])),
+      volumeMuted: data['volume_muted'] == true,
+      volumePercent:
+          _safeInt(data['volume_percent'], fallback: 50).clamp(0, 100),
+      outputDevice:
+          (rawOutput != null && rawOutput.isNotEmpty) ? rawOutput : null,
     );
   }
 }

@@ -1,0 +1,441 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+
+import '../../../services/updater_service.dart';
+
+/// Diálogo de confirmación para acciones críticas (reiniciar, apagar, desvincular).
+void showDeckCriticalConfirmDialog(
+  BuildContext context, {
+  required String title,
+  required String message,
+  required VoidCallback onConfirm,
+}) {
+  showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: const Color(0xFF1E2230),
+      title: Text(title,
+          style: const TextStyle(
+              color: Colors.white, fontWeight: FontWeight.bold)),
+      content: Text(message, style: const TextStyle(color: Color(0xFF94A3B8))),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx),
+          child:
+              const Text('Cancelar', style: TextStyle(color: Colors.white54)),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFEF4444)),
+          onPressed: () {
+            Navigator.pop(ctx);
+            onConfirm();
+          },
+          child:
+              const Text('Ejecutar', style: TextStyle(color: Colors.white)),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Diálogo de desbloqueo de Windows (PIN DPAPI en 1 toque o contraseña manual).
+void showDeckUnlockPcDialog(
+  BuildContext context, {
+  required bool hasHostStoredPin,
+  required Future<void> Function(Map<String, dynamic> payload) onUnlock,
+}) {
+  final passwordController = TextEditingController();
+  bool obscureText = true;
+
+  showDialog<void>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (dialogCtx, setDialogState) {
+        return AlertDialog(
+          backgroundColor: const Color(0xFF161A23),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Row(
+            children: [
+              Icon(Icons.lock_open_rounded,
+                  color: Color(0xFF06B6D4), size: 26),
+              SizedBox(width: 10),
+              Text(
+                'Desbloquear PC',
+                style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold),
+              ),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF10B981),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
+                  ),
+                  icon: const Icon(Icons.bolt_rounded,
+                      color: Colors.white, size: 20),
+                  label: Text(
+                    hasHostStoredPin
+                        ? 'Desbloqueo Rápido en 1 Toque (PIN DPAPI)'
+                        : 'Desbloquear con PIN guardado en Host',
+                    style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13),
+                  ),
+                  onPressed: () async {
+                    Navigator.pop(ctx);
+                    await onUnlock({'use_stored_pin': true});
+                  },
+                ),
+              ),
+              const SizedBox(height: 14),
+              const Divider(color: Color(0xFF1E2230)),
+              const SizedBox(height: 10),
+              const Text(
+                'O introduce tu PIN de Windows Hello / contraseña manualmente:',
+                style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: passwordController,
+                obscureText: obscureText,
+                autofocus: false,
+                style: const TextStyle(color: Colors.white, fontSize: 14),
+                decoration: InputDecoration(
+                  hintText: 'PIN o Contraseña de Windows',
+                  hintStyle:
+                      const TextStyle(color: Colors.white30, fontSize: 14),
+                  filled: true,
+                  fillColor: const Color(0xFF0F1117),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide.none,
+                  ),
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      obscureText ? Icons.visibility_off : Icons.visibility,
+                      color: Colors.white54,
+                      size: 20,
+                    ),
+                    onPressed: () {
+                      setDialogState(() {
+                        obscureText = !obscureText;
+                      });
+                    },
+                  ),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar',
+                  style: TextStyle(color: Colors.white54)),
+            ),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF06B6D4),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8)),
+              ),
+              icon: const Icon(Icons.check, size: 18, color: Colors.white),
+              label: const Text('Desbloquear',
+                  style: TextStyle(
+                      color: Colors.white, fontWeight: FontWeight.bold)),
+              onPressed: () async {
+                final pwd = passwordController.text;
+                if (pwd.isEmpty) return;
+                Navigator.pop(ctx);
+                await onUnlock({'password': pwd});
+              },
+            ),
+          ],
+        );
+      },
+    ),
+  ).whenComplete(passwordController.dispose);
+}
+
+/// Diálogo de nueva versión disponible con notas de release.
+void showDeckUpdateAvailableDialog(
+  BuildContext context, {
+  required UpdateInfo info,
+  required ValueChanged<String> onStartDownload,
+}) {
+  showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: const Color(0xFF161A23),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      title: const Row(
+        children: [
+          Icon(Icons.system_update_alt, color: Color(0xFF6366F1), size: 28),
+          SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              'Actualización Disponible',
+              style: TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 18),
+            ),
+          ),
+        ],
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0F1117),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'Actual: v${info.currentVersion}',
+                  style: const TextStyle(color: Colors.white60, fontSize: 13),
+                ),
+                const Icon(Icons.arrow_forward,
+                    color: Color(0xFF6366F1), size: 16),
+                Text(
+                  'Nueva: v${info.latestVersion}',
+                  style: const TextStyle(
+                    color: Color(0xFF10B981),
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (info.releaseNotes != null &&
+              info.releaseNotes!.trim().isNotEmpty) ...[
+            const SizedBox(height: 14),
+            const Text(
+              'Notas de la versión:',
+              style: TextStyle(
+                  color: Colors.white70,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 12),
+            ),
+            const SizedBox(height: 6),
+            Container(
+              constraints: const BoxConstraints(maxHeight: 140),
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0F1117),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: SingleChildScrollView(
+                child: Text(
+                  info.releaseNotes!,
+                  style:
+                      const TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx),
+          child:
+              const Text('Más tarde', style: TextStyle(color: Colors.white54)),
+        ),
+        ElevatedButton.icon(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: const Color(0xFF6366F1),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          ),
+          icon: const Icon(Icons.download, size: 18, color: Colors.white),
+          label: const Text('Actualizar ahora',
+              style: TextStyle(color: Colors.white)),
+          onPressed: () {
+            Navigator.pop(ctx);
+            final url = info.downloadUrl;
+            if (url != null && url.startsWith('https://')) {
+              onStartDownload(url);
+            } else {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  backgroundColor: Color(0xFFEF4444),
+                  content: Text(
+                      'Error: La URL de descarga no es válida o segura.'),
+                ),
+              );
+            }
+          },
+        ),
+      ],
+    ),
+  );
+}
+
+/// Diálogo modal de progreso para descarga e instalación OTA.
+void showDeckOtaProgressDialog(
+  BuildContext context, {
+  required UpdaterService updaterService,
+  required String downloadUrl,
+}) {
+  showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (dialogCtx) {
+      double progress = 0.0;
+      String statusText = 'Iniciando descarga...';
+      bool hasError = false;
+      bool isDialogActive = true;
+      StreamSubscription<OtaEvent>? otaSub;
+
+      return StatefulBuilder(
+        builder: (context, setModalState) {
+          void safeSetState(VoidCallback fn) {
+            if (isDialogActive && dialogCtx.mounted) {
+              setModalState(fn);
+            }
+          }
+
+          void closeDialog() {
+            if (isDialogActive) {
+              isDialogActive = false;
+              otaSub?.cancel();
+              if (dialogCtx.mounted) {
+                Navigator.of(dialogCtx, rootNavigator: true).pop();
+              }
+            }
+          }
+
+          try {
+            otaSub ??= updaterService.startOtaUpdate(downloadUrl).listen(
+              (event) {
+                switch (event.status) {
+                  case OtaStatus.DOWNLOADING:
+                    final val = int.tryParse(event.value ?? '0') ?? 0;
+                    safeSetState(() {
+                      progress = val / 100.0;
+                      statusText = 'Descargando actualización: $val%';
+                    });
+                    break;
+                  case OtaStatus.INSTALLING:
+                    safeSetState(() {
+                      progress = 1.0;
+                      statusText =
+                          'Abriendo instalador de Android... Sigue las instrucciones del sistema.';
+                    });
+                    Future.delayed(const Duration(seconds: 2), closeDialog);
+                    break;
+                  case OtaStatus.PERMISSION_NOT_GRANTED_ERROR:
+                    safeSetState(() {
+                      hasError = true;
+                      statusText =
+                          'Permiso denegado. Habilita "Instalar apps desconocidas" para SecureDeck en Ajustes de Android.';
+                    });
+                    break;
+                  case OtaStatus.ALREADY_RUNNING_ERROR:
+                    safeSetState(() {
+                      hasError = true;
+                      statusText = 'Ya hay una actualización en curso.';
+                    });
+                    break;
+                  case OtaStatus.INTERNAL_ERROR:
+                    safeSetState(() {
+                      hasError = true;
+                      statusText =
+                          'Error al actualizar: ${event.value ?? event.status.name}';
+                    });
+                    break;
+                }
+              },
+              onError: (err, _) {
+                safeSetState(() {
+                  hasError = true;
+                  statusText = 'Error en la actualización: $err';
+                });
+              },
+              cancelOnError: true,
+            );
+          } catch (e) {
+            safeSetState(() {
+              hasError = true;
+              statusText = 'Error al iniciar descarga: $e';
+            });
+          }
+
+          return AlertDialog(
+            backgroundColor: const Color(0xFF161A23),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: const Row(
+              children: [
+                Icon(Icons.system_update_alt, color: Color(0xFF6366F1)),
+                SizedBox(width: 12),
+                Text(
+                  'Instalando actualización',
+                  style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold),
+                ),
+              ],
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  statusText,
+                  style: TextStyle(
+                    color: hasError
+                        ? const Color(0xFFEF4444)
+                        : const Color(0xFFCBD5E1),
+                    fontSize: 13,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                LinearProgressIndicator(
+                  value: (progress > 0 && progress <= 1.0 && !hasError)
+                      ? progress
+                      : null,
+                  backgroundColor: const Color(0xFF0F1117),
+                  valueColor: AlwaysStoppedAnimation<Color>(
+                    hasError
+                        ? const Color(0xFFEF4444)
+                        : const Color(0xFF6366F1),
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              if (hasError || progress >= 1.0)
+                TextButton(
+                  onPressed: closeDialog,
+                  child: const Text('Cerrar',
+                      style: TextStyle(color: Colors.white54)),
+                ),
+            ],
+          );
+        },
+      );
+    },
+  );
+}

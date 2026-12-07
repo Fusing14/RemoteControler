@@ -63,7 +63,9 @@ class _HostsManagerScreenState extends State<HostsManagerScreen> {
   void _pingAllHosts(List<SavedHost> hosts) {
     for (final host in hosts) {
       _pingStatus[host.id] = null; // pinging
-      widget.savedHostsService.pingHost(host.endpoint).then((isOnline) {
+      widget.savedHostsService
+          .pingHost(host.endpoint, certFingerprint: host.certFingerprint)
+          .then((isOnline) {
         if (mounted) {
           setState(() {
             _pingStatus[host.id] = isOnline;
@@ -449,7 +451,7 @@ class _HostsManagerScreenState extends State<HostsManagerScreen> {
               // Estado de red (Ping / Online / Offline) y acciones
               Row(
                 children: [
-                  Expanded(child: _buildOnlineBadge(ping)),
+                  Expanded(child: _buildOnlineBadge(ping, host)),
                   IconButton(
                     icon: const Icon(Icons.edit_rounded,
                         color: Color(0xFF94A3B8), size: 20),
@@ -471,7 +473,30 @@ class _HostsManagerScreenState extends State<HostsManagerScreen> {
     );
   }
 
-  Widget _buildOnlineBadge(bool? isOnline) {
+  Widget _buildOnlineBadge(bool? isOnline, SavedHost host) {
+    final hasPin = host.certFingerprint != null &&
+        host.certFingerprint!.trim().isNotEmpty;
+    if (!hasPin) {
+      return const Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.gpp_maybe_rounded, color: Color(0xFFF59E0B), size: 14),
+          SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              'Re-vincular QR (TLS)',
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: Color(0xFFF59E0B),
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
     if (isOnline == null) {
       return const Row(
         mainAxisSize: MainAxisSize.min,

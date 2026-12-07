@@ -4,6 +4,8 @@ Pruebas unitarias y de seguridad Zero-Trust para el controlador de Spotify
 fallback multimedia Win32 y modal Tkinter en `host/ui/gui.py`).
 """
 
+import gzip
+import json
 import secrets
 import socket
 import threading
@@ -11,7 +13,7 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -347,6 +349,106 @@ class TestSpotifyStatusQueueLyricsAndFallback:
             assert res["available"] is False
             assert res["lines"] == []
             assert res["plain"] == ""
+        spotify_controller.clear_lyrics_cache()
+
+    def test_gzip_204_and_partial_subrequest_failures_resilience(self):
+        """Verifica descompresión gzip, respuestas 204 vacías y aislamiento de fallos en queue/lyrics/is_liked."""
+        spotify_controller.clear_lyrics_cache()
+
+        # 1. Respuesta gzip-comprimida en _spotify_api_request
+        payload_bytes = gzip.compress(json.dumps({"is_playing": True, "progress_ms": 1234}).encode("utf-8"))
+
+        class _FakeResp:
+            def __init__(self, status: int, body: bytes, headers: dict):
+                self.status = status
+                self._body = body
+                self.headers = headers
+
+            def read(self):
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with patch.object(
+            spotify_controller.urllib.request,
+            "urlopen",
+            return_value=_FakeResp(200, payload_bytes, {"Content-Encoding": "gzip"}),
+        ):
+            parsed = spotify_controller._spotify_api_request("GET", "/me/player", access_token="tok_gz")
+            assert isinstance(parsed, dict)
+            assert parsed["is_playing"] is True
+            assert parsed["progress_ms"] == 1234
+
+        # 2. Respuesta 204 No Content vacía NO debe lanzar JSONDecodeError
+        with patch.object(
+            spotify_controller.urllib.request,
+            "urlopen",
+            return_value=_FakeResp(204, b"", {}),
+        ):
+            parsed_204 = spotify_controller._spotify_api_request("GET", "/me/player", access_token="tok_204")
+            assert parsed_204 is None
+
+        # 3. 403 en /me/tracks/contains + fallo en queue + timeout en LRCLIB NO abortan SPOTIFY_STATUS
+        raw_player = {
+            "is_playing": True,
+            "progress_ms": 30000,
+            "shuffle_state": False,
+            "repeat_state": "off",
+            "device": {"name": "PC", "volume_percent": 50},
+            "item": {
+                "id": "trk_resilient_1",
+                "name": "Resilient Track",
+                "duration_ms": 180000,
+                "artists": [{"name": "Resilient Artist"}],
+                "album": {"name": "Album", "images": []},
+            },
+        }
+
+        def fake_partial_api(method, endpoint_path, query=None, json_body=None, timeout_seconds=2.5):
+            if endpoint_path == "/me/player":
+                return True, raw_player, 200
+            if endpoint_path == "/me/player/queue":
+                raise RuntimeError("Queue network timeout")
+            if endpoint_path == "/me/tracks/contains":
+                return False, None, 403
+            return False, None, 404
+
+        fake_creds = {
+            "client_id": "cid",
+            "client_secret": "sec",
+            "access_token": "tok",
+            "refresh_token": "ref",
+            "expires_at": time.time() + 3600,
+        }
+
+        with patch.object(spotify_controller, "is_spotify_process_running", return_value=True), \
+             patch.object(spotify_controller, "get_spotify_credentials", return_value=fake_creds), \
+             patch.object(spotify_controller, "_spotify_api_call_with_refresh", side_effect=fake_partial_api), \
+             patch.object(spotify_controller, "_lrclib_fetch_raw", side_effect=TimeoutError("LRCLIB down")):
+            st = spotify_controller.get_spotify_status()
+            assert st["connected"] is True
+            assert st["has_active_track"] is True
+            assert st["title"] == "Resilient Track"
+            assert st["is_liked"] is None
+            assert st["queue"] == []
+            assert st["lyrics"]["available"] is False
+
+        # 4. Error HTTP real en /me/player devuelve diagnóstico explícito (ej. HTTP 429)
+        with patch.object(spotify_controller, "is_spotify_process_running", return_value=True), \
+             patch.object(spotify_controller, "get_spotify_credentials", return_value=fake_creds), \
+             patch.object(
+                 spotify_controller,
+                 "_spotify_api_call_with_refresh",
+                 return_value=(False, None, 429),
+             ):
+            st_429 = spotify_controller.get_spotify_status()
+            assert st_429["connected"] is False
+            assert "429" in (st_429.get("setup_hint") or "")
+
         spotify_controller.clear_lyrics_cache()
 
     def test_basic_fallback_without_credentials_uses_win32_media_keys(self):

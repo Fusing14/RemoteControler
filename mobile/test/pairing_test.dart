@@ -36,8 +36,11 @@ void main() {
           digest.bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
     });
 
-    Future<String> createValidQrJson(
-        {int? customExpiresAt, String? customToken}) async {
+    Future<String> createValidQrJson({
+      int? customExpiresAt,
+      String? customToken,
+      String? certFingerprint,
+    }) async {
       final expiresAt = customExpiresAt ??
           ((DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000) + 180);
       final token = customToken ?? 'valid_pairing_token_123';
@@ -55,19 +58,23 @@ void main() {
       final ed25519 = Ed25519();
       final sig = await ed25519.sign(canonicalBytes, keyPair: hostKeyPair);
 
-      final fullChallenge = {
+      final fullChallenge = <String, dynamic>{
         ...canonicalData,
         'signature': base64.encode(sig.bytes),
+        if (certFingerprint != null) 'cert_fingerprint': certFingerprint,
       };
 
       return json.encode(fullChallenge);
     }
 
-    test('Emparejamiento exitoso con firma del Host verificada', () async {
-      final qrString = await createValidQrJson();
+    test('Emparejamiento exitoso vía HTTPS con firma del Host y cert_fingerprint',
+        () async {
+      final validFp = 'a' * 64;
+      final qrString = await createValidQrJson(certFingerprint: validFp);
 
       final mockHttp = MockClient((request) async {
-        expect(request.url.toString(), equals('http://100.85.12.34:8443/pair'));
+        expect(
+            request.url.toString(), equals('https://100.85.12.34:8443/pair'));
         final body = json.decode(request.body) as Map<String, dynamic>;
         expect(body['pairing_token'], equals('valid_pairing_token_123'));
         expect(body['client_device_id'], equals(keyManager.deviceId));
@@ -89,10 +96,30 @@ void main() {
       final endpoint = await pairingClient.pairWithQrContent(qrString);
       expect(endpoint, equals('100.85.12.34:8443'));
 
-      // Verificar que el endpoint y host_device_id quedaron persistidos
+      // Verificar que el endpoint, host_device_id y huella TLS quedaron persistidos
       expect(
           await pairingClient.getPairedEndpoint(), equals('100.85.12.34:8443'));
       expect(await pairingClient.getPairedHostDeviceId(), equals(hostDeviceId));
+      expect(await pairingClient.getPairedCertFingerprint(), equals(validFp));
+    });
+
+    test(
+        'Rechazo Zero-Trust en producción si el QR no incluye cert_fingerprint TLS',
+        () async {
+      final qrWithoutFp = await createValidQrJson();
+      final pairingClient = PairingClient(
+        keyManager: keyManager,
+        storage: storage,
+      );
+
+      expect(
+        () => pairingClient.pairWithQrContent(qrWithoutFp),
+        throwsA(isA<SecurityStorageException>().having(
+          (e) => e.message,
+          'message',
+          contains('huella TLS'),
+        )),
+      );
     });
 
     test('Rechazo si el código QR ha expirado', () async {

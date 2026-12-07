@@ -44,8 +44,10 @@ from host.core.security.path_security import (
 )
 from host.core.security.rate_limiter import RateLimiter
 from host.core.security.tls_pinning import (
+    cleanup_uvicorn_ssl_key,
     compute_cert_sha256_fingerprint,
     ensure_host_tls_certificate,
+    prepare_uvicorn_ssl_files,
     verify_certificate_fingerprint,
 )
 from host.core.storage.device_store import TrustedDeviceStore
@@ -282,8 +284,15 @@ def test_cwe307_exponential_backoff_and_qr_token_rotation(tmp_path: Path):
 # =====================================================================
 
 def test_cwe295_tls_certificate_generation_and_fingerprint_pinning(tmp_path: Path):
-    """Genera certificado X.509 autofirmado y valida huella SHA-256 en tiempo constante."""
-    cert_path, cert_der, fp = ensure_host_tls_certificate(tmp_path / "tls_vault", "test_host_device_id")
+    """Genera certificado X.509 autofirmado con SANs Tailscale/LAN, clave runtime segura y huella SHA-256."""
+    from cryptography import x509
+
+    tls_vault = tmp_path / "tls_vault"
+    cert_path, cert_der, fp = ensure_host_tls_certificate(
+        tls_vault,
+        "test_host_device_id",
+        san_ips=["127.0.0.1", "100.85.12.34"],
+    )
     assert len(fp) == 64
 
     cert_pem = Path(cert_path).read_bytes()
@@ -291,6 +300,38 @@ def test_cwe295_tls_certificate_generation_and_fingerprint_pinning(tmp_path: Pat
     assert compute_cert_sha256_fingerprint(cert_der) == fp
     assert verify_certificate_fingerprint(cert_pem, fp) is True
     assert verify_certificate_fingerprint(cert_pem, "0" * 64) is False
+
+    # Verificar que los SANs contienen 127.0.0.1 y la IP de Tailscale solicitada
+    cert_obj = x509.load_pem_x509_certificate(cert_pem)
+    san_ext = cert_obj.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    san_ips = {str(ip) for ip in san_ext.get_values_for_type(x509.IPAddress)}
+    assert "127.0.0.1" in san_ips
+    assert "100.85.12.34" in san_ips
+
+    # Verificar materialización temporal de clave PEM para Uvicorn y borrado seguro
+    u_cert, u_key, u_fp = prepare_uvicorn_ssl_files(
+        tls_vault,
+        "test_host_device_id",
+        san_ips=["127.0.0.1", "100.85.12.34"],
+    )
+    assert u_fp == fp
+    assert u_cert.exists()
+    assert u_key.exists()
+    assert b"-----BEGIN PRIVATE KEY-----" in u_key.read_bytes()
+    cleanup_uvicorn_ssl_key(u_key)
+    assert not u_key.exists()
+
+    # Verificar sincronización exacta entre TrustedDeviceStore.prepare_tls_server_files y QR
+    store = TrustedDeviceStore(vault_dir=tmp_path / "tls_store_vault")
+    s_cert, s_key, s_fp = store.prepare_tls_server_files(san_ips=["127.0.0.1", "100.90.1.2"])
+    try:
+        assert store.get_host_cert_fingerprint() == s_fp
+        pm = PairingManager(store)
+        ch = pm.create_pairing_challenge(tailscale_endpoint="100.90.1.2:8443", ttl_seconds=60)
+        assert ch.cert_fingerprint == s_fp
+        assert verify_certificate_fingerprint(s_cert.read_bytes(), ch.cert_fingerprint) is True
+    finally:
+        cleanup_uvicorn_ssl_key(s_key)
 
 
 def test_cwe426_system32_binary_resolution_and_quoting():

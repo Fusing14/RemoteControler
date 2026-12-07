@@ -195,7 +195,12 @@ class _SpotifyScreenState extends State<SpotifyScreen>
 
       final status = res['status'] as String?;
       if (status == 'SUCCESS') {
-        final data = res['data'] as Map<String, dynamic>? ?? const {};
+        final rawData = res['data'];
+        final data = rawData is Map<String, dynamic>
+            ? rawData
+            : (rawData is Map
+                ? rawData.map((k, v) => MapEntry(k.toString(), v))
+                : const <String, dynamic>{});
         final snap = SpotifyStatusSnapshot.fromMap(data);
         final trackChanged = snap.trackId != _lastTrackId;
 
@@ -231,9 +236,12 @@ class _SpotifyScreenState extends State<SpotifyScreen>
           }
         });
       } else {
+        final code = res['error_code']?.toString();
+        final msg = res['message']?.toString() ??
+            'No se pudo obtener el estado de Spotify.';
         setState(() {
-          _errorMessage = res['message'] as String? ??
-              'No se pudo obtener el estado de Spotify.';
+          _errorMessage =
+              (code != null && code.isNotEmpty) ? '$msg ($code)' : msg;
           _isLoading = false;
         });
       }

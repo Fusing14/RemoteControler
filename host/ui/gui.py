@@ -23,6 +23,7 @@ from host.core.storage.pairing import PairingManager
 from host.core.storage.host_config import HostConfig
 from host.core.security.anti_replay import AntiReplayValidator
 from host.core.security.rate_limiter import RateLimiter
+from host.core.security.tls_pinning import cleanup_uvicorn_ssl_key, collect_host_san_ips
 from host.core.audit.logger import AuditLogger
 from host.engine.dispatcher import CommandDispatcher
 from host.engine.handlers.audio_stream import release_audio_stream
@@ -96,6 +97,8 @@ class HostDashboardApp:
         self.is_running = False
         self.server_ip = "127.0.0.1" if dev_mode else (get_tailscale_ip() or "127.0.0.1")
         self.server_port = int(self.config.get("port", 8443))
+        self._tls_key_path: Optional[Path] = None
+        self._tls_fingerprint: Optional[str] = None
 
         self.is_admin = is_elevated_admin()
         self._qr_image_ref = None  # Evitar recolección de basura en Tkinter
@@ -219,18 +222,28 @@ class HostDashboardApp:
         mode_text = "Tailscale Zero-Trust" if not self.dev_mode else "Modo Desarrollo Local (127.0.0.1)"
         ttk.Label(info_grid, text=mode_text, style="Card.TLabel").grid(row=1, column=1, sticky="w", padx=10, pady=2)
 
-        ttk.Label(info_grid, text="PIN de desbloqueo:", style="CardMuted.TLabel").grid(row=2, column=0, sticky="w", pady=2)
+        ttk.Label(info_grid, text="Cifrado TLS:", style="CardMuted.TLabel").grid(row=2, column=0, sticky="w", pady=2)
+        self.lbl_tls_status = tk.Label(
+            info_grid,
+            text="Preparando certificado X.509...",
+            fg=COLOR_WARNING,
+            bg=CARD_BG,
+            font=("Segoe UI", 9, "bold"),
+        )
+        self.lbl_tls_status.grid(row=2, column=1, sticky="w", padx=10, pady=2)
+
+        ttk.Label(info_grid, text="PIN de desbloqueo:", style="CardMuted.TLabel").grid(row=3, column=0, sticky="w", pady=2)
         self.lbl_pin_status = ttk.Label(info_grid, text="Comprobando...", style="Card.TLabel")
-        self.lbl_pin_status.grid(row=2, column=1, sticky="w", padx=10, pady=2)
+        self.lbl_pin_status.grid(row=3, column=1, sticky="w", padx=10, pady=2)
         self._update_pin_status_label()
 
-        ttk.Label(info_grid, text="Permisos de Windows:", style="CardMuted.TLabel").grid(row=3, column=0, sticky="w", pady=2)
+        ttk.Label(info_grid, text="Permisos de Windows:", style="CardMuted.TLabel").grid(row=4, column=0, sticky="w", pady=2)
         perm_text = "Administrador (Elevado - Desbloqueo Total)" if self.is_admin else "Usuario Estándar (Sin elevación)"
         perm_color = COLOR_SUCCESS if self.is_admin else COLOR_WARNING
         self.lbl_perms = tk.Label(info_grid, text=perm_text, fg=perm_color, bg=CARD_BG, font=("Segoe UI", 9, "bold"))
-        self.lbl_perms.grid(row=3, column=1, sticky="w", padx=10, pady=2)
+        self.lbl_perms.grid(row=4, column=1, sticky="w", padx=10, pady=2)
 
-        ttk.Label(info_grid, text="Discord RPC:", style="CardMuted.TLabel").grid(row=4, column=0, sticky="w", pady=2)
+        ttk.Label(info_grid, text="Discord RPC:", style="CardMuted.TLabel").grid(row=5, column=0, sticky="w", pady=2)
         self.lbl_discord_status = tk.Label(
             info_grid,
             text="Comprobando...",
@@ -238,10 +251,10 @@ class HostDashboardApp:
             bg=CARD_BG,
             font=("Segoe UI", 9, "bold"),
         )
-        self.lbl_discord_status.grid(row=4, column=1, sticky="w", padx=10, pady=2)
+        self.lbl_discord_status.grid(row=5, column=1, sticky="w", padx=10, pady=2)
         self._update_discord_status_label()
 
-        ttk.Label(info_grid, text="Spotify API:", style="CardMuted.TLabel").grid(row=5, column=0, sticky="w", pady=2)
+        ttk.Label(info_grid, text="Spotify API:", style="CardMuted.TLabel").grid(row=6, column=0, sticky="w", pady=2)
         self.lbl_spotify_status = tk.Label(
             info_grid,
             text="Comprobando...",
@@ -249,7 +262,7 @@ class HostDashboardApp:
             bg=CARD_BG,
             font=("Segoe UI", 9, "bold"),
         )
-        self.lbl_spotify_status.grid(row=5, column=1, sticky="w", padx=10, pady=2)
+        self.lbl_spotify_status.grid(row=6, column=1, sticky="w", padx=10, pady=2)
         self._update_spotify_status_label()
 
         # Botonera de acciones de servidor
@@ -1413,12 +1426,18 @@ class HostDashboardApp:
 
     def _show_pairing_qr_dialog(self) -> None:
         endpoint = f"{self.server_ip}:{self.server_port}"
-        self.pairing_manager.create_pairing_challenge(tailscale_endpoint=endpoint, ttl_seconds=300)
+        self.device_store.get_host_cert_fingerprint(
+            san_ips=collect_host_san_ips([self.server_ip])
+        )
+        challenge = self.pairing_manager.create_pairing_challenge(
+            tailscale_endpoint=endpoint,
+            ttl_seconds=300,
+        )
         qr_payload = self.pairing_manager.get_qr_payload()
 
         dlg = tk.Toplevel(self.root)
         dlg.title("Vincular Dispositivo Móvil")
-        dlg.geometry("420x540")
+        dlg.geometry("420x570")
         dlg.configure(bg=CARD_BG)
         dlg.transient(self.root)
         dlg.grab_set()
@@ -1452,11 +1471,20 @@ class HostDashboardApp:
 
         tk.Label(
             dlg,
-            text=f"Endpoint: {endpoint}",
+            text=f"Endpoint TLS: https://{endpoint}",
             font=("Consolas", 10, "bold"),
             fg=COLOR_SUCCESS,
             bg=CARD_BG,
-        ).pack(pady=4)
+        ).pack(pady=(4, 2))
+
+        if challenge.cert_fingerprint:
+            tk.Label(
+                dlg,
+                text=f"SHA-256 Pin: {challenge.cert_fingerprint[:16]}...{challenge.cert_fingerprint[-8:]}",
+                font=("Consolas", 8),
+                fg=TEXT_SECONDARY,
+                bg=CARD_BG,
+            ).pack(pady=(0, 4))
 
         btn_close = tk.Button(
             dlg,
@@ -1492,34 +1520,70 @@ class HostDashboardApp:
             )
 
             bind_addr = validate_bind_address(self.server_ip, allow_loopback=self.dev_mode)
-            cfg = uvicorn.Config(app=app, host=bind_addr, port=self.server_port, log_level="warning")
+            cert_path, key_path, tls_fp = device_store.prepare_tls_server_files(
+                san_ips=collect_host_san_ips([bind_addr])
+            )
+            self._tls_key_path = key_path
+            self._tls_fingerprint = tls_fp
+
+            cfg = uvicorn.Config(
+                app=app,
+                host=bind_addr,
+                port=self.server_port,
+                ssl_certfile=str(cert_path),
+                ssl_keyfile=str(key_path),
+                log_level="warning",
+            )
             self.uvicorn_server = uvicorn.Server(cfg)
 
-            def run():
+            def run(active_key_path: Path = key_path):
                 try:
                     self.uvicorn_server.run()
                 except Exception as ex:
                     logger.error("Error en el servidor ASGI uvicorn: %s", ex)
+                finally:
+                    cleanup_uvicorn_ssl_key(active_key_path)
 
             self.server_thread = threading.Thread(target=run, daemon=True)
             self.server_thread.start()
 
             self.is_running = True
-            self.status_badge.config(text="● Servidor Activo", fg=COLOR_SUCCESS, bg="#062817")
+            self.status_badge.config(text="● Servidor TLS Activo", fg=COLOR_SUCCESS, bg="#062817")
+            self.lbl_tls_status.config(
+                text=f"TLS Activo (WSS • SHA-256: {tls_fp[:12]}...)",
+                fg=COLOR_SUCCESS,
+            )
             self.btn_toggle_server.config(text="Detener Servidor", bg=COLOR_DANGER)
-            logger.info("Servidor iniciado en segundo plano en %s:%s", bind_addr, self.server_port)
+            logger.info(
+                "Servidor TLS iniciado en segundo plano en https://%s:%s (SHA-256: %s...)",
+                bind_addr,
+                self.server_port,
+                tls_fp[:16],
+            )
 
         except Exception as e:
             logger.error("Fallo al iniciar el servidor: %s", e)
+            cleanup_uvicorn_ssl_key(self._tls_key_path)
+            self._tls_key_path = None
             self.status_badge.config(text="● Error al Iniciar", fg=COLOR_DANGER, bg="#2A0B0B")
+            if hasattr(self, "lbl_tls_status"):
+                self.lbl_tls_status.config(text="Error TLS al iniciar", fg=COLOR_DANGER)
 
     def _stop_server(self) -> None:
         if not self.is_running or not self.uvicorn_server:
+            cleanup_uvicorn_ssl_key(self._tls_key_path)
+            self._tls_key_path = None
             return
 
         self.uvicorn_server.should_exit = True
+        if self.server_thread and self.server_thread.is_alive():
+            self.server_thread.join(timeout=1.5)
+        cleanup_uvicorn_ssl_key(self._tls_key_path)
+        self._tls_key_path = None
         self.is_running = False
         self.status_badge.config(text="● Servidor Detenido", fg=COLOR_WARNING, bg="#231B0A")
+        if hasattr(self, "lbl_tls_status"):
+            self.lbl_tls_status.config(text="TLS en espera (Servidor detenido)", fg=COLOR_WARNING)
         self.btn_toggle_server.config(text="Iniciar Servidor", bg=COLOR_SUCCESS)
         logger.info("Servidor detenido por el usuario.")
 

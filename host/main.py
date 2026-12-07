@@ -26,6 +26,7 @@ from host.core.storage.device_store import TrustedDeviceStore
 from host.core.storage.pairing import PairingManager
 from host.core.security.anti_replay import AntiReplayValidator
 from host.core.security.rate_limiter import RateLimiter
+from host.core.security.tls_pinning import cleanup_uvicorn_ssl_key, collect_host_san_ips
 from host.core.audit.logger import AuditLogger, verify_audit_log_integrity, install_log_redaction_filter
 from host.engine.dispatcher import CommandDispatcher
 from host.engine.handlers.unlock import set_unlock_pin
@@ -62,6 +63,9 @@ def cmd_pair(args):
             print("    Asegúrate de que Tailscale esté conectado o usa '--dev' para pruebas locales.")
             sys.exit(1)
 
+    endpoint_ip = endpoint.split(":", 1)[0].strip()
+    device_store.get_host_cert_fingerprint(san_ips=collect_host_san_ips([endpoint_ip]))
+
     challenge = pairing_mgr.create_pairing_challenge(tailscale_endpoint=endpoint, ttl_seconds=args.ttl)
     qr_payload = pairing_mgr.get_qr_payload()
 
@@ -69,7 +73,9 @@ def cmd_pair(args):
     print("      REMOTECONTROLER - EMPAREJAMIENTO DE DISPOSITIVO MÓVIL")
     print("=" * 65)
     print(f"[*] Host Device ID : {challenge.host_device_id}")
-    print(f"[*] Endpoint       : {challenge.tailscale_endpoint}")
+    print(f"[*] Endpoint       : https://{challenge.tailscale_endpoint}")
+    if challenge.cert_fingerprint:
+        print(f"[*] TLS SHA-256    : {challenge.cert_fingerprint[:16]}...{challenge.cert_fingerprint[-12:]}")
     print(f"[*] Token Efímero  : {challenge.pairing_token}")
     print(f"[*] Válido por     : {args.ttl} segundos (Token de un solo uso)")
     print(f"[*] Estado Vault   : Guardado seguro en disco ('{pairing_mgr.challenge_path.name}')")
@@ -124,10 +130,20 @@ def cmd_run(args):
     else:
         logger.info("Verificación de integridad de auditoría: OK (%s)", audit_msg)
 
+    cert_path, key_path, tls_fp = device_store.prepare_tls_server_files(
+        san_ips=collect_host_san_ips([validated_ip])
+    )
+
     audit_logger.log_event(
         event_type="DAEMON_STARTUP",
         result_status="INITIALIZED",
-        details={"bind_ip": validated_ip, "port": args.port, "dev_mode": args.dev}
+        details={
+            "bind_ip": validated_ip,
+            "port": args.port,
+            "dev_mode": args.dev,
+            "tls_enabled": True,
+            "tls_fingerprint_prefix": tls_fp[:16],
+        },
     )
 
     app = create_app(
@@ -139,8 +155,23 @@ def cmd_run(args):
         allow_loopback=args.dev,
     )
 
-    logger.info("Iniciando RemoteControler Host en %s:%d (Tailscale/Restringido)", validated_ip, args.port)
-    uvicorn.run(app, host=validated_ip, port=args.port, log_level="info")
+    logger.info(
+        "Iniciando RemoteControler Host con TLS (https/wss) en %s:%d (SHA-256: %s...)",
+        validated_ip,
+        args.port,
+        tls_fp[:16],
+    )
+    try:
+        uvicorn.run(
+            app,
+            host=validated_ip,
+            port=args.port,
+            ssl_certfile=str(cert_path),
+            ssl_keyfile=str(key_path),
+            log_level="info",
+        )
+    finally:
+        cleanup_uvicorn_ssl_key(key_path)
 
 
 def cmd_verify_audit(args):

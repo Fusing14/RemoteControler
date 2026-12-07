@@ -4,12 +4,15 @@
 library;
 
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:cryptography/cryptography.dart';
 
 import '../crypto/key_manager.dart';
 import '../crypto/canonical.dart';
+import '../transport/certificate_pinning.dart';
 import 'saved_hosts_service.dart';
 
 class PairingClient {
@@ -20,7 +23,7 @@ class PairingClient {
 
   final KeyManager _keyManager;
   final SecureStorageAdapter _storage;
-  final http.Client _httpClient;
+  final http.Client? _customHttpClient;
 
   PairingClient({
     required KeyManager keyManager,
@@ -28,7 +31,7 @@ class PairingClient {
     http.Client? httpClient,
   })  : _keyManager = keyManager,
         _storage = storage,
-        _httpClient = httpClient ?? http.Client();
+        _customHttpClient = httpClient;
 
   KeyManager get keyManager => _keyManager;
   SecureStorageAdapter get storage => _storage;
@@ -106,9 +109,21 @@ class PairingClient {
       );
     }
 
-    // 3. Intercambio HTTP seguro vía POST /pair
-    final endpoint = challenge['tailscale_endpoint'] as String;
-    final url = Uri.parse('http://$endpoint/pair');
+    // 3. Intercambio HTTPS seguro vía POST /pair con Certificate Pinning estricto
+    final rawEndpoint = (challenge['tailscale_endpoint'] as String).trim();
+    final endpoint = rawEndpoint
+        .replaceAll(RegExp(r'^(https?|wss?)://'), '')
+        .replaceAll(RegExp(r'/+$'), '');
+    final qrCertFp = (challenge['cert_fingerprint'] as String?)?.trim();
+    final url = Uri.parse('https://$endpoint/pair');
+
+    if (_customHttpClient == null &&
+        !CertificatePinningVerifier.hasValidFingerprint(qrCertFp)) {
+      throw const SecurityStorageException(
+        'El código QR no incluye una huella TLS SHA-256 válida. '
+        'Actualiza el Host de Windows y genera un nuevo código QR para emparejar con TLS.',
+      );
+    }
 
     final requestBody = json.encode({
       'pairing_token': challenge['pairing_token'],
@@ -117,20 +132,36 @@ class PairingClient {
       'label': deviceLabel,
     });
 
+    http.Client? ephemeralPinnedClient;
+    final activeClient = _customHttpClient ??
+        (ephemeralPinnedClient = IOClient(
+          CertificatePinningVerifier.createPinnedHttpClient(
+            pinnedFingerprint: qrCertFp,
+            connectionTimeout: const Duration(seconds: 10),
+          ),
+        ));
+
     http.Response response;
     try {
-      response = await _httpClient
+      response = await activeClient
           .post(
             url,
             headers: {'Content-Type': 'application/json'},
             body: requestBody,
           )
           .timeout(const Duration(seconds: 10));
+    } on HandshakeException {
+      throw const SecurityStorageException(
+        'Certificado TLS rechazado durante el emparejamiento (Pinning SHA-256). '
+        'Genera un código QR nuevo desde el Host.',
+      );
     } catch (e) {
       throw SecurityStorageException(
-        'Fallo de conexión al contactar el Host en $endpoint. '
-        'Verifica que Tailscale esté activo y conectado en este teléfono.',
+        'Fallo de conexión HTTPS al contactar el Host en $endpoint. '
+        'Verifica que el servidor TLS esté activo y Tailscale conectado.',
       );
+    } finally {
+      ephemeralPinnedClient?.close();
     }
 
     if (response.statusCode != 200) {

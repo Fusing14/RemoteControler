@@ -16,6 +16,7 @@ Soporta:
 
 import base64
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hmac
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -32,6 +33,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+import zlib
 
 import psutil
 
@@ -612,15 +614,21 @@ def _spotify_api_request(
         encoding = ""
         if hasattr(resp, "headers") and resp.headers is not None:
             encoding = str(resp.headers.get("Content-Encoding") or "").lower()
-        if "gzip" in encoding or raw_bytes[:2] == b"\x1f\x8b":
+        is_gzip = ("gzip" in encoding) or (len(raw_bytes) >= 2 and raw_bytes[:2] == b"\x1f\x8b")
+        if is_gzip:
             try:
                 raw_bytes = gzip.decompress(raw_bytes)
-            except OSError:
+            except (OSError, EOFError, zlib.error):
+                # Si la cabecera indicó gzip pero el cuerpo ya venía descomprimido, continuar seguro
                 pass
         raw = raw_bytes.decode("utf-8", errors="replace").strip()
         if not raw:
             return None
-        parsed_json = json.loads(raw)
+        try:
+            parsed_json = json.loads(raw)
+        except (ValueError, json.JSONDecodeError) as exc:
+            logger.debug("Respuesta no JSON de Spotify API (%s %s): %s", method, clean_path, exc)
+            return None
         if isinstance(parsed_json, (dict, list)):
             return parsed_json
         return None
@@ -667,11 +675,15 @@ def _spotify_api_call_with_refresh(
                     )
                     return True, data, 200
                 except urllib.error.HTTPError as retry_exc:
+                    logger.warning("Spotify API %s %s devolvió HTTP %s tras refresh", method, endpoint_path, retry_exc.code)
                     return False, None, retry_exc.code
-                except Exception:
+                except Exception as retry_err:
+                    logger.warning("Spotify API %s %s falló tras refresh: %s", method, endpoint_path, retry_err)
                     return False, None, None
+        logger.debug("Spotify API %s %s devolvió HTTP %s", method, endpoint_path, exc.code)
         return False, None, exc.code
-    except Exception:
+    except Exception as exc:
+        logger.debug("Error de red en Spotify API %s %s: %s", method, endpoint_path, exc)
         return False, None, None
 
 
@@ -1101,14 +1113,19 @@ def get_spotify_status() -> Dict[str, Any]:
     ok_player, raw_player, http_status = _spotify_api_call_with_refresh(
         method="GET",
         endpoint_path="/me/player",
-        timeout_seconds=2.5,
+        timeout_seconds=3.0,
     )
     if not ok_player:
-        hint = (
-            "Sesión de Spotify expirada o revocada. Vuelve a pulsar 'Autorizar con Spotify' en el Host."
-            if http_status == 401
-            else "No se pudo consultar Spotify Web API en este momento. Controles básicos disponibles."
-        )
+        if http_status == 401:
+            hint = "Sesión de Spotify expirada o revocada (HTTP 401). Vuelve a pulsar 'Autorizar con Spotify' en el Host."
+        elif http_status == 403:
+            hint = "Permisos insuficientes en Spotify API (HTTP 403). Reautoriza tu cuenta en RemoteControler Host."
+        elif http_status == 429:
+            hint = "Límite temporal de peticiones en Spotify API (HTTP 429). Reintentando automáticamente..."
+        elif http_status is not None:
+            hint = f"Spotify Web API devolvió HTTP {http_status}. Controles básicos disponibles."
+        else:
+            hint = "Sin respuesta de Spotify Web API (timeout o red del PC). Controles básicos disponibles."
         return parse_spotify_player_payload(
             raw_player=None,
             raw_queue=None,
@@ -1120,7 +1137,7 @@ def get_spotify_status() -> Dict[str, Any]:
         )
 
     # 204 No Content: Spotify API conectado pero sin dispositivo/reproducción activa
-    if raw_player is None:
+    if raw_player is None or not isinstance(raw_player, dict):
         return parse_spotify_player_payload(
             raw_player=None,
             raw_queue=None,
@@ -1131,16 +1148,84 @@ def get_spotify_status() -> Dict[str, Any]:
             setup_hint="Spotify conectado. Inicia la reproducción en tu PC para ver la carátula, letra y cola.",
         )
 
-    # Cola de reproducción completa (manual + playlist/álbum/radio automática, hasta 15 pistas)
-    ok_queue, raw_queue, _ = _spotify_api_call_with_refresh(
-        method="GET",
-        endpoint_path="/me/player/queue",
-        timeout_seconds=4.0,
-    )
     item = raw_player.get("item") if isinstance(raw_player.get("item"), dict) else None
     current_track_id = str(item.get("id") or "").strip() or None if item is not None else None
+    album_obj = item.get("album") if (item is not None and isinstance(item.get("album"), dict)) else {}
+    track_title = str(item.get("name") or "").strip() or None if item is not None else None
+    track_artist = _extract_artists_str(item) if item is not None else None
+    track_album = str(album_obj.get("name") or "").strip() or None
+    track_duration_ms = (
+        int(item["duration_ms"])
+        if (item is not None and isinstance(item.get("duration_ms"), (int, float)))
+        else None
+    )
+    can_check_liked = bool(current_track_id and item is not None and item.get("type", "track") == "track")
 
-    queue_payload = raw_queue if (ok_queue and isinstance(raw_queue, dict)) else None
+    # Ejecutar cola, letras y estado de favorito EN PARALELO con aislamiento total de errores
+    # para evitar acumular latencias secuenciales y nunca abortar SPOTIFY_STATUS por fallos parciales.
+    def _fetch_queue_safe() -> Tuple[bool, Any, Optional[int]]:
+        try:
+            return _spotify_api_call_with_refresh(
+                method="GET",
+                endpoint_path="/me/player/queue",
+                timeout_seconds=3.5,
+            )
+        except Exception:
+            return False, None, None
+
+    def _fetch_lyrics_safe() -> Dict[str, Any]:
+        if item is None:
+            return _empty_lyrics()
+        try:
+            return fetch_lyrics_cached(
+                track_id=current_track_id,
+                title=track_title,
+                artist=track_artist,
+                album=track_album,
+                duration_ms=track_duration_ms,
+                timeout_seconds=2.5,
+            )
+        except Exception:
+            return _empty_lyrics()
+
+    def _fetch_liked_safe() -> Optional[bool]:
+        if not can_check_liked:
+            return None
+        try:
+            return fetch_track_liked_cached(current_track_id)
+        except Exception:
+            return None
+
+    queue_payload: Optional[Dict[str, Any]] = None
+    lyrics_payload: Dict[str, Any] = _empty_lyrics()
+    is_liked: Optional[bool] = None
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        fut_queue = pool.submit(_fetch_queue_safe)
+        fut_lyrics = pool.submit(_fetch_lyrics_safe)
+        fut_liked = pool.submit(_fetch_liked_safe)
+
+        try:
+            ok_queue, raw_queue, _ = fut_queue.result(timeout=4.0)
+            if ok_queue and isinstance(raw_queue, dict):
+                queue_payload = raw_queue
+        except Exception:
+            queue_payload = None
+
+        try:
+            res_lyrics = fut_lyrics.result(timeout=3.0)
+            if isinstance(res_lyrics, dict):
+                lyrics_payload = res_lyrics
+        except Exception:
+            lyrics_payload = _empty_lyrics()
+
+        try:
+            res_liked = fut_liked.result(timeout=3.0)
+            if isinstance(res_liked, bool):
+                is_liked = res_liked
+        except Exception:
+            is_liked = None
+
     fallback_queue: List[Dict[str, Any]] = []
     if queue_payload is not None:
         parsed_q = parse_spotify_queue(queue_payload, max_items=MAX_QUEUE_ITEMS)
@@ -1151,22 +1236,6 @@ def get_spotify_status() -> Dict[str, Any]:
         with _spotify_lock:
             if _last_known_queue.get("track_id") == current_track_id:
                 fallback_queue = list(_last_known_queue.get("items") or [])
-
-    # Letras cacheadas por track_id + estado de Me gusta (cacheado por track_id)
-    lyrics_payload = _empty_lyrics()
-    is_liked: Optional[bool] = None
-    if item is not None:
-        album_obj = item.get("album") if isinstance(item.get("album"), dict) else {}
-        lyrics_payload = fetch_lyrics_cached(
-            track_id=current_track_id,
-            title=str(item.get("name") or "").strip() or None,
-            artist=_extract_artists_str(item),
-            album=str(album_obj.get("name") or "").strip() or None,
-            duration_ms=int(item["duration_ms"]) if isinstance(item.get("duration_ms"), (int, float)) else None,
-            timeout_seconds=2.5,
-        )
-        if current_track_id and item.get("type", "track") == "track":
-            is_liked = fetch_track_liked_cached(current_track_id)
 
     return parse_spotify_player_payload(
         raw_player=raw_player,

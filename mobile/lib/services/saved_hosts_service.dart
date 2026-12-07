@@ -6,8 +6,10 @@ library;
 
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 
 import '../crypto/key_manager.dart';
+import '../transport/certificate_pinning.dart';
 import 'pairing_client.dart';
 
 /// Modelo de datos que representa un ordenador (Host) guardado en el teléfono.
@@ -81,13 +83,13 @@ class SavedHostsService {
   static const String keyActiveHostId = 'rc_active_host_id_v1';
 
   final SecureStorageAdapter _storage;
-  final http.Client _httpClient;
+  final http.Client? _customHttpClient;
 
   SavedHostsService({
     required SecureStorageAdapter storage,
     http.Client? httpClient,
   })  : _storage = storage,
-        _httpClient = httpClient ?? http.Client();
+        _customHttpClient = httpClient;
 
   /// Inicializa y migra de forma transparente los datos del host individual anterior si existen.
   Future<void> ensureInitialized() async {
@@ -259,18 +261,48 @@ class SavedHostsService {
     }
   }
 
-  /// Comprueba en tiempo récord (timeout 1.5s) si un PC está encendido y accesible en la red.
-  Future<bool> pingHost(String endpoint) async {
+  /// Comprueba en tiempo récord (timeout 1.5s) si un PC está encendido y accesible vía HTTPS con pinning.
+  Future<bool> pingHost(
+    String endpoint, {
+    String? certFingerprint,
+  }) async {
     if (endpoint.trim().isEmpty) return false;
+    final clean = endpoint
+        .trim()
+        .replaceAll(RegExp(r'^(https?|wss?)://'), '')
+        .replaceAll(RegExp(r'/+$'), '');
+    final url = Uri.parse('https://$clean/health');
+
+    if (_customHttpClient != null) {
+      try {
+        final res = await _customHttpClient!
+            .get(url)
+            .timeout(const Duration(milliseconds: 1500));
+        return res.statusCode == 200;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    if (!CertificatePinningVerifier.hasValidFingerprint(certFingerprint)) {
+      return false;
+    }
+
+    final pinnedClient = IOClient(
+      CertificatePinningVerifier.createPinnedHttpClient(
+        pinnedFingerprint: certFingerprint,
+        connectionTimeout: const Duration(milliseconds: 1500),
+      ),
+    );
     try {
-      final clean = endpoint.trim().replaceAll(RegExp(r'^https?://'), '');
-      final url = Uri.parse('http://$clean/health');
-      final res = await _httpClient
+      final res = await pinnedClient
           .get(url)
-          .timeout(const Duration(milliseconds: 1500));
+          .timeout(const Duration(milliseconds: 1800));
       return res.statusCode == 200;
     } catch (_) {
       return false;
+    } finally {
+      pinnedClient.close();
     }
   }
 }

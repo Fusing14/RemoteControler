@@ -10,7 +10,7 @@ import time
 import hmac
 import re
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Callable
+from typing import Dict, Iterable, List, Optional, Tuple, Callable
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from cryptography.hazmat.primitives import serialization
 
@@ -23,7 +23,10 @@ from host.core.crypto.signer import (
 from host.core.crypto.verifier import load_public_key_from_raw_bytes
 from host.core.crypto.exceptions import UntrustedDeviceError
 from host.core.security.path_security import enforce_restrictive_acls
-from host.core.security.tls_pinning import ensure_host_tls_certificate
+from host.core.security.tls_pinning import (
+    ensure_host_tls_certificate,
+    prepare_uvicorn_ssl_files,
+)
 
 
 class TrustedDeviceStore:
@@ -169,18 +172,23 @@ class TrustedDeviceStore:
         _, pub = self.get_host_keypair()
         return public_key_to_raw_bytes(pub)
 
-    def get_host_cert_fingerprint(self) -> str:
+    def get_host_cert_fingerprint(
+        self,
+        san_ips: Optional[Iterable[str]] = None,
+        force_refresh: bool = False,
+    ) -> str:
         """
         Retorna la huella SHA-256 (64 hex chars) del certificado TLS autofirmado del Host
         para Certificate Pinning / TOFU (CWE-295).
         """
-        if self._cert_fingerprint:
+        if self._cert_fingerprint and not force_refresh and san_ips is None:
             return self._cert_fingerprint
         try:
             _, _, fp = ensure_host_tls_certificate(
                 vault_dir=self.vault_dir,
                 host_device_id=self.get_host_device_id(),
                 secondary_entropy=self.secondary_entropy,
+                san_ips=san_ips,
             )
             self._cert_fingerprint = fp
             return fp
@@ -188,6 +196,23 @@ class TrustedDeviceStore:
             # Fallback determinista: SHA-256 sobre la identidad pública del Host
             self._cert_fingerprint = self.get_host_device_id()
             return self._cert_fingerprint
+
+    def prepare_tls_server_files(
+        self,
+        san_ips: Optional[Iterable[str]] = None,
+    ) -> Tuple[Path, Path, str]:
+        """
+        Prepara el par certificado/clave PEM (con clave temporal protegida por ACLs)
+        para Uvicorn TLS/WSS y sincroniza la huella SHA-256 cacheada para el QR.
+        """
+        cert_path, key_path, fp = prepare_uvicorn_ssl_files(
+            vault_dir=self.vault_dir,
+            host_device_id=self.get_host_device_id(),
+            secondary_entropy=self.secondary_entropy,
+            san_ips=san_ips,
+        )
+        self._cert_fingerprint = fp
+        return cert_path, key_path, fp
 
     def register_device(self, device_id: str, public_key_bytes: bytes, label: str) -> None:
         """

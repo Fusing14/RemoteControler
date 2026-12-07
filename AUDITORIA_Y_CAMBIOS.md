@@ -423,3 +423,36 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 
 
 
+---
+
+## 16. Fix Spotify en Móvil, Centro de Control (`Win + A`), TLS Real (`wss://` / `https://`) con Pinning y Refactor Modular
+
+### 16.1 Cambios Implementados
+1. **Diagnóstico y Reparación Integral de Spotify en Móvil (`spotify_controller.py`, `remote_models.dart`, `control_client.dart`, `spotify_screen.dart`):**
+   - **Descompresión y parseo seguro (`_spotify_api_request`):** Verificación explícita de `Content-Encoding: gzip` o magic bytes `\x1f\x8b` capturando `(OSError, EOFError, zlib.error)`, manejo limpio de `204 No Content` / cuerpos vacíos sin `JSONDecodeError`, y tolerancia a respuestas no JSON.
+   - **Eliminación del cuello de botella de latencia (causa raíz de timeouts en móvil):** Paralelización de las subconsultas `queue` (`/me/player/queue`), `lyrics` (LRCLIB) e `is_liked` (`/me/tracks/contains`) en `get_spotify_status()` mediante `ThreadPoolExecutor(max_workers=3)` con aislamiento estricto `try/except`, degradación limpia a `is_liked: null` (en `403` por scopes antiguos), `queue: []` y `lyrics.available: false`, y timeout de cliente ampliado a `10s` en `control_client.dart`.
+   - **Parseo defensivo y diagnóstico explícito:** Helpers `_safeInt` / `_safeMap` y alias `SpotifyStatusSnapshot.fromJson` en `remote_models.dart` (inmune a `double`, strings numéricos o campos nulos), y mensajes diagnósticos exactos (código HTTP o `error_code` + `message` del Host) en `spotify_screen.dart`.
+2. **Nuevo Centro de Control (`Win + A`) en Energía & Sistema (`quick_settings.py`, `commands.py`, `dispatcher.py`, `quick_settings_screen.dart`, `deck_system_grid.dart`):**
+   - **Host Python/Windows sin `shell=True` ni `os.system()`:** Nuevos comandos `QUICK_SETTINGS_STATUS` y `QUICK_SETTINGS_SET` con lista blanca cerrada Pydantic (`bluetooth`, `wifi`, `brightness`, `night_light`), brillo nativo dual (WMI en portátiles + DDC/CI `dxva2.dll` 64-bit en monitores externos), radios Wi-Fi/Bluetooth vía WinRT (`Windows.Devices.Radios`) + SSID con `netsh.exe` resuelto desde `System32`, Luz Nocturna mediante `winreg` (HKCU CloudStore `bluelightreductionstate`), y resumen de volumen/dispositivo de salida.
+   - **Cliente Móvil Flutter:** Nuevo botón **Centro de Control** dentro de **Energía & Sistema** abriendo `QuickSettingsScreen` (`AppPageRoute`), cuadrícula responsive estilo `Win + A` (2 cols vertical / 3 cols horizontal), diálogo de confirmación de seguridad antes de apagar Wi-Fi, slider de brillo ergonómico en zona del pulgar con debounce de `80ms`, y estados deshabilitados limpios cuando el hardware no está disponible.
+3. **Activación de TLS Real (`wss://` / `https://`) con Certificate Pinning Estricto (`tls_pinning.py`, `device_store.py`, `server.py`, `main.py`, `gui.py`, `certificate_pinning.dart`, `control_client.dart`, `pairing_client.dart`, `saved_hosts_service.dart`, `hosts_manager_screen.dart`):**
+   - **Host:** Generación y validación automática de certificado X.509 autofirmado con SANs para `localhost`, `127.0.0.1`, IP Tailscale e IPs LAN locales (`collect_host_san_ips`). Clave privada persistida cifrada con Windows DPAPI (`host_tls_key.dat`), materializada únicamente en tiempo de ejecución en archivo con ACLs restrictivas (`prepare_uvicorn_ssl_files`) y sobreescrita con ceros + eliminada al detener/cerrar (`cleanup_uvicorn_ssl_key` + `atexit`). Uvicorn sirve `https://` y `wss://` por defecto en `gui.py` y `main.py`, con indicador **TLS Activo (WSS • SHA-256)** en la GUI y huella sincronizada con el QR.
+   - **Móvil:** `RemoteControlClient` conecta por `wss://` mediante `WebSocket.connect(..., customClient: CertificatePinningVerifier.createPinnedHttpClient(...))` + `IOWebSocketChannel`; `PairingClient` (`/pair`) y `SavedHostsService.pingHost` (`/health`) operan sobre `https://` con `IOClient` anclado por SHA-256. Si un host legado carece de `certFingerprint`, se bloquea la conexión sin bypass silencioso y se muestra un banner claro para re-emparejar vía QR.
+4. **Refactor Modular de Pantallas Grandes (`apps_screen.dart`, `deck_screen.dart`):**
+   - `apps_screen.dart` (antes ~2968 líneas) dividido en `mobile/lib/ui/widgets/apps/`: `favorite_apps_section.dart`, `installed_apps_tab.dart`, `processes_tab.dart`, `installed_games_tab.dart` y `add_favorite_dialog.dart`.
+   - `deck_screen.dart` (antes ~1578 líneas) dividido en `mobile/lib/ui/widgets/deck/`: `deck_header.dart`, `deck_media_controls.dart`, `deck_tools_grid.dart`, `deck_system_grid.dart` y `deck_dialogs.dart` (conservando el diseño exacto en vertical y horizontal, sin mini-reproductor).
+
+### 16.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
+- **Tests añadidos/ampliados:**
+  - [test_spotify_controller.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_spotify_controller.py): `gzip`, `204 No Content`, `403` en `is_liked` sin abortar `SPOTIFY_STATUS`, fallos parciales en `queue`/`LRCLIB` y diagnóstico HTTP `429`.
+  - [test_quick_settings.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_quick_settings.py): lista blanca Pydantic, roundtrip binario CloudStore de Luz Nocturna, fallback WMI→DDC/CI, estado agregado y enrutamiento `CommandDispatcher`.
+  - [test_zero_trust_audit.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_zero_trust_audit.py): SANs Tailscale/`127.0.0.1`, `prepare_uvicorn_ssl_files`, borrado con ceros `cleanup_uvicorn_ssl_key` y sincronización QR ↔ Uvicorn.
+  - [pairing_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/pairing_test.dart) y [quick_settings_and_tls_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/quick_settings_and_tls_test.dart): emparejamiento HTTPS + rechazo sin `cert_fingerprint`, parseo defensivo `SpotifyStatusSnapshot.fromJson`, `QuickSettingsSnapshot.fromJson`, `wss://` URI y rechazo estricto de `RemoteControlClient` sin huella TLS.
+- **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
+  - `py_compile` + auditoría AST Zero-Trust / Flutter 3.19 / Contratos: **70 archivos Python y 48 archivos Dart lib OK, 31/31 comandos alineados, 0 `shell=True`, 0 `os.system()`, 0 violaciones**.
+  - `pytest tests -v`: **178/178 passed**.
+  - `dart format --output=none lib test`: **0 errores**; `dart analyze`: **0 issues**; **12 suites en `mobile/test/`**: **67/67 passed**.
+  - Modificaciones durante la Vuelta 1: **0 líneas**.
+- **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
+  - Re-ejecución íntegra idéntica: `py_compile` + AST (**70 py / 48 dart OK, 0 violaciones**), `pytest tests -v` (**178/178 passed**), `dart format --output=none` (**0 errores**), `dart analyze` (**0 issues**) y **12 suites en `mobile/test/`** (**67/67 passed**).
+  - Modificaciones durante la Vuelta 2: **0 líneas**.

@@ -41,6 +41,8 @@ class CommandCatalog(str, Enum):
     DISCORD_ACTION = "DISCORD_ACTION"
     SPOTIFY_STATUS = "SPOTIFY_STATUS"
     SPOTIFY_ACTION = "SPOTIFY_ACTION"
+    QUICK_SETTINGS_STATUS = "QUICK_SETTINGS_STATUS"
+    QUICK_SETTINGS_SET = "QUICK_SETTINGS_SET"
 
 
 class MediaAction(str, Enum):
@@ -571,6 +573,50 @@ class SpotifyActionPayload(BaseModel):
         return self
 
 
+class QuickSettingsStatusPayload(BaseModel):
+    """Payload para consultar el estado del Centro de Control (Win + A)."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+AllowedQuickSetting = Literal[
+    "bluetooth",
+    "wifi",
+    "brightness",
+    "night_light",
+]
+
+
+class QuickSettingsSetPayload(BaseModel):
+    """Payload validado por lista blanca cerrada para modificar ajustes rápidos de Windows."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    setting: AllowedQuickSetting = Field(..., description="Ajuste rápido permitido.")
+    enabled: Optional[bool] = Field(
+        default=None,
+        description="Estado booleano para bluetooth, wifi o night_light.",
+    )
+    value: Optional[int] = Field(
+        default=None,
+        ge=0,
+        le=100,
+        description="Nivel de brillo (0..100). Obligatorio solo cuando setting es 'brightness'.",
+    )
+
+    @model_validator(mode="after")
+    def validate_quick_setting(self) -> "QuickSettingsSetPayload":
+        if self.setting == "brightness":
+            if self.value is None:
+                raise ValueError("value (0..100) es obligatorio cuando setting es 'brightness'.")
+            if self.enabled is not None:
+                raise ValueError("enabled no está permitido cuando setting es 'brightness'.")
+        else:
+            if self.enabled is None:
+                raise ValueError(f"enabled es obligatorio cuando setting es '{self.setting}'.")
+            if self.value is not None:
+                raise ValueError(f"value solo está permitido cuando setting es 'brightness'.")
+        return self
+
+
 CommandPayloadType = Union[
     MediaPayload,
     PowerPayload,
@@ -600,6 +646,8 @@ CommandPayloadType = Union[
     DiscordActionPayload,
     SpotifyStatusPayload,
     SpotifyActionPayload,
+    QuickSettingsStatusPayload,
+    QuickSettingsSetPayload,
 ]
 
 COMMAND_PAYLOAD_SCHEMA_MAP: Dict[CommandCatalog, type[BaseModel]] = {
@@ -632,6 +680,8 @@ COMMAND_PAYLOAD_SCHEMA_MAP: Dict[CommandCatalog, type[BaseModel]] = {
     CommandCatalog.DISCORD_ACTION: DiscordActionPayload,
     CommandCatalog.SPOTIFY_STATUS: SpotifyStatusPayload,
     CommandCatalog.SPOTIFY_ACTION: SpotifyActionPayload,
+    CommandCatalog.QUICK_SETTINGS_STATUS: QuickSettingsStatusPayload,
+    CommandCatalog.QUICK_SETTINGS_SET: QuickSettingsSetPayload,
 }
 
 

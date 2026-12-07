@@ -4,8 +4,10 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
+import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../protocol/envelope_builder.dart';
@@ -43,11 +45,14 @@ class RemoteControlClient {
   final String? pinnedCertFingerprint;
 
   WebSocketChannel? _channel;
+  HttpClient? _pinnedHttpClient;
   StreamSubscription? _subscription;
   Timer? _heartbeatTimer;
   Timer? _reconnectTimer;
   DateTime? _lastPingSentAt;
   int _lastLatencyMs = 0;
+  String? _lastConnectionError;
+  bool _requiresRepair = false;
 
   DeckConnectionState _state = DeckConnectionState.disconnected;
   final StreamController<DeckConnectionState> _stateController =
@@ -73,6 +78,17 @@ class RemoteControlClient {
   DeckConnectionState get state => _state;
   bool get isConnected => _state == DeckConnectionState.connected;
   int get lastLatencyMs => _lastLatencyMs;
+  String? get lastConnectionError => _lastConnectionError;
+  bool get requiresRepair => _requiresRepair;
+
+  /// Construye el URI WebSocket seguro (`wss://`) para el endpoint validado.
+  Uri buildWebSocketUri() {
+    final clean = hostEndpoint
+        .trim()
+        .replaceAll(RegExp(r'^(https?|wss?)://'), '')
+        .replaceAll(RegExp(r'/+$'), '');
+    return Uri.parse('wss://$clean/ws/control');
+  }
 
   /// Verifica un certificado DER contra el fingerprint anclado de este cliente (TOFU / Pinning).
   bool verifyServerCertificateDer(List<int> derBytes) {
@@ -115,26 +131,50 @@ class RemoteControlClient {
     return b0 == 100 && b1 >= 64 && b1 <= 127;
   }
 
-  /// Establece la conexión WebSocket segura con el Host.
+  /// Establece la conexión WebSocket segura (wss://) con Certificate Pinning SHA-256.
   Future<void> connect() async {
     if (_isDisposed) return;
+
+    if (!CertificatePinningVerifier.hasValidFingerprint(pinnedCertFingerprint)) {
+      _requiresRepair = true;
+      _lastConnectionError =
+          'Falta la huella TLS del Host. Vuelve a vincular este ordenador escaneando el código QR.';
+      _setState(DeckConnectionState.disconnected);
+      return;
+    }
+
+    _requiresRepair = false;
+    _lastConnectionError = null;
     _setState(DeckConnectionState.connecting);
 
-    final wsUrl = Uri.parse('ws://$hostEndpoint/ws/control');
+    final wsUrl = buildWebSocketUri();
+    HttpClient? pinnedClient;
 
     try {
-      final channel = WebSocketChannel.connect(wsUrl);
+      pinnedClient = CertificatePinningVerifier.createPinnedHttpClient(
+        pinnedFingerprint: pinnedCertFingerprint,
+        connectionTimeout: const Duration(seconds: 8),
+      );
+      _pinnedHttpClient = pinnedClient;
+
+      final socket = await WebSocket.connect(
+        wsUrl.toString(),
+        customClient: pinnedClient,
+      ).timeout(const Duration(seconds: 10));
+
+      final channel = IOWebSocketChannel(socket);
       _channel = channel;
-      await channel.ready;
 
       if (_isDisposed || _channel != channel) {
         try {
           await channel.sink.close();
         } catch (_) {}
+        pinnedClient.close(force: true);
         return;
       }
 
       _setState(DeckConnectionState.connected);
+      _lastConnectionError = null;
       _reconnectAttempts = 0;
       _reconnectTimer?.cancel();
       _reconnectTimer = null;
@@ -147,7 +187,23 @@ class RemoteControlClient {
       );
 
       _startHeartbeat();
+    } on HandshakeException {
+      _lastConnectionError =
+          'Certificado TLS del Host rechazado (Pinning SHA-256). Re-vincula el PC con un nuevo QR si el certificado cambió.';
+      pinnedClient?.close(force: true);
+      if (!_isDisposed) {
+        _scheduleReconnect();
+      }
+    } on TlsException {
+      _lastConnectionError =
+          'Error de negociación TLS segura (wss://). Comprueba que el Host esté actualizado y re-vincula con QR si es necesario.';
+      pinnedClient?.close(force: true);
+      if (!_isDisposed) {
+        _scheduleReconnect();
+      }
     } catch (e) {
+      _lastConnectionError = 'Error conectando por wss:// con el Host: $e';
+      pinnedClient?.close(force: true);
       if (!_isDisposed) {
         _scheduleReconnect();
       }
@@ -240,6 +296,13 @@ class RemoteControlClient {
     if (oldChannel != null) {
       try {
         oldChannel.sink.close();
+      } catch (_) {}
+    }
+    final oldHttpClient = _pinnedHttpClient;
+    _pinnedHttpClient = null;
+    if (oldHttpClient != null) {
+      try {
+        oldHttpClient.close(force: true);
       } catch (_) {}
     }
 
@@ -482,11 +545,11 @@ class RemoteControlClient {
   Future<Map<String, dynamic>> getSpotifyStatus() async => await sendCommand(
         commandId: 'SPOTIFY_STATUS',
         payload: {},
-        timeout: const Duration(seconds: 6),
+        timeout: const Duration(seconds: 10),
       );
 
   /// Ejecuta una acción validada de Spotify ('play_pause', 'next', 'previous',
-  /// 'toggle_shuffle', 'cycle_repeat', 'seek', 'set_volume').
+  /// 'toggle_shuffle', 'cycle_repeat', 'seek', 'set_volume', 'toggle_like').
   Future<Map<String, dynamic>> sendSpotifyAction(
     String action, {
     int? positionMs,
@@ -501,6 +564,30 @@ class RemoteControlClient {
             'volume_percent': volumePercent.clamp(0, 100),
         },
         timeout: const Duration(seconds: 5),
+      );
+
+  /// Obtiene el estado real del Centro de Control (Win + A): Wi-Fi, Bluetooth, Brillo, Luz Nocturna y Audio.
+  Future<Map<String, dynamic>> getQuickSettingsStatus() async =>
+      await sendCommand(
+        commandId: 'QUICK_SETTINGS_STATUS',
+        payload: {},
+        timeout: const Duration(seconds: 8),
+      );
+
+  /// Aplica un ajuste validado del Centro de Control ('bluetooth', 'wifi', 'brightness', 'night_light').
+  Future<Map<String, dynamic>> setQuickSetting({
+    required String setting,
+    bool? enabled,
+    int? value,
+  }) async =>
+      await sendCommand(
+        commandId: 'QUICK_SETTINGS_SET',
+        payload: {
+          'setting': setting,
+          if (enabled != null) 'enabled': enabled,
+          if (value != null) 'value': value.clamp(0, 100),
+        },
+        timeout: const Duration(seconds: 8),
       );
 
   /// Transmite paquetes de streaming continuo (ej. fragmentos de audio de micrófono PCM)

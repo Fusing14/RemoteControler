@@ -40,6 +40,8 @@ from host.engine.contracts.commands import (
     DiscordActionPayload,
     SpotifyStatusPayload,
     SpotifyActionPayload,
+    QuickSettingsStatusPayload,
+    QuickSettingsSetPayload,
 )
 import socket
 from host.engine.contracts.envelope import SignedEnvelope
@@ -101,6 +103,11 @@ from host.engine.handlers.spotify_controller import (
     get_spotify_status,
     execute_spotify_action,
     SpotifyControllerError,
+)
+from host.engine.handlers.quick_settings import (
+    get_quick_settings_status,
+    execute_quick_setting,
+    QuickSettingsError,
 )
 from host.engine.handlers.camera import capture_camera_jpeg, CameraCaptureError
 from host.engine.handlers.audio_stream import play_audio_chunk, AudioStreamError
@@ -339,6 +346,16 @@ class CommandDispatcher:
                     position_ms=parsed_payload.position_ms,
                     volume_percent=parsed_payload.volume_percent,
                 )
+            elif envelope.command_id == CommandCatalog.QUICK_SETTINGS_STATUS:
+                assert isinstance(parsed_payload, QuickSettingsStatusPayload)
+                extra_data = get_quick_settings_status()
+            elif envelope.command_id == CommandCatalog.QUICK_SETTINGS_SET:
+                assert isinstance(parsed_payload, QuickSettingsSetPayload)
+                extra_data = execute_quick_setting(
+                    setting=parsed_payload.setting,
+                    enabled=parsed_payload.enabled,
+                    value=parsed_payload.value,
+                )
             else:
                 raise ValueError(f"Comando no soportado: {envelope.command_id}")
 
@@ -384,6 +401,10 @@ class CommandDispatcher:
                 success_msg = "Estado de Spotify obtenido exitosamente."
             elif envelope.command_id == CommandCatalog.SPOTIFY_ACTION:
                 success_msg = f"Acción de Spotify '{extra_data.get('action')}' ejecutada."
+            elif envelope.command_id == CommandCatalog.QUICK_SETTINGS_STATUS:
+                success_msg = "Estado del Centro de Control obtenido exitosamente."
+            elif envelope.command_id == CommandCatalog.QUICK_SETTINGS_SET:
+                success_msg = f"Ajuste rápido '{extra_data.get('setting')}' actualizado."
             else:
                 success_msg = f"Comando {envelope.command_id.value} ejecutado exitosamente."
 
@@ -433,6 +454,14 @@ class CommandDispatcher:
                 command_id=envelope.command_id.value,
                 message=str(e),
                 error_code="SPOTIFY_ERROR"
+            )
+        except QuickSettingsError as e:
+            logger.warning("Aviso en Centro de Control: %s", e)
+            return ExecutionResult(
+                status=ExecutionStatus.ERROR,
+                command_id=envelope.command_id.value,
+                message=str(e),
+                error_code="QUICK_SETTINGS_ERROR"
             )
         except AudioMixerError as e:
             logger.error("Error en mezclador de audio: %s", e)
