@@ -57,7 +57,11 @@ class FlutterUpdaterPlatformAdapter implements UpdaterPlatformAdapter {
 
   @override
   Future<void> showUpdateNotification(UpdateInfo info) async {
-    if (!Platform.isAndroid || !info.hasUpdate) return;
+    if (!Platform.isAndroid ||
+        !info.hasUpdate ||
+        !UpdaterService.isTrustedOtaUrl(info.downloadUrl)) {
+      return;
+    }
     try {
       await _updaterChannel.invokeMethod('showUpdateNotification', {
         'title': 'Actualización disponible (v${info.latestVersion})',

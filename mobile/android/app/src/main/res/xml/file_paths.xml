@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<paths>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Mínimo privilegio Zero-Trust: exponer únicamente la caché OTA interna de la app -->
     <cache-path name="ota_cache" path="." />
-    <external-cache-path name="ota_ext_cache" path="." />
-    <files-path name="ota_files" path="." />
 </paths>

@@ -33,6 +33,11 @@ SENSITIVE_FIELD_NAMES = frozenset({
     "spotify_access_token",
     "spotify_refresh_token",
     "spotify_client_secret",
+    "discord_token",
+    "discord_access_token",
+    "discord_refresh_token",
+    "discord_client_secret",
+    "oauth_token",
     "client_secret",
     "authorization",
     "bearer",
@@ -45,9 +50,9 @@ SENSITIVE_FIELD_NAMES = frozenset({
 
 # Expresiones regulares para redactar secretos accidentales en cadenas de texto libre
 _SECRET_PATTERNS = [
-    re.compile(r'(?i)("?(?:password|pin|pairing_token|access_token|refresh_token|spotify_access_token|spotify_refresh_token|spotify_client_secret|spotify_token|client_secret|private_key|secret)"?\s*[:=]\s*)"[^"]*"'),
-    re.compile(r"(?i)('?(?:password|pin|pairing_token|access_token|refresh_token|spotify_access_token|spotify_refresh_token|spotify_client_secret|spotify_token|client_secret|private_key|secret)'?\s*[:=]\s*)'[^']*'"),
-    re.compile(r"(?i)(\b(?:password|pin|pairing_token|access_token|refresh_token|spotify_access_token|spotify_refresh_token|spotify_client_secret|spotify_token|client_secret|secret)\s*=\s*)[^\s,;)]+"),
+    re.compile(r'(?i)("?(?:password|pin|pairing_token|access_token|refresh_token|spotify_access_token|spotify_refresh_token|spotify_client_secret|spotify_token|discord_access_token|discord_refresh_token|discord_client_secret|discord_token|oauth_token|client_secret|private_key|secret)"?\s*[:=]\s*)"[^"]*"'),
+    re.compile(r"(?i)('?(?:password|pin|pairing_token|access_token|refresh_token|spotify_access_token|spotify_refresh_token|spotify_client_secret|spotify_token|discord_access_token|discord_refresh_token|discord_client_secret|discord_token|oauth_token|client_secret|private_key|secret)'?\s*[:=]\s*)'[^']*'"),
+    re.compile(r"(?i)(\b(?:password|pin|pairing_token|access_token|refresh_token|spotify_access_token|spotify_refresh_token|spotify_client_secret|spotify_token|discord_access_token|discord_refresh_token|discord_client_secret|discord_token|oauth_token|client_secret|secret)\s*=\s*)[^\s,;)]+"),
     re.compile(r"(?i)(\bBearer\s+)[A-Za-z0-9\-._~+/]+=*"),
     re.compile(r"(?i)(\bBasic\s+)[A-Za-z0-9+/]+=*"),
 ]
@@ -70,7 +75,7 @@ def redact_sensitive_dict(data: Any) -> Any:
         for k, v in data.items():
             key_lower = str(k).strip().lower()
             if key_lower in SENSITIVE_FIELD_NAMES or any(
-                s in key_lower for s in ("password", "secret", "private_key", "pairing_token", "access_token", "refresh_token", "spotify_token")
+                s in key_lower for s in ("password", "secret", "private_key", "pairing_token", "access_token", "refresh_token", "oauth_token", "spotify_token", "discord_token")
             ):
                 sanitized[k] = "***REDACTED***"
             else:

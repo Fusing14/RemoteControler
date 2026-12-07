@@ -548,3 +548,49 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 - **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
   - Re-ejecución íntegra idéntica: auditoría YAML/XML/Gradle/Dart (**0 violaciones**), `dart format --output=none` (**0 errores**), `dart analyze` (**No issues found!**) y **12 suites en `mobile/test/`** (**74/74 passed**).
   - Modificaciones durante la Vuelta 2: **0 líneas**.
+
+
+---
+
+## 20. Auditoría Integral de Seguridad Zero-Trust + Blindaje Total de Actualizaciones OTA (SHA-256)
+
+### 20.1 TAREA 1 (Prioridad Máxima): Blindaje Zero-Trust del Sistema de Actualizaciones OTA
+1. **CI/CD y Releases Herméticas (`.github/workflows/build_apk.yml` + `mobile/android/app/build.gradle`):**
+   - **Fallo explícito ante ausencia de secrets o firma debug:** Eliminado el fallback silencioso a debug cuando faltan los 4 secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`). El workflow lista los secrets faltantes y aborta de inmediato (`exit 1`), exige siempre `RELEASE_SIGNING_REQUIRED=true` y verifica el certificado post-build con `apksigner verify --verbose --print-certs` (con fallback a `keytool`) rechazando incondicionalmente cualquier APK firmado con `Android Debug` o sin `CN=SecureDeck`.
+   - **Endurecimiento en `build.gradle`:** Rechaza con `GradleException` tanto si `RELEASE_SIGNING_REQUIRED=true`, si hay configuración parcial de firma, o si se ejecuta un build `release` en entorno CI sin las 4 credenciales válidas.
+   - **Generación y publicación automática de `.sha256`:** Genera `SecureDeck-v1.0.${{ github.run_number }}.apk.sha256` en formato estándar `<hash>  <filename>`, se auto-verifica con `sha256sum -c` y regex `^[0-9a-f]{64}  <filename>$`, y se sube junto al APK tanto en `actions/upload-artifact@v4` como en la **GitHub Release** (`make_latest: 'true'`).
+   - **Análisis estático en CI:** Incorporado paso `flutter analyze --no-fatal-infos` antes de `flutter test`.
+2. **Integridad, Whitelist HTTPS, Anti-Downgrade y `FileProvider` en el Cliente Móvil (`updater_service.dart`, `flutter_updater_adapter.dart`, `deck_dialogs.dart`, `deck_screen.dart`, `main.dart`, `MainActivity.kt`, `AndroidManifest.xml`, `file_paths.xml`, `network_security_config.xml`):**
+   - **Whitelist estricta de dominios HTTPS con validación por salto en redirecciones:** `UpdaterService.isTrustedOtaUri()` y `_sendValidatedGet()` (`followRedirects = false`) restringen las URLs iniciales exclusivamente a `https://api.github.com`, `https://github.com` y `https://objects.githubusercontent.com` (y redirecciones HTTPS oficiales a `objects.githubusercontent.com` / `release-assets.githubusercontent.com`), rechazando `http://`, puertos no 443, `userInfo` y cualquier host externo.
+   - **Verificación SHA-256 obligatoria en tiempo constante:** Descarga el asset `.sha256` de la Release (`_fetchExpectedSha256` + `parseSha256Checksum`), descarga el APK en streaming a `securedeck_update.apk.part`, valida que no esté truncado y tenga cabecera `PK\x03\x04`, calcula el SHA-256 del archivo en disco mediante `Sha256().newHashSink()` y compara con `CertificatePinningVerifier.constantTimeEquals`. Ante cualquier fallo o discrepancia elimina el archivo de inmediato y aborta sin invocar `FileProvider`. `retryInstallLastDownloadedApk()` revalida el SHA-256 en disco contra TOCTOU antes de reintentar.
+   - **Anti-downgrade estricto:** Impide tanto la notificación (`checkForUpdate`) como el inicio de descarga o reintento (`startOtaUpdate` / `retryInstallLastDownloadedApk`) cuando el `buildNumber` remoto es `<=` al instalado.
+   - **Limpieza automática de caché OTA:** `cleanupStaleApkCache()` elimina `.apk`, `.apk.part` y `.apk.tmp` obsoletos al iniciar la app (`main.dart` y `DeckScreen.initState`) y antes de cada nueva descarga.
+   - **Blindaje nativo Android 10–15:** Eliminado `filepaths.xml` duplicado e inseguro; restringido `file_paths.xml` únicamente a `<cache-path name="ota_cache" path="." />`; endurecido `MainActivity.kt` exigiendo ruta canónica estricta dentro de `cacheDir + File.separator`, extensión `.apk`, validación nativa de cabecera `PK\x03\x04` y captura de `SecurityException` en notificaciones Android 13–15; añadido `<queries>` de `application/vnd.android.package-archive` en `AndroidManifest.xml`; reforzado `network_security_config.xml` con `<certificates src="system" />` para los dominios OTA; y corregida en `deck_dialogs.dart` la carrera del auto-cierre de diálogo cuando se solicita permiso de instalación.
+
+### 20.2 TAREA 2: Auditoría de Seguridad Zero-Trust (Host + Mobile)
+- **Host Python (`host/`):**
+  - Auditoría AST completa sobre los 52 módulos de `host/`: **`0` usos de `shell=True`, `0` `os.system()`, `0` `os.popen()`, `0` `eval()`, `0` `exec()`**.
+  - Verificados los 31 contratos Pydantic en `commands.py` + `SignedEnvelope`: todos con `ConfigDict(extra="forbid", frozen=True)` y listas blancas cerradas. Añadido `ConfigDict(extra="forbid")` a `PairRequestBody` en `host/transport/server.py`.
+  - **Hallazgo crítico corregido en `host/transport/server.py`:** `SECURITY_FAILURE_CODES` contenía `"REPLAY_ATTACK"` y `"MALFORMED_PAYLOAD"`, pero `CommandDispatcher.dispatch_safe()` emite `"REPLAY_DETECTED"` y `"INVALID_PAYLOAD"`. Añadidos ambos códigos a `SECURITY_FAILURE_CODES` para garantizar contabilización de strikes y bloqueo ante ataques de repetición o payloads inválidos, manteniendo `pointer_rate_limiter` dedicado para `MOUSE_MOVE_RELATIVE`/`MOUSE_SCROLL` bajo verificación completa Ed25519 + Anti-Replay.
+  - **Redacción de logs ampliada (`host/core/audit/logger.py`):** Añadidos explícitamente `discord_token`, `discord_access_token`, `discord_refresh_token`, `discord_client_secret` y `oauth_token` a `SENSITIVE_FIELD_NAMES`, `_SECRET_PATTERNS` y `redact_sensitive_dict`.
+- **Cliente Móvil (`mobile/lib/`):**
+  - Confirmados intactos el Certificate Pinning SHA-256 en tiempo constante (`certificate_pinning.dart`, `control_client.dart`, `pairing_client.dart`), transporte exclusivo `wss://`/`https://` y almacenamiento de claves Ed25519 en Hardware Keystore/Keychain (`secure_storage_adapter.dart`, `key_manager.dart`).
+
+### 20.3 TAREA 3: Auditoría de Salud General de Módulos Recientes
+1. **Fondo de pantalla (`wallpaper_service.dart`, `app_background.dart`, `wallpaper_settings_sheet.dart`):** Sin regresiones; 0 I/O en `onChanged`, persistencia atómica solo en `onChangeEnd`, `RepaintBoundary` aislado, `cacheWidth`/`cacheHeight` acotados a `1440px`, blur omitido cuando `< 0.5` y disposición limpia de `ValueNotifier`.
+2. **Spotify (`spotify_controller.py`, `spotify_screen.dart`):** Sin regresiones; caché TTL de cola únicamente para respuestas válidas no vacías (nunca cachea `[]` tras `429`/`403`/`5xx`/timeout), botón Me gusta con estado optimista y sincronización real, letras `lrclib.net` cacheadas por `track_id` y limpieza de timers/controladores en `dispose()`.
+3. **Touchpad (`input_remote.py`, `control_client.dart`, `input_pad_screen.dart`):** Sin regresiones; bucket dedicado `320 req/s` (`burst 500`), `_safe_clamped_int` inmune a `0`/`None`/`NaN`/`Inf`, `dropIfInFlight` en micro-movimientos sin perder clics, reconexión no intrusiva y sin desconexiones `1008` bajo ráfaga de 100 Hz.
+4. **Discord (`discord_rpc.py`, `discord_screen.dart`, `discord_stream_sheet.dart`):** Sin regresiones; Go Live `toggle_stream`, `set_stream_config`, `focus_discord`, toggles RPC `noise_suppression`/`echo_cancellation`/`toggle_mute` y ciclo de vida limpio.
+
+### 20.4 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
+- **Tests añadidos/ampliados:**
+  - [updater_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/updater_test.dart) (**18 tests**): whitelist HTTPS estricta y rechazo de redirecciones maliciosas, flujo completo con verificación SHA-256 correcta (incluyendo redirect a `objects.githubusercontent.com`, limpieza de caché previa, `PERMISSION_REQUIRED` y revalidación anti-TOCTOU en reintento), rechazo por SHA-256 inválido con borrado inmediato del archivo y `0` llamadas a `FileProvider`, y protección anti-downgrade estricta (`buildNumber` igual o inferior bloqueado antes de tocar la red).
+  - [test_zero_trust_audit.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_zero_trust_audit.py) (**+2 tests**): validación automática de `extra="forbid"` en los 31 esquemas Pydantic + `PairRequestBody`, y verificación de redacción de tokens Spotify/Discord/claves privadas.
+- **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
+  - `py_compile` + auditoría AST Zero-Trust / Flutter 3.19 / XML / Workflow: **70/70 Python OK, 49 Dart lib OK, 0 violaciones** (`0` `shell=True`, `0` `os.system()`, `0` `eval()`, `0` `exec()`, `0` `.withValues(`, `0` `WidgetStateProperty`, `0` `MaterialPageRoute(`, `0` `// TODO`).
+  - `pytest tests`: **186/186 passed**.
+  - `dart format --output=none lib test`: **0 errores**; `dart analyze`: **No issues found!**; **12 suites en `mobile/test/`**: **79/79 passed**.
+  - Modificaciones realizadas durante la Vuelta 1: **0 líneas**.
+- **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
+  - Re-ejecución íntegra idéntica: `py_compile` + auditoría AST/Flutter 3.19/XML/Workflow (**70 py / 49 dart OK, 0 violaciones**), `pytest tests` (**186/186 passed**), `dart format --output=none lib test` (**0 errores**), `dart analyze` (**No issues found!**) y **12 suites en `mobile/test/`** (**79/79 passed**).
+  - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.

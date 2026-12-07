@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'crypto/key_manager.dart';
+import 'services/flutter_updater_adapter.dart';
 import 'services/secure_storage_adapter.dart';
 import 'services/pairing_client.dart';
 import 'services/saved_hosts_service.dart';
+import 'services/updater_service.dart';
 import 'ui/screens/scanner_screen.dart';
 import 'ui/screens/deck_screen.dart';
 import 'ui/widgets/app_background.dart';
@@ -23,6 +26,11 @@ void main() async {
 
   // 1. Inicialización de la identidad criptográfica respaldada por Hardware Keystore / Keychain
   final storage = FlutterSecureStorageAdapter();
+  // Limpieza silenciosa en segundo plano de APKs obsoletos/parciales en cacheDir
+  unawaited(
+    UpdaterService(platformAdapter: const FlutterUpdaterPlatformAdapter())
+        .cleanupStaleApkCache(),
+  );
   await WallpaperController.initialize(storage);
   await StandbyController.initialize(storage);
   final keyManager = KeyManager(storage: storage);

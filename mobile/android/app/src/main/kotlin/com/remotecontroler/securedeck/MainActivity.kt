@@ -63,8 +63,49 @@ class MainActivity : FlutterActivity() {
                     }
 
                     val sourceFile = File(filePath)
-                    if (!sourceFile.exists() || sourceFile.length() <= 0L) {
+                    if (!sourceFile.exists() || !sourceFile.isFile || sourceFile.length() <= 4L) {
                         result.error("FILE_NOT_FOUND", "El archivo APK no existe o está vacío en $filePath", null)
+                        return@setMethodCallHandler
+                    }
+
+                    // Zero-Trust: restringir instalación exclusivamente a archivos .apk dentro de cacheDir
+                    val cachePrefix = cacheDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
+                    val canonicalApkPath = try {
+                        sourceFile.canonicalPath
+                    } catch (e: Exception) {
+                        result.error("SECURITY_ERROR", "Ruta de APK inválida", null)
+                        return@setMethodCallHandler
+                    }
+                    if (!canonicalApkPath.startsWith(cachePrefix) ||
+                        !sourceFile.name.endsWith(".apk", ignoreCase = true)
+                    ) {
+                        result.error(
+                            "SECURITY_ERROR",
+                            "Solo se permite instalar archivos .apk verificados dentro del directorio de caché de la app.",
+                            null
+                        )
+                        return@setMethodCallHandler
+                    }
+
+                    // Validar cabecera PKZIP (PK\x03\x04) como segunda barrera nativa antes de FileProvider
+                    val hasValidApkHeader = try {
+                        val header = ByteArray(4)
+                        val readBytes = sourceFile.inputStream().use { it.read(header) }
+                        readBytes == 4 &&
+                            header[0] == 0x50.toByte() &&
+                            header[1] == 0x4B.toByte() &&
+                            header[2] == 0x03.toByte() &&
+                            header[3] == 0x04.toByte()
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (!hasValidApkHeader) {
+                        sourceFile.delete()
+                        result.error(
+                            "INVALID_APK",
+                            "El archivo descargado no tiene una cabecera APK/PKZIP válida.",
+                            null
+                        )
                         return@setMethodCallHandler
                     }
 
@@ -78,19 +119,10 @@ class MainActivity : FlutterActivity() {
                     }
 
                     try {
-                        // Garantizar que el APK se encuentre en una ruta cubierta por FileProvider (cacheDir)
-                        val targetApk = if (sourceFile.canonicalPath.startsWith(cacheDir.canonicalPath)) {
-                            sourceFile
-                        } else {
-                            val dest = File(cacheDir, "securedeck_install.apk")
-                            sourceFile.copyTo(dest, overwrite = true)
-                            dest
-                        }
-
                         val contentUri: Uri = FileProvider.getUriForFile(
                             this,
                             "$packageName.fileprovider",
-                            targetApk
+                            sourceFile
                         )
 
                         val installIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -249,7 +281,11 @@ class MainActivity : FlutterActivity() {
             .setAutoCancel(true)
             .build()
 
-        notificationManager.notify(1001, notification)
+        try {
+            notificationManager.notify(1001, notification)
+        } catch (_: SecurityException) {
+            // En Android 13+ sin permiso POST_NOTIFICATIONS, degradar silenciosamente sin crash
+        }
     }
 
     @Synchronized

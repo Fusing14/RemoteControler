@@ -92,6 +92,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
       }
     });
     _initControlClient(_currentEndpoint);
+    unawaited(_updaterService.cleanupStaleApkCache());
     _checkForUpdates(silent: true);
     _updateTimer = Timer.periodic(
       const Duration(minutes: 30),
@@ -480,10 +481,13 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
           showDeckUpdateAvailableDialog(
             context,
             info: info,
-            onStartDownload: (url) => showDeckOtaProgressDialog(
+            onStartDownload: (updateInfo) => showDeckOtaProgressDialog(
               context,
               updaterService: _updaterService,
-              downloadUrl: url,
+              downloadUrl: updateInfo.downloadUrl ?? '',
+              sha256Url: updateInfo.sha256Url,
+              remoteBuildNumber: updateInfo.remoteBuildNumber,
+              remoteVersion: updateInfo.latestVersion,
             ),
           );
         }

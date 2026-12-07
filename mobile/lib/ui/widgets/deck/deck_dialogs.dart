@@ -171,7 +171,7 @@ void showDeckUnlockPcDialog(
 void showDeckUpdateAvailableDialog(
   BuildContext context, {
   required UpdateInfo info,
-  required ValueChanged<String> onStartDownload,
+  required ValueChanged<UpdateInfo> onStartDownload,
 }) {
   showDialog<void>(
     context: context,
@@ -271,14 +271,15 @@ void showDeckUpdateAvailableDialog(
           onPressed: () {
             Navigator.pop(ctx);
             final url = info.downloadUrl;
-            if (url != null && url.startsWith('https://')) {
-              onStartDownload(url);
+            if (url != null && UpdaterService.isTrustedOtaUrl(url)) {
+              onStartDownload(info);
             } else {
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(
                   backgroundColor: Color(0xFFEF4444),
-                  content:
-                      Text('Error: La URL de descarga no es válida o segura.'),
+                  content: Text(
+                    'Error: La URL de descarga no pertenece a un dominio HTTPS autorizado de GitHub.',
+                  ),
                 ),
               );
             }
@@ -289,11 +290,14 @@ void showDeckUpdateAvailableDialog(
   );
 }
 
-/// Diálogo modal de progreso para descarga e instalación OTA.
+/// Diálogo modal de progreso para descarga, verificación SHA-256 e instalación OTA.
 void showDeckOtaProgressDialog(
   BuildContext context, {
   required UpdaterService updaterService,
   required String downloadUrl,
+  String? sha256Url,
+  int? remoteBuildNumber,
+  String? remoteVersion,
 }) {
   showDialog<void>(
     context: context,
@@ -306,6 +310,7 @@ void showDeckOtaProgressDialog(
       bool isDialogActive = true;
       bool started = false;
       StreamSubscription<OtaEvent>? otaSub;
+      Timer? autoCloseTimer;
 
       return StatefulBuilder(
         builder: (context, setModalState) {
@@ -318,6 +323,7 @@ void showDeckOtaProgressDialog(
           void closeDialog() {
             if (isDialogActive) {
               isDialogActive = false;
+              autoCloseTimer?.cancel();
               otaSub?.cancel();
               if (dialogCtx.mounted) {
                 Navigator.of(dialogCtx, rootNavigator: true).pop();
@@ -326,6 +332,7 @@ void showDeckOtaProgressDialog(
           }
 
           void handleOtaEvent(OtaEvent event) {
+            autoCloseTimer?.cancel();
             switch (event.status) {
               case OtaStatus.DOWNLOADING:
                 final val = int.tryParse(event.value ?? '0') ?? 0;
@@ -336,15 +343,25 @@ void showDeckOtaProgressDialog(
                   statusText = 'Descargando actualización: $val%';
                 });
                 break;
+              case OtaStatus.VERIFYING:
+                safeSetState(() {
+                  hasError = false;
+                  needsInstallPermission = false;
+                  progress = 1.0;
+                  statusText = event.value ??
+                      'Verificando integridad criptográfica SHA-256...';
+                });
+                break;
               case OtaStatus.INSTALLING:
                 safeSetState(() {
                   hasError = false;
                   needsInstallPermission = false;
                   progress = 1.0;
                   statusText =
-                      'Abriendo instalador de Android... Sigue las instrucciones del sistema.';
+                      'Integridad verificada. Abriendo instalador de Android...';
                 });
-                Future.delayed(const Duration(seconds: 2), closeDialog);
+                autoCloseTimer =
+                    Timer(const Duration(seconds: 2), closeDialog);
                 break;
               case OtaStatus.PERMISSION_NOT_GRANTED_ERROR:
                 safeSetState(() {
@@ -384,7 +401,14 @@ void showDeckOtaProgressDialog(
               });
             }
             try {
-              otaSub = updaterService.startOtaUpdate(downloadUrl).listen(
+              otaSub = updaterService
+                  .startOtaUpdate(
+                downloadUrl,
+                sha256Url: sha256Url,
+                remoteBuildNumber: remoteBuildNumber,
+                remoteVersion: remoteVersion,
+              )
+                  .listen(
                 handleOtaEvent,
                 onError: (err, _) {
                   safeSetState(() {

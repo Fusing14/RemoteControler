@@ -480,3 +480,60 @@ def test_phase4_resilient_updater_git_error128_and_zip_fallback(tmp_path: Path, 
     assert res["method"] == "https_zip"
     assert res["updated"] is True
     assert (project_dir / "host" / "new_feature.py").exists()
+
+
+def test_all_command_payload_models_and_pair_body_enforce_extra_forbid():
+    """Verifica que todos los contratos Pydantic (31 comandos + PairRequestBody) exigen extra='forbid'."""
+    from pydantic import ValidationError
+    from host.engine.contracts.commands import COMMAND_PAYLOAD_SCHEMA_MAP
+    from host.transport.server import PairRequestBody
+
+    assert len(COMMAND_PAYLOAD_SCHEMA_MAP) >= 31
+    for cmd_id, schema_cls in COMMAND_PAYLOAD_SCHEMA_MAP.items():
+        assert schema_cls.model_config.get("extra") == "forbid", (
+            f"{cmd_id.value} ({schema_cls.__name__}) no tiene extra='forbid'"
+        )
+
+    assert PairRequestBody.model_config.get("extra") == "forbid"
+    with pytest.raises(ValidationError):
+        PairRequestBody(
+            pairing_token="tok123",
+            client_public_key_hex="a" * 64,
+            client_device_id="b" * 64,
+            label="Phone",
+            unexpected_field="injected",
+        )
+
+
+def test_log_redaction_covers_spotify_discord_and_private_keys():
+    """Verifica que los logs nunca exponen tokens de Spotify/Discord ni claves privadas."""
+    from host.core.audit.logger import redact_sensitive_dict, redact_sensitive_text
+
+    sample_dict = {
+        "spotify_access_token": "sp_live_12345",
+        "spotify_refresh_token": "sp_ref_67890",
+        "discord_token": "disc_tok_abcde",
+        "discord_client_secret": "disc_sec_xyz",
+        "private_key": "ed25519_priv_hex",
+        "safe_field": "visible",
+    }
+    redacted_dict = redact_sensitive_dict(sample_dict)
+    for secret_key in (
+        "spotify_access_token",
+        "spotify_refresh_token",
+        "discord_token",
+        "discord_client_secret",
+        "private_key",
+    ):
+        assert redacted_dict[secret_key] == "***REDACTED***"
+    assert redacted_dict["safe_field"] == "visible"
+
+    raw_line = (
+        'discord_token="secret_disc_1" spotify_token="secret_sp_2" '
+        "Authorization: Bearer tok_live_999"
+    )
+    redacted_line = redact_sensitive_text(raw_line)
+    assert "secret_disc_1" not in redacted_line
+    assert "secret_sp_2" not in redacted_line
+    assert "tok_live_999" not in redacted_line
+    assert "***REDACTED***" in redacted_line

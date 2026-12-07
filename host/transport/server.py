@@ -14,7 +14,7 @@ import logging
 from typing import Dict, Set
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Request, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from host.transport.network_utils import is_allowed_source_ip
 from host.engine.contracts.commands import CommandCatalog
@@ -36,6 +36,8 @@ WS_IDLE_TIMEOUT_SECONDS = 120.0 # Timeout de inactividad de socket
 
 class PairRequestBody(BaseModel):
     """Cuerpo de la petición HTTP para emparejar un nuevo dispositivo."""
+    model_config = ConfigDict(extra="forbid")
+
     pairing_token: str = Field(..., min_length=1, max_length=256, description="Token de desafío de un solo uso escaneado del QR")
     client_public_key_hex: str = Field(..., min_length=64, max_length=64, description="Clave pública Ed25519 del cliente (64 caracteres hex)")
     client_device_id: str = Field(..., min_length=64, max_length=64, description="Huella SHA-256 de la clave pública del cliente")
@@ -129,8 +131,10 @@ def create_app(
         "UNTRUSTED_DEVICE",
         "INVALID_SIGNATURE",
         "REPLAY_ATTACK",
+        "REPLAY_DETECTED",
         "CLOCK_SKEW",
         "MALFORMED_PAYLOAD",
+        "INVALID_PAYLOAD",
         "INVALID_ENVELOPE",
     })
 

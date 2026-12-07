@@ -41,6 +41,10 @@ jobs:
         working-directory: mobile
         run: flutter pub get
 
+      - name: Run Static Analysis
+        working-directory: mobile
+        run: flutter analyze --no-fatal-infos
+
       - name: Run Unit Tests
         working-directory: mobile
         run: flutter test
@@ -54,34 +58,35 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          has_b64=0; has_sp=0; has_al=0; has_kp=0
-          [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && has_b64=1
-          [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && has_sp=1
-          [ -n "${ANDROID_KEY_ALIAS:-}" ] && has_al=1
-          [ -n "${ANDROID_KEY_PASSWORD:-}" ] && has_kp=1
-          total=$((has_b64 + has_sp + has_al + has_kp))
+          missing=()
+          [ -z "$(printf '%s' "${ANDROID_KEYSTORE_BASE64:-}" | tr -d '\r\n ')" ] && missing+=("ANDROID_KEYSTORE_BASE64")
+          [ -z "$(printf '%s' "${ANDROID_KEYSTORE_PASSWORD:-}" | tr -d '\r\n')" ] && missing+=("ANDROID_KEYSTORE_PASSWORD")
+          [ -z "$(printf '%s' "${ANDROID_KEY_ALIAS:-}" | tr -d '\r\n')" ] && missing+=("ANDROID_KEY_ALIAS")
+          [ -z "$(printf '%s' "${ANDROID_KEY_PASSWORD:-}" | tr -d '\r\n')" ] && missing+=("ANDROID_KEY_PASSWORD")
 
-          if [ "${total}" -eq 4 ]; then
-            KEYSTORE_FILE="${RUNNER_TEMP}/securedeck-release.keystore"
-            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n ' | base64 --decode > "${KEYSTORE_FILE}"
-            chmod 600 "${KEYSTORE_FILE}"
-
-            CLEAN_STORE_PASS="$(printf '%s' "${ANDROID_KEYSTORE_PASSWORD}" | tr -d '\r\n')"
-            CLEAN_ALIAS="$(printf '%s' "${ANDROID_KEY_ALIAS}" | tr -d '\r\n')"
-
-            # Verificar que el keystore decodificado y el alias son legibles antes de compilar
-            keytool -list -keystore "${KEYSTORE_FILE}" -storepass "${CLEAN_STORE_PASS}" -alias "${CLEAN_ALIAS}" > /dev/null
-
-            echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
-            echo "RELEASE_SIGNING_REQUIRED=true" >> "${GITHUB_ENV}"
-            echo "Android Release signing ENABLED and verified (alias='${CLEAN_ALIAS}')."
-          elif [ "${total}" -eq 0 ]; then
-            echo "RELEASE_SIGNING_REQUIRED=false" >> "${GITHUB_ENV}"
-            echo "Android Release signing secrets not configured; falling back cleanly to debug signing."
-          else
-            echo "::error::Incomplete Android Release signing secrets (${total}/4 set). Configure all 4: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD."
+          if [ "${#missing[@]}" -ne 0 ]; then
+            echo "::error::CRITICAL: Missing required Android Release signing secret(s): ${missing[*]}. Aborting build to prevent debug-signed APK release."
             exit 1
           fi
+
+          KEYSTORE_FILE="${RUNNER_TEMP}/securedeck-release.keystore"
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n ' | base64 --decode > "${KEYSTORE_FILE}"
+          chmod 600 "${KEYSTORE_FILE}"
+
+          if [ ! -s "${KEYSTORE_FILE}" ]; then
+            echo "::error::CRITICAL: Decoded keystore file is empty."
+            exit 1
+          fi
+
+          CLEAN_STORE_PASS="$(printf '%s' "${ANDROID_KEYSTORE_PASSWORD}" | tr -d '\r\n')"
+          CLEAN_ALIAS="$(printf '%s' "${ANDROID_KEY_ALIAS}" | tr -d '\r\n')"
+
+          # Verificar que el keystore decodificado y el alias son legibles antes de compilar
+          keytool -list -keystore "${KEYSTORE_FILE}" -storepass "${CLEAN_STORE_PASS}" -alias "${CLEAN_ALIAS}" > /dev/null
+
+          echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
+          echo "RELEASE_SIGNING_REQUIRED=true" >> "${GITHUB_ENV}"
+          echo "Android Release signing ENABLED and verified (alias='${CLEAN_ALIAS}')."
 
       - name: Build Release APK
         working-directory: mobile
@@ -91,15 +96,19 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: flutter build apk --release --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }}
 
-      - name: Verify APK Signature and Name Release Asset
+      - name: Verify APK Signature, Generate SHA-256 and Name Release Assets
         shell: bash
         run: |
           set -euo pipefail
-          APK_SRC="mobile/build/app/outputs/flutter-apk/app-release.apk"
-          APK_NAMED="mobile/build/app/outputs/flutter-apk/SecureDeck-v1.0.${GITHUB_RUN_NUMBER}.apk"
+          APK_DIR="mobile/build/app/outputs/flutter-apk"
+          APK_SRC="${APK_DIR}/app-release.apk"
+          APK_BASENAME="SecureDeck-v1.0.${GITHUB_RUN_NUMBER}.apk"
+          APK_NAMED="${APK_DIR}/${APK_BASENAME}"
+          SHA256_BASENAME="${APK_BASENAME}.sha256"
+          SHA256_FILE="${APK_DIR}/${SHA256_BASENAME}"
 
-          if [ ! -f "${APK_SRC}" ]; then
-            echo "::error::Generated APK not found at ${APK_SRC}"
+          if [ ! -s "${APK_SRC}" ]; then
+            echo "::error::Generated APK not found or empty at ${APK_SRC}"
             exit 1
           fi
 
@@ -108,7 +117,7 @@ jobs:
 
           if [ -n "${APKSIGNER}" ] && [ -x "${APKSIGNER}" ]; then
             echo "Verifying APK signature with apksigner: ${APKSIGNER}"
-            CERT_INFO="$("${APKSIGNER}" verify --print-certs "${APK_SRC}")"
+            CERT_INFO="$("${APKSIGNER}" verify --verbose --print-certs "${APK_SRC}")"
           else
             echo "apksigner not found; verifying APK certificate with keytool"
             CERT_INFO="$(keytool -printcert -jarfile "${APK_SRC}")"
@@ -118,33 +127,44 @@ jobs:
           echo "${CERT_INFO}"
           echo "==================================="
 
-          if [ "${RELEASE_SIGNING_REQUIRED:-false}" = "true" ]; then
-            if printf '%s' "${CERT_INFO}" | grep -qi "Android Debug"; then
-              echo "::error::CRITICAL: Release signing secrets are configured, but APK was signed with 'Android Debug'! Aborting release."
-              exit 1
-            fi
-            if ! printf '%s' "${CERT_INFO}" | grep -q "CN=SecureDeck"; then
-              echo "::error::CRITICAL: APK certificate does not match expected CN=SecureDeck! Aborting release."
-              exit 1
-            fi
-            echo "VERIFIED: APK is signed with production certificate (CN=SecureDeck)."
-          else
-            echo "WARNING: Release signing secrets were not set; APK is debug-signed."
+          if printf '%s' "${CERT_INFO}" | grep -qi "Android Debug"; then
+            echo "::error::CRITICAL: APK was signed with 'Android Debug'! Aborting release."
+            exit 1
           fi
+          if ! printf '%s' "${CERT_INFO}" | grep -q "CN=SecureDeck"; then
+            echo "::error::CRITICAL: APK certificate does not match expected CN=SecureDeck! Aborting release."
+            exit 1
+          fi
+          echo "VERIFIED: APK is signed with production certificate (CN=SecureDeck)."
 
           cp -f "${APK_SRC}" "${APK_NAMED}"
+          (cd "${APK_DIR}" && sha256sum "${APK_BASENAME}" > "${SHA256_BASENAME}")
+          (cd "${APK_DIR}" && sha256sum -c "${SHA256_BASENAME}")
+
+          if ! grep -Eq "^[0-9a-f]{64}  ${APK_BASENAME}$" "${SHA256_FILE}"; then
+            echo "::error::CRITICAL: Generated SHA-256 file does not match expected '<hash>  <filename>' format."
+            exit 1
+          fi
+
+          echo "===== APK SHA-256 CHECKSUM ====="
+          cat "${SHA256_FILE}"
+          echo "================================"
+
           echo "RELEASE_APK_FILE=${APK_NAMED}" >> "${GITHUB_ENV}"
+          echo "RELEASE_SHA256_FILE=${SHA256_FILE}" >> "${GITHUB_ENV}"
 
       - name: Clean Up Temporary Keystore
         if: always()
         shell: bash
         run: rm -f "${RUNNER_TEMP}/securedeck-release.keystore"
 
-      - name: Upload APK Artifact
+      - name: Upload APK and SHA-256 Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: SecureDeck-v1.0.${{ github.run_number }}-APK
-          path: ${{ env.RELEASE_APK_FILE }}
+          path: |
+            ${{ env.RELEASE_APK_FILE }}
+            ${{ env.RELEASE_SHA256_FILE }}
           if-no-files-found: error
 
       - name: Determine Release Metadata
@@ -170,6 +190,8 @@ jobs:
           prerelease: false
           make_latest: 'true'
           generate_release_notes: true
-          files: ${{ env.RELEASE_APK_FILE }}
+          files: |
+            ${{ env.RELEASE_APK_FILE }}
+            ${{ env.RELEASE_SHA256_FILE }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

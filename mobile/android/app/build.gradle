@@ -54,6 +54,13 @@ def releaseKeyAlias = cleanSecret(keystoreProperties.getProperty('keyAlias') ?: 
 def releaseKeyPassword = cleanSecret(keystoreProperties.getProperty('keyPassword') ?: System.getenv('ANDROID_KEY_PASSWORD'))
 def releaseStoreFile = resolveKeystoreFile(releaseStorePath)
 
+def hasAnyReleaseSigningInput = (
+    (releaseStorePath != null && !releaseStorePath.trim().isEmpty()) ||
+    (releaseStorePassword != null && !releaseStorePassword.trim().isEmpty()) ||
+    (releaseKeyAlias != null && !releaseKeyAlias.trim().isEmpty()) ||
+    (releaseKeyPassword != null && !releaseKeyPassword.trim().isEmpty())
+)
+
 def hasReleaseSigning = (
     releaseStoreFile != null &&
     releaseStoreFile.exists() &&
@@ -63,9 +70,11 @@ def hasReleaseSigning = (
 )
 
 def releaseSigningRequired = (System.getenv('RELEASE_SIGNING_REQUIRED') ?: '').trim().equalsIgnoreCase('true')
-if (releaseSigningRequired && !hasReleaseSigning) {
+def isCiReleaseBuild = (System.getenv('CI') ?: '').trim().equalsIgnoreCase('true') &&
+    gradle.startParameter.taskNames.any { it.toLowerCase().contains('release') }
+if ((releaseSigningRequired || isCiReleaseBuild || hasAnyReleaseSigningInput) && !hasReleaseSigning) {
     throw new GradleException(
-        "RELEASE_SIGNING_REQUIRED=true pero faltan credenciales o el keystore no existe en '${releaseStorePath}'. " +
+        "Configuración de firma Release incompleta o keystore ausente en '${releaseStorePath}'. " +
         "Abortando compilación para impedir firma debug accidental."
     )
 }

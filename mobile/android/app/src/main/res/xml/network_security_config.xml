@@ -1,7 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
     <!-- Tráfico en texto plano desactivado globalmente por política Zero-Trust -->
-    <base-config cleartextTrafficPermitted="false" />
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <!-- Dominios OTA oficiales de GitHub: HTTPS obligatorio + solo CAs de sistema -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">api.github.com</domain>
+        <domain includeSubdomains="false">github.com</domain>
+        <domain includeSubdomains="false">objects.githubusercontent.com</domain>
+        <domain includeSubdomains="false">release-assets.githubusercontent.com</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </domain-config>
 
     <!-- Excepción controlada: Permitida exclusivamente para el rango CGNAT de Tailscale y loopback -->
     <domain-config cleartextTrafficPermitted="true">
