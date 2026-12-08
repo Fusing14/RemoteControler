@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../../services/updater_service.dart';
+import '../../utils/app_motion.dart';
 
 /// Diálogo de confirmación para acciones críticas (reiniciar, apagar, desvincular).
 void showDeckCriticalConfirmDialog(
@@ -10,7 +11,7 @@ void showDeckCriticalConfirmDialog(
   required String message,
   required VoidCallback onConfirm,
 }) {
-  showDialog<void>(
+  showSmoothDialog<void>(
     context: context,
     builder: (ctx) => AlertDialog(
       backgroundColor: const Color(0xFF1E2230),
@@ -47,7 +48,7 @@ void showDeckUnlockPcDialog(
   final passwordController = TextEditingController();
   bool obscureText = true;
 
-  showDialog<void>(
+  showSmoothDialog<void>(
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (dialogCtx, setDialogState) {
@@ -173,7 +174,7 @@ void showDeckUpdateAvailableDialog(
   required UpdateInfo info,
   required ValueChanged<UpdateInfo> onStartDownload,
 }) {
-  showDialog<void>(
+  showSmoothDialog<void>(
     context: context,
     builder: (ctx) => AlertDialog(
       backgroundColor: const Color(0xFF161A23),
@@ -299,7 +300,11 @@ void showDeckOtaProgressDialog(
   int? remoteBuildNumber,
   String? remoteVersion,
 }) {
-  showDialog<void>(
+  StreamSubscription<OtaEvent>? otaSub;
+  Timer? autoCloseTimer;
+  bool isDialogActive = true;
+
+  showSmoothDialog<void>(
     context: context,
     barrierDismissible: false,
     builder: (dialogCtx) {
@@ -307,10 +312,7 @@ void showDeckOtaProgressDialog(
       String statusText = 'Iniciando descarga...';
       bool hasError = false;
       bool needsInstallPermission = false;
-      bool isDialogActive = true;
       bool started = false;
-      StreamSubscription<OtaEvent>? otaSub;
-      Timer? autoCloseTimer;
 
       return StatefulBuilder(
         builder: (context, setModalState) {
@@ -447,10 +449,13 @@ void showDeckOtaProgressDialog(
               ? const Color(0xFFF59E0B)
               : (hasError ? const Color(0xFFEF4444) : const Color(0xFF6366F1));
 
-          return AlertDialog(
-            backgroundColor: const Color(0xFF161A23),
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          return PopScope(
+            canPop: hasError || needsInstallPermission,
+            child: AlertDialog(
+              backgroundColor: const Color(0xFF161A23),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
             title: Row(
               children: [
                 Icon(
@@ -551,9 +556,16 @@ void showDeckOtaProgressDialog(
                       style: TextStyle(color: Colors.white54)),
                 ),
             ],
+            ),
           );
         },
       );
     },
-  );
+  ).whenComplete(() {
+    isDialogActive = false;
+    autoCloseTimer?.cancel();
+    autoCloseTimer = null;
+    otaSub?.cancel();
+    otaSub = null;
+  });
 }

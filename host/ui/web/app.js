@@ -8,10 +8,29 @@
     statusTimerId: null,
     logsTimerId: null,
     confirmRevokeId: null,
+    devices: [],
+    statusInFlight: false,
+    logsInFlight: false,
+    lastLogsSignature: null,
   };
 
   function $(id) {
     return document.getElementById(id);
+  }
+
+  function setText(el, value) {
+    if (!el) return;
+    const strVal = String(value);
+    if (el.textContent !== strVal) {
+      el.textContent = strVal;
+    }
+  }
+
+  function setClass(el, className) {
+    if (!el) return;
+    if (el.className !== className) {
+      el.className = className;
+    }
   }
 
   function showToast(message, kind = "ok") {
@@ -21,8 +40,11 @@
     toast.textContent = message;
     container.appendChild(toast);
     window.setTimeout(() => {
-      toast.remove();
-    }, 3600);
+      toast.classList.add("toast-leaving");
+      window.setTimeout(() => {
+        toast.remove();
+      }, 220);
+    }, 3400);
   }
 
   async function apiRequest(path, options = {}) {
@@ -50,8 +72,8 @@
 
   function setPill(el, text, variant) {
     if (!el) return;
-    el.textContent = text;
-    el.className = `pill pill-${variant}`;
+    setText(el, text);
+    setClass(el, `pill pill-${variant}`);
   }
 
   function formatTimestamp(ts) {
@@ -100,61 +122,64 @@
     const sp = data.spotify || {};
     const perm = data.permissions || {};
 
-    $("hostVersionLabel").textContent = `v${data.host_version || "2.0.0"}`;
-    $("valHostVersion").textContent = `v${data.host_version || "2.0.0"}`;
-    $("navDevicesCount").textContent = String(data.devices_count || 0);
-    $("valDevicesCount").textContent = String(data.devices_count || 0);
+    setText($("hostVersionLabel"), `v${data.host_version || "2.0.0"}`);
+    setText($("valHostVersion"), `v${data.host_version || "2.0.0"}`);
+    setText($("navDevicesCount"), String(data.devices_count || 0));
+    setText($("valDevicesCount"), String(data.devices_count || 0));
 
-    // Sidebar status indicator
+    // Sidebar status indicator (sin parpadeos al mutar solo si cambia)
     const dot = $("sidebarStatusDot");
-    dot.className = "status-dot";
     if (srv.state === "running") {
-      dot.classList.add("dot-ok");
+      setClass(dot, "status-dot dot-ok");
       setPill($("pillTlsState"), "TLS Activo", "ok");
     } else if (srv.state === "waiting_tailscale") {
-      dot.classList.add("dot-warn");
+      setClass(dot, "status-dot dot-warn");
       setPill($("pillTlsState"), "Esperando Tailscale", "warn");
     } else if (srv.state === "error") {
-      dot.classList.add("dot-danger");
+      setClass(dot, "status-dot dot-danger");
       setPill($("pillTlsState"), srv.error_title || "Error TLS", "danger");
     } else {
-      dot.classList.add("dot-warn");
+      setClass(dot, "status-dot dot-warn");
       setPill($("pillTlsState"), "Detenido", "muted");
     }
 
-    $("sidebarStatusLabel").textContent = srv.status_label || "Estado desconocido";
-    $("sidebarEndpoint").textContent = srv.endpoint || "Sin interfaz activa";
+    setText($("sidebarStatusLabel"), srv.status_label || "Estado desconocido");
+    setText($("sidebarEndpoint"), srv.endpoint || "Sin interfaz activa");
 
     // Banner de error / espera Tailscale
     const banner = $("tlsErrorBanner");
     if (srv.state === "error" || srv.state === "waiting_tailscale") {
       banner.classList.remove("hidden");
       banner.classList.toggle("banner-warn", srv.state === "waiting_tailscale");
-      $("tlsErrorTitle").textContent = srv.error_title || srv.status_label || "Error al iniciar";
-      $("tlsErrorDetail").textContent =
-        srv.error_detail || "Reintenta el inicio cuando la red o el puerto estén disponibles.";
+      setText($("tlsErrorTitle"), srv.error_title || srv.status_label || "Error al iniciar");
+      setText(
+        $("tlsErrorDetail"),
+        srv.error_detail || "Reintenta el inicio cuando la red o el puerto estén disponibles."
+      );
     } else {
       banner.classList.add("hidden");
     }
 
     // Tarjeta TLS
-    $("valEndpoint").textContent = srv.endpoint ? `wss://${srv.endpoint}` : "Sin enlazar";
-    $("valFingerprint").textContent = srv.tls_fingerprint_prefix
-      ? `${srv.tls_fingerprint_prefix}...`
-      : "—";
-    $("valNetworkMode").textContent = srv.dev_mode
-      ? "Desarrollo Local (127.0.0.1)"
-      : "Tailscale Zero-Trust (100.x.x.x)";
+    setText($("valEndpoint"), srv.endpoint ? `wss://${srv.endpoint}` : "Sin enlazar");
+    setText(
+      $("valFingerprint"),
+      srv.tls_fingerprint_prefix ? `${srv.tls_fingerprint_prefix}...` : "—"
+    );
+    setText(
+      $("valNetworkMode"),
+      srv.dev_mode ? "Desarrollo Local (127.0.0.1)" : "Tailscale Zero-Trust (100.x.x.x)"
+    );
 
     // Tarjeta Tailscale
     if (ts.connected && ts.ip) {
       setPill($("pillTailscale"), "Conectado", "ok");
-      $("valTailscaleIp").textContent = ts.ip;
+      setText($("valTailscaleIp"), ts.ip);
     } else {
       setPill($("pillTailscale"), "Desconectado", "warn");
-      $("valTailscaleIp").textContent = "Sin IP 100.x.x.x";
+      setText($("valTailscaleIp"), "Sin IP 100.x.x.x");
     }
-    $("valServerPort").textContent = String(srv.port || 8443);
+    setText($("valServerPort"), String(srv.port || 8443));
 
     // Tarjeta Discord
     if (dc.running && dc.rpc_configured) {
@@ -164,9 +189,9 @@
     } else {
       setPill($("pillDiscord"), "Discord Cerrado", "muted");
     }
-    $("valDiscordRunning").textContent = dc.running ? "En ejecución" : "Cerrado";
-    $("valDiscordCreds").textContent = dc.rpc_configured ? "Configuradas (DPAPI)" : "No configuradas";
-    $("valDiscordHotkey").textContent = dc.stream_hotkey || "Ctrl+Shift+F9";
+    setText($("valDiscordRunning"), dc.running ? "En ejecución" : "Cerrado");
+    setText($("valDiscordCreds"), dc.rpc_configured ? "Configuradas (DPAPI)" : "No configuradas");
+    setText($("valDiscordHotkey"), dc.stream_hotkey || "Ctrl+Shift+F9");
 
     // Tarjeta Spotify
     if (sp.api_configured && sp.running) {
@@ -176,9 +201,12 @@
     } else {
       setPill($("pillSpotify"), "Sin configurar", "muted");
     }
-    $("valSpotifyRunning").textContent = sp.running ? "En ejecución" : "Cerrado";
-    $("valSpotifyCreds").textContent = sp.api_configured ? "Configuradas (DPAPI)" : "No configuradas";
-    $("valSpotifyMode").textContent = sp.api_configured ? "Spotify Web API" : "Control multimedia básico";
+    setText($("valSpotifyRunning"), sp.running ? "En ejecución" : "Cerrado");
+    setText($("valSpotifyCreds"), sp.api_configured ? "Configuradas (DPAPI)" : "No configuradas");
+    setText(
+      $("valSpotifyMode"),
+      sp.api_configured ? "Spotify Web API" : "Control multimedia básico"
+    );
 
     // Permisos
     setPill(
@@ -186,17 +214,21 @@
       perm.is_admin ? "Administrador" : "Usuario estándar",
       perm.is_admin ? "ok" : "muted"
     );
-    $("valAdminState").textContent = perm.is_admin ? "Elevado (UAC)" : "Estándar";
-    $("valAutostartState").textContent = perm.autostart_enabled ? "Activado" : "Desactivado";
-    $("valPinState").textContent = perm.unlock_pin_configured ? "Configurado" : "No configurado";
+    setText($("valAdminState"), perm.is_admin ? "Elevado (UAC)" : "Estándar");
+    setText($("valAutostartState"), perm.autostart_enabled ? "Activado" : "Desactivado");
+    setText($("valPinState"), perm.unlock_pin_configured ? "Configurado" : "No configurado");
   }
 
   async function refreshStatus() {
+    if (state.statusInFlight) return;
+    state.statusInFlight = true;
     try {
       const data = await apiRequest("/api/status");
       renderStatus(data);
     } catch (_err) {
       setPill($("pillTlsState"), "Panel desconectado", "danger");
+    } finally {
+      state.statusInFlight = false;
     }
   }
 
@@ -288,82 +320,101 @@
   // ==========================================
   // Dispositivos (/api/devices)
   // ==========================================
+  function renderDevicesList() {
+    const list = $("devicesList");
+    const empty = $("devicesEmpty");
+    const devices = state.devices || [];
+
+    list.textContent = "";
+    setText($("navDevicesCount"), String(devices.length));
+
+    if (devices.length === 0) {
+      empty.classList.remove("hidden");
+      return;
+    }
+    empty.classList.add("hidden");
+
+    const fragment = document.createDocumentFragment();
+    devices.forEach((dev) => {
+      const row = document.createElement("div");
+      row.className = "device-row";
+
+      const meta = document.createElement("div");
+      meta.className = "device-meta";
+
+      const title = document.createElement("div");
+      title.className = "device-title";
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = dev.label || "Dispositivo móvil";
+      const badge = document.createElement("span");
+      badge.className = "pill pill-ok";
+      badge.textContent = "Autorizado";
+      title.appendChild(nameSpan);
+      title.appendChild(badge);
+
+      const sub = document.createElement("div");
+      sub.className = "device-sub mono";
+      const shortId = dev.device_id ? `${dev.device_id.slice(0, 16)}...` : "—";
+      sub.textContent = `ID: ${shortId} · Vinculado: ${formatTimestamp(dev.registered_at)}`;
+      sub.title = dev.device_id || "";
+
+      meta.appendChild(title);
+      meta.appendChild(sub);
+
+      const actions = document.createElement("div");
+      actions.className = "header-actions";
+
+      const isConfirming = state.confirmRevokeId === dev.device_id;
+      if (isConfirming) {
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "btn btn-secondary";
+        cancelBtn.textContent = "Cancelar";
+        cancelBtn.addEventListener("click", () => {
+          state.confirmRevokeId = null;
+          renderDevicesList();
+        });
+        actions.appendChild(cancelBtn);
+      }
+
+      const revokeBtn = document.createElement("button");
+      revokeBtn.type = "button";
+      revokeBtn.className = isConfirming ? "btn btn-danger" : "btn btn-danger-ghost";
+      revokeBtn.textContent = isConfirming ? "Confirmar revocación" : "Revocar";
+      revokeBtn.addEventListener("click", async () => {
+        if (state.confirmRevokeId !== dev.device_id) {
+          state.confirmRevokeId = dev.device_id;
+          renderDevicesList();
+          return;
+        }
+        state.confirmRevokeId = null;
+        revokeBtn.disabled = true;
+        try {
+          await apiRequest(`/api/devices/${encodeURIComponent(dev.device_id)}`, {
+            method: "DELETE",
+          });
+          showToast(`Dispositivo "${dev.label}" revocado.`);
+          await loadDevices();
+          await refreshStatus();
+        } catch (err) {
+          showToast(err.message, "danger");
+          revokeBtn.disabled = false;
+        }
+      });
+
+      actions.appendChild(revokeBtn);
+      row.appendChild(meta);
+      row.appendChild(actions);
+      fragment.appendChild(row);
+    });
+    list.appendChild(fragment);
+  }
+
   async function loadDevices() {
     try {
       const data = await apiRequest("/api/devices");
-      const list = $("devicesList");
-      const empty = $("devicesEmpty");
-      list.textContent = "";
-
-      const devices = data.devices || [];
-      $("navDevicesCount").textContent = String(devices.length);
-
-      if (devices.length === 0) {
-        empty.classList.remove("hidden");
-        return;
-      }
-      empty.classList.add("hidden");
-
-      devices.forEach((dev) => {
-        const row = document.createElement("div");
-        row.className = "device-row";
-
-        const meta = document.createElement("div");
-        meta.className = "device-meta";
-
-        const title = document.createElement("div");
-        title.className = "device-title";
-        const nameSpan = document.createElement("span");
-        nameSpan.textContent = dev.label || "Dispositivo móvil";
-        const badge = document.createElement("span");
-        badge.className = "pill pill-ok";
-        badge.textContent = "Autorizado";
-        title.appendChild(nameSpan);
-        title.appendChild(badge);
-
-        const sub = document.createElement("div");
-        sub.className = "device-sub mono";
-        const shortId = dev.device_id ? `${dev.device_id.slice(0, 16)}...` : "—";
-        sub.textContent = `ID: ${shortId} · Vinculado: ${formatTimestamp(dev.registered_at)}`;
-        sub.title = dev.device_id || "";
-
-        meta.appendChild(title);
-        meta.appendChild(sub);
-
-        const actions = document.createElement("div");
-        actions.className = "header-actions";
-
-        const isConfirming = state.confirmRevokeId === dev.device_id;
-        const revokeBtn = document.createElement("button");
-        revokeBtn.type = "button";
-        revokeBtn.className = isConfirming ? "btn btn-danger" : "btn btn-danger-ghost";
-        revokeBtn.textContent = isConfirming ? "Confirmar revocación" : "Revocar";
-        revokeBtn.addEventListener("click", async () => {
-          if (state.confirmRevokeId !== dev.device_id) {
-            state.confirmRevokeId = dev.device_id;
-            loadDevices();
-            return;
-          }
-          state.confirmRevokeId = null;
-          revokeBtn.disabled = true;
-          try {
-            await apiRequest(`/api/devices/${encodeURIComponent(dev.device_id)}`, {
-              method: "DELETE",
-            });
-            showToast(`Dispositivo "${dev.label}" revocado.`);
-            await loadDevices();
-            await refreshStatus();
-          } catch (err) {
-            showToast(err.message, "danger");
-            revokeBtn.disabled = false;
-          }
-        });
-
-        actions.appendChild(revokeBtn);
-        row.appendChild(meta);
-        row.appendChild(actions);
-        list.appendChild(row);
-      });
+      state.devices = data.devices || [];
+      renderDevicesList();
     } catch (err) {
       showToast(err.message, "danger");
     }
@@ -434,53 +485,72 @@
   // ==========================================
   // Logs (/api/logs)
   // ==========================================
-  async function loadLogs() {
+  async function loadLogs({ force = false } = {}) {
+    if (state.logsInFlight) return;
+    state.logsInFlight = true;
     try {
       const data = await apiRequest("/api/logs?limit=100");
-      const consoleEl = $("logsConsole");
-      consoleEl.textContent = "";
       const lines = data.lines || [];
-      $("logsMeta").textContent = `${lines.length} eventos mostrados · ${data.log_file || "audit.log"}`;
+      const lastRaw = lines.length > 0 ? lines[lines.length - 1].raw || "" : "";
+      const signature = `${lines.length}|${lastRaw}`;
+      setText(
+        $("logsMeta"),
+        `${lines.length} eventos mostrados · ${data.log_file || "audit.log"}`
+      );
+
+      if (!force && signature === state.lastLogsSignature) {
+        return;
+      }
+      state.lastLogsSignature = signature;
+
+      const consoleEl = $("logsConsole");
+      const prevScrollTop = consoleEl.scrollTop;
+      const fragment = document.createDocumentFragment();
 
       if (lines.length === 0) {
         const empty = document.createElement("div");
         empty.className = "muted";
         empty.textContent = "Aún no hay entradas registradas en el log de auditoría.";
-        consoleEl.appendChild(empty);
-        return;
+        fragment.appendChild(empty);
+      } else {
+        lines
+          .slice()
+          .reverse()
+          .forEach((entry) => {
+            const row = document.createElement("div");
+            row.className = "log-entry";
+
+            const tsEl = document.createElement("span");
+            tsEl.className = "log-ts";
+            tsEl.textContent = formatTimestamp(entry.timestamp_utc);
+
+            const typeEl = document.createElement("span");
+            typeEl.className = "log-type";
+            typeEl.textContent = entry.event_type || "LOG";
+
+            const detailEl = document.createElement("span");
+            detailEl.className = "log-detail";
+            const parts = [];
+            if (entry.result_status) parts.push(`[${entry.result_status}]`);
+            if (entry.command_id) parts.push(`cmd=${entry.command_id}`);
+            if (entry.client_ip) parts.push(`ip=${entry.client_ip}`);
+            if (entry.device_id_prefix) parts.push(`dev=${entry.device_id_prefix}...`);
+            detailEl.textContent = parts.length > 0 ? parts.join(" · ") : entry.raw || "";
+
+            row.appendChild(tsEl);
+            row.appendChild(typeEl);
+            row.appendChild(detailEl);
+            fragment.appendChild(row);
+          });
       }
 
-      lines
-        .slice()
-        .reverse()
-        .forEach((entry) => {
-          const row = document.createElement("div");
-          row.className = "log-entry";
-
-          const tsEl = document.createElement("span");
-          tsEl.className = "log-ts";
-          tsEl.textContent = formatTimestamp(entry.timestamp_utc);
-
-          const typeEl = document.createElement("span");
-          typeEl.className = "log-type";
-          typeEl.textContent = entry.event_type || "LOG";
-
-          const detailEl = document.createElement("span");
-          detailEl.className = "log-detail";
-          const parts = [];
-          if (entry.result_status) parts.push(`[${entry.result_status}]`);
-          if (entry.command_id) parts.push(`cmd=${entry.command_id}`);
-          if (entry.client_ip) parts.push(`ip=${entry.client_ip}`);
-          if (entry.device_id_prefix) parts.push(`dev=${entry.device_id_prefix}...`);
-          detailEl.textContent = parts.length > 0 ? parts.join(" · ") : entry.raw || "";
-
-          row.appendChild(tsEl);
-          row.appendChild(typeEl);
-          row.appendChild(detailEl);
-          consoleEl.appendChild(row);
-        });
+      consoleEl.textContent = "";
+      consoleEl.appendChild(fragment);
+      consoleEl.scrollTop = prevScrollTop;
     } catch (err) {
       showToast(err.message, "danger");
+    } finally {
+      state.logsInFlight = false;
     }
   }
 
@@ -528,7 +598,7 @@
 
     $("btnRefreshDevices").addEventListener("click", loadDevices);
     $("btnReloadConfig").addEventListener("click", loadConfig);
-    $("btnRefreshLogs").addEventListener("click", loadLogs);
+    $("btnRefreshLogs").addEventListener("click", () => loadLogs({ force: true }));
     $("chkAutoRefreshLogs").addEventListener("change", syncLogsAutoRefresh);
 
     // Form Red

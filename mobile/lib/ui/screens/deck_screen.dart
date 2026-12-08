@@ -620,11 +620,21 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                     padding: EdgeInsets.all(isLandscape ? 10 : 14),
                     sliver: SliverList(
                       delegate: SliverChildListDelegate([
-                        if (tlsWarning != null)
-                          DeckTlsWarningBanner(
-                            message: tlsWarning,
-                            onRepairPressed: _openRepairScanner,
+                        AnimatedSize(
+                          duration: AppMotion.duration(context, AppMotion.state),
+                          curve: AppMotion.standardCurve,
+                          child: SmoothStateSwitcher(
+                            child: tlsWarning != null
+                                ? DeckTlsWarningBanner(
+                                    key: ValueKey<String>(tlsWarning),
+                                    message: tlsWarning,
+                                    onRepairPressed: _openRepairScanner,
+                                  )
+                                : const SizedBox.shrink(
+                                    key: ValueKey<String>('no_tls_warning'),
+                                  ),
                           ),
+                        ),
 
                         // 1. Sección Control Remoto y Herramientas
                         DeckToolsGrid(

@@ -6,9 +6,11 @@ Soporta recarga en caliente (Hot-Revocation) y Certificate Pinning SHA-256 (CWE-
 
 import os
 import json
+import logging
 import time
 import hmac
 import re
+import threading
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple, Callable
 from cryptography.hazmat.primitives.asymmetric import ed25519
@@ -23,6 +25,8 @@ from host.core.crypto.signer import (
 from host.core.crypto.verifier import load_public_key_from_raw_bytes
 from host.core.crypto.exceptions import UntrustedDeviceError
 from host.core.security.path_security import enforce_restrictive_acls
+
+logger = logging.getLogger("RemoteControler.DeviceStore")
 
 
 class TrustedDeviceStore:
@@ -59,6 +63,7 @@ class TrustedDeviceStore:
         self.vault_path = self.vault_dir / self.VAULT_FILENAME
         self.secondary_entropy = secondary_entropy
 
+        self._lock = threading.RLock()
         self._host_private_key: Optional[ed25519.Ed25519PrivateKey] = None
         self._host_public_key: Optional[ed25519.Ed25519PublicKey] = None
         # Mapeo: device_id -> {"device_id": str, "public_key_hex": str, "label": str, "registered_at": int}
@@ -71,21 +76,23 @@ class TrustedDeviceStore:
 
     def register_revocation_callback(self, callback: Callable[[str], None]) -> None:
         """Registra un callback invocado inmediatamente cuando se revoca un device_id."""
-        self._revocation_callbacks.append(callback)
+        with self._lock:
+            self._revocation_callbacks.append(callback)
 
     def _sync_from_disk_if_modified(self) -> None:
         """Recarga la allowlist desde disco si otro hilo o proceso modificó el vault."""
-        try:
-            if self.vault_path.exists():
-                mtime = self.vault_path.stat().st_mtime
-                if mtime > self._last_mtime > 0:
-                    encrypted_blob = self.vault_path.read_bytes()
-                    decrypted_json_bytes = unprotect_bytes(encrypted_blob, optional_entropy=self.secondary_entropy)
-                    vault_data = json.loads(decrypted_json_bytes.decode("utf-8"))
-                    self._trusted_devices = vault_data.get("trusted_devices", {})
-                    self._last_mtime = mtime
-        except Exception:
-            pass
+        with self._lock:
+            try:
+                if self.vault_path.exists():
+                    mtime = self.vault_path.stat().st_mtime
+                    if mtime > self._last_mtime > 0:
+                        encrypted_blob = self.vault_path.read_bytes()
+                        decrypted_json_bytes = unprotect_bytes(encrypted_blob, optional_entropy=self.secondary_entropy)
+                        vault_data = json.loads(decrypted_json_bytes.decode("utf-8"))
+                        self._trusted_devices = vault_data.get("trusted_devices", {})
+                        self._last_mtime = mtime
+            except Exception as exc:
+                logger.debug("No se pudo sincronizar bóveda desde disco: %s", type(exc).__name__)
 
     def _load_or_initialize(self) -> None:
         """Carga y descifra el almacén si existe, o genera un nuevo par de claves si es la primera vez."""
@@ -138,8 +145,8 @@ class TrustedDeviceStore:
         plaintext_json = json.dumps(vault_data, indent=2).encode("utf-8")
         encrypted_blob = protect_bytes(plaintext_json, optional_entropy=self.secondary_entropy)
 
-        # Escritura atómica para prevenir corrupción de archivos
-        temp_path = self.vault_path.with_suffix(".tmp")
+        # Escritura atómica con nombre único por hilo/proceso para prevenir colisiones o corrupción
+        temp_path = self.vault_dir / f".{self.VAULT_FILENAME}.{os.getpid()}.{time.time_ns()}.tmp"
         with open(temp_path, "wb") as f:
             f.write(encrypted_blob)
             f.flush()
@@ -237,60 +244,66 @@ class TrustedDeviceStore:
         if not clean_label or len(clean_label) > 64:
             raise ValueError("La etiqueta (label) debe tener entre 1 y 64 caracteres")
 
-        # Almacenar en la Allowlist
-        self._trusted_devices[clean_device_id] = {
-            "device_id": clean_device_id,
-            "public_key_hex": public_key_bytes.hex(),
-            "label": clean_label,
-            "registered_at": int(time.time()),
-        }
-
-        self._save_to_disk()
+        # Almacenar en la Allowlist de forma thread-safe
+        with self._lock:
+            self._trusted_devices[clean_device_id] = {
+                "device_id": clean_device_id,
+                "public_key_hex": public_key_bytes.hex(),
+                "label": clean_label,
+                "registered_at": int(time.time()),
+            }
+            self._save_to_disk()
 
     def revoke_device(self, device_id: str) -> bool:
         """
         Revoca inmediatamente el acceso a un dispositivo previamente registrado
         y dispara los callbacks de cierre en caliente (Hot-Revocation).
         """
-        self._sync_from_disk_if_modified()
         clean_device_id = device_id.strip().lower()
-        if clean_device_id in self._trusted_devices:
+        callbacks_snapshot: List[Callable[[str], None]] = []
+        with self._lock:
+            self._sync_from_disk_if_modified()
+            if clean_device_id not in self._trusted_devices:
+                return False
             del self._trusted_devices[clean_device_id]
             self._save_to_disk()
-            for cb in list(self._revocation_callbacks):
-                try:
-                    cb(clean_device_id)
-                except Exception:
-                    pass
-            return True
-        return False
+            callbacks_snapshot = list(self._revocation_callbacks)
+
+        for cb in callbacks_snapshot:
+            try:
+                cb(clean_device_id)
+            except Exception as exc:
+                logger.debug("Error no crítico en callback de revocación: %s", type(exc).__name__)
+        return True
 
     def is_device_trusted(self, device_id: str) -> bool:
         """Comprueba en tiempo constante si un dispositivo está registrado en la Allowlist."""
-        self._sync_from_disk_if_modified()
-        clean_device_id = device_id.strip().lower()
-        for trusted_id in self._trusted_devices:
-            if hmac.compare_digest(clean_device_id.encode("ascii"), trusted_id.encode("ascii")):
-                return True
-        return False
+        with self._lock:
+            self._sync_from_disk_if_modified()
+            clean_device_id = device_id.strip().lower()
+            for trusted_id in self._trusted_devices:
+                if hmac.compare_digest(clean_device_id.encode("ascii"), trusted_id.encode("ascii")):
+                    return True
+            return False
 
     def get_device_public_key(self, device_id: str) -> bytes:
         """
         Recupera la clave pública (32 bytes) del dispositivo autorizado.
         Lanza UntrustedDeviceError si el dispositivo no está en la Allowlist.
         """
-        self._sync_from_disk_if_modified()
-        clean_device_id = device_id.strip().lower()
-        device_entry = None
-        for trusted_id, entry in self._trusted_devices.items():
-            if hmac.compare_digest(clean_device_id.encode("ascii"), trusted_id.encode("ascii")):
-                device_entry = entry
-                break
+        with self._lock:
+            self._sync_from_disk_if_modified()
+            clean_device_id = device_id.strip().lower()
+            device_entry = None
+            for trusted_id, entry in self._trusted_devices.items():
+                if hmac.compare_digest(clean_device_id.encode("ascii"), trusted_id.encode("ascii")):
+                    device_entry = entry
+                    break
 
-        if not device_entry:
-            raise UntrustedDeviceError(f"Dispositivo no autorizado: {clean_device_id}")
+            if not device_entry:
+                raise UntrustedDeviceError(f"Dispositivo no autorizado: {clean_device_id}")
 
-        return bytes.fromhex(device_entry["public_key_hex"])
+            return bytes.fromhex(device_entry["public_key_hex"])
 
     def get_device_public_key_object(self, device_id: str) -> ed25519.Ed25519PublicKey:
         """Retorna el objeto Ed25519PublicKey listo para verificación criptográfica."""
@@ -299,16 +312,17 @@ class TrustedDeviceStore:
 
     def list_trusted_devices(self) -> List[dict]:
         """Retorna la lista de dispositivos autorizados (información no sensible: id, label, fecha)."""
-        self._sync_from_disk_if_modified()
-        return [
-            {
-                "device_id": entry["device_id"],
-                "label": entry["label"],
-                "registered_at": entry["registered_at"],
-                "registered_at_utc": entry.get("registered_at"),
-            }
-            for entry in self._trusted_devices.values()
-        ]
+        with self._lock:
+            self._sync_from_disk_if_modified()
+            return [
+                {
+                    "device_id": entry["device_id"],
+                    "label": entry["label"],
+                    "registered_at": entry["registered_at"],
+                    "registered_at_utc": entry.get("registered_at"),
+                }
+                for entry in self._trusted_devices.values()
+            ]
 
     def list_devices(self) -> List[dict]:
         """

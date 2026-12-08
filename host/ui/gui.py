@@ -597,13 +597,15 @@ class HostDashboardApp:
                 try:
                     if self.root.winfo_exists():
                         self.lbl_discord_status.config(text=text, fg=color)
-                except Exception:
-                    pass
+                except Exception as _exc:
+
+                    logger.debug("Excepción controlada en gui: %s", type(_exc).__name__)
 
             try:
                 self.root.after(0, _apply)
-            except Exception:
-                pass
+            except Exception as _exc:
+
+                logger.debug("Excepción controlada en gui: %s", type(_exc).__name__)
 
         threading.Thread(target=_probe, daemon=True).start()
 
@@ -813,8 +815,9 @@ class HostDashboardApp:
                 try:
                     if dlg.winfo_exists():
                         lbl_dlg_status.config(text=msg, fg=color)
-                except Exception:
-                    pass
+                except Exception as _exc:
+
+                    logger.debug("Excepción controlada en gui: %s", type(_exc).__name__)
 
             # Fila de botones de acción
             btn_box = tk.Frame(content, bg=CARD_BG)
@@ -1033,13 +1036,15 @@ class HostDashboardApp:
                 try:
                     if self.root.winfo_exists():
                         self.lbl_spotify_status.config(text=text, fg=color)
-                except Exception:
-                    pass
+                except Exception as _exc:
+
+                    logger.debug("Excepción controlada en gui: %s", type(_exc).__name__)
 
             try:
                 self.root.after(0, _apply)
-            except Exception:
-                pass
+            except Exception as _exc:
+
+                logger.debug("Excepción controlada en gui: %s", type(_exc).__name__)
 
         threading.Thread(target=_probe, daemon=True).start()
 
@@ -1217,8 +1222,9 @@ class HostDashboardApp:
                 try:
                     if dlg.winfo_exists():
                         lbl_dlg_status.config(text=msg, fg=color)
-                except Exception:
-                    pass
+                except Exception as _exc:
+
+                    logger.debug("Excepción controlada en gui: %s", type(_exc).__name__)
 
             btn_box = tk.Frame(content, bg=CARD_BG)
             btn_box.pack(fill="x", pady=(2, 0))
@@ -1918,8 +1924,9 @@ class HostDashboardApp:
         def update_progress(msg: str) -> None:
             try:
                 self.root.after(0, lambda m=msg: self.btn_update.config(text=m[:22]))
-            except Exception:
-                pass
+            except Exception as _exc:
+
+                logger.debug("Excepción controlada en gui: %s", type(_exc).__name__)
 
         def run_update():
             repo_root = Path(__file__).resolve().parent.parent.parent

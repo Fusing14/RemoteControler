@@ -217,12 +217,55 @@ body {
   width: 100%;
 }
 
+@keyframes panelFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes modalBackdropIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modalCardIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .tab-panel {
   display: none;
 }
 
 .tab-panel.active {
   display: block;
+  animation: panelFadeIn 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .page-header {
@@ -329,6 +372,8 @@ body {
   margin-bottom: 20px;
   background: rgba(239, 68, 68, 0.12);
   border: 1px solid rgba(239, 68, 68, 0.42);
+  transition: background-color 0.2s ease, border-color 0.2s ease, opacity 0.2s ease;
+  animation: panelFadeIn 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .alert-banner.banner-warn {
@@ -656,11 +701,13 @@ body {
   position: fixed;
   inset: 0;
   background: rgba(4, 6, 12, 0.78);
+  backdrop-filter: blur(6px);
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 20px;
   z-index: 50;
+  animation: modalBackdropIn 0.18s ease-out;
 }
 
 .modal-card {
@@ -671,6 +718,7 @@ body {
   border-radius: 18px;
   padding: 22px;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+  animation: modalCardIn 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .modal-head {
@@ -753,6 +801,13 @@ body {
   font-weight: 600;
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
   max-width: 360px;
+  animation: toastIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.toast.toast-leaving {
+  opacity: 0;
+  transform: translateY(6px);
 }
 
 .toast-ok {
@@ -797,5 +852,16 @@ body {
   .log-entry {
     grid-template-columns: 1fr;
     gap: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab-panel.active,
+  .alert-banner,
+  .modal-backdrop,
+  .modal-card,
+  .toast {
+    animation: none !important;
+    transition: none !important;
   }
 }

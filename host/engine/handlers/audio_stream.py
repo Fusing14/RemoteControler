@@ -120,8 +120,9 @@ class _WinMMWaveOutPlayer:
                         ctypes.byref(hdr),
                         ctypes.sizeof(_WAVEHDR),
                     )
-                except Exception:
-                    pass
+                except Exception as _exc:
+
+                    logger.debug("Excepción controlada en audio_stream: %s", type(_exc).__name__)
             else:
                 remaining.append((hdr, buf))
         self._in_flight = remaining
@@ -181,8 +182,9 @@ class _WinMMWaveOutPlayer:
         if self._winmm.waveOutWrite(wintypes.HANDLE(self._hwo), ctypes.byref(hdr), ctypes.sizeof(_WAVEHDR)) != MMSYSERR_NOERROR:
             try:
                 self._winmm.waveOutUnprepareHeader(wintypes.HANDLE(self._hwo), ctypes.byref(hdr), ctypes.sizeof(_WAVEHDR))
-            except Exception:
-                pass
+            except Exception as _exc:
+
+                logger.debug("Excepción controlada en audio_stream: %s", type(_exc).__name__)
             return False
 
         self._in_flight.append((hdr, buf))
@@ -198,18 +200,21 @@ class _WinMMWaveOutPlayer:
         hwo = wintypes.HANDLE(self._hwo)
         try:
             self._winmm.waveOutReset(hwo)
-        except Exception:
-            pass
+        except Exception as _exc:
+
+            logger.debug("Excepción controlada en audio_stream: %s", type(_exc).__name__)
         for hdr, _buf in self._in_flight:
             try:
                 self._winmm.waveOutUnprepareHeader(hwo, ctypes.byref(hdr), ctypes.sizeof(_WAVEHDR))
-            except Exception:
-                pass
+            except Exception as _exc:
+
+                logger.debug("Excepción controlada en audio_stream: %s", type(_exc).__name__)
         self._in_flight.clear()
         try:
             self._winmm.waveOutClose(hwo)
-        except Exception:
-            pass
+        except Exception as _exc:
+
+            logger.debug("Excepción controlada en audio_stream: %s", type(_exc).__name__)
         self._hwo = None
         self._sample_rate = None
         self._channels = None

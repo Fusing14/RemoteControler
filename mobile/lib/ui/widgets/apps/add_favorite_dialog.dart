@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../services/favorite_apps_service.dart';
+import '../../utils/app_motion.dart';
 
 /// Diálogo seguro para abrir una URL en el navegador predeterminado del PC.
 Future<void> showOpenUrlDialog(
@@ -33,7 +34,7 @@ Future<void> showOpenUrlDialog(
     );
   }
 
-  return showDialog<void>(
+  return showSmoothDialog<void>(
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (dialogCtx, setDialogState) {

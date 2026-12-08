@@ -232,12 +232,14 @@ def clear_spotify_credentials() -> None:
             size = cfg_path.stat().st_size
             if size > 0:
                 cfg_path.write_bytes(b"\x00" * size)
-        except OSError:
-            pass
+        except OSError as _exc:
+
+            logger.debug("Excepción controlada en spotify_controller: %s", type(_exc).__name__)
         try:
             cfg_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        except OSError as _exc:
+
+            logger.debug("Excepción controlada en spotify_controller: %s", type(_exc).__name__)
 
 
 def invalidate_queue_cache() -> None:
@@ -268,8 +270,9 @@ def is_spotify_process_running() -> bool:
                     return True
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
                 continue
-    except Exception:
-        pass
+    except Exception as _exc:
+
+        logger.debug("Excepción controlada en spotify_controller: %s", type(_exc).__name__)
     return False
 
 
@@ -535,8 +538,9 @@ def authorize_spotify_oauth2(
     finally:
         try:
             httpd.server_close()
-        except Exception:
-            pass
+        except Exception as _exc:
+
+            logger.debug("Excepción controlada en spotify_controller: %s", type(_exc).__name__)
         server_thread.join(timeout=1.5)
 
     if callback_result["error"]:
@@ -567,8 +571,9 @@ def authorize_spotify_oauth2(
         profile = _spotify_api_request("GET", "/me", access_token=tokens["access_token"], timeout_seconds=3.0)
         if isinstance(profile, dict) and profile.get("display_name"):
             display_name = str(profile["display_name"]).strip()
-    except Exception:
-        pass
+    except Exception as _exc:
+
+        logger.debug("Excepción controlada en spotify_controller: %s", type(_exc).__name__)
 
     return {
         "authorized": True,
@@ -629,9 +634,10 @@ def _spotify_api_request(
         if is_gzip:
             try:
                 raw_bytes = gzip.decompress(raw_bytes)
-            except (OSError, EOFError, zlib.error):
+            except (OSError, EOFError, zlib.error) as _exc:
+
                 # Si la cabecera indicó gzip pero el cuerpo ya venía descomprimido, continuar seguro
-                pass
+                logger.debug("Excepción controlada en spotify_controller: %s", type(_exc).__name__)
         raw = raw_bytes.decode("utf-8", errors="replace").strip()
         if not raw:
             return None
@@ -866,7 +872,7 @@ def _lrclib_fetch_raw(
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "SecureDeck-Host/1.0 (https://github.com/marcosat03/RemoteControler)",
+            "User-Agent": "SecureDeck-Host/2.0 (https://github.com/Fusing14/RemoteControler)",
             "Accept": "application/json",
         },
         method="GET",

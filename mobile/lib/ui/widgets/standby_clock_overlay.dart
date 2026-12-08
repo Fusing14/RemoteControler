@@ -31,10 +31,12 @@ class _StandbyClockOverlayState extends State<StandbyClockOverlay> {
   Timer? _clockTimer;
   DateTime _now = DateTime.now();
   bool _immersiveApplied = false;
+  bool _keepMounted = false;
 
   @override
   void initState() {
     super.initState();
+    _keepMounted = widget.visible;
     if (widget.visible) {
       _activateStandbyUi();
     }
@@ -44,6 +46,7 @@ class _StandbyClockOverlayState extends State<StandbyClockOverlay> {
   void didUpdateWidget(covariant StandbyClockOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.visible && !oldWidget.visible) {
+      _keepMounted = true;
       _activateStandbyUi();
     } else if (!widget.visible && oldWidget.visible) {
       _deactivateStandbyUi();
@@ -98,13 +101,20 @@ class _StandbyClockOverlayState extends State<StandbyClockOverlay> {
         AnalogClockGeometry.computeOledPixelShift(_now, maxOffsetPx: 6.0);
     final dateLabel = AnalogClockGeometry.formatSubtleDate(_now);
 
+    final shouldBuildContent = widget.visible || _keepMounted;
+
     return IgnorePointer(
       ignoring: !widget.visible,
       child: AnimatedOpacity(
         opacity: widget.visible ? 1.0 : 0.0,
         duration: const Duration(milliseconds: 350),
-        curve: Curves.easeInOut,
-        child: widget.visible
+        curve: Curves.easeInOutCubic,
+        onEnd: () {
+          if (!widget.visible && _keepMounted && mounted) {
+            setState(() => _keepMounted = false);
+          }
+        },
+        child: shouldBuildContent
             ? GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: _handleWakeGesture,
@@ -134,33 +144,36 @@ class _StandbyClockOverlayState extends State<StandbyClockOverlay> {
                                   widget.suppressedByNotification ? 0.94 : 1.0,
                               duration: const Duration(milliseconds: 450),
                               curve: Curves.easeInOutCubic,
-                              child: Transform.translate(
-                                offset: Offset(pixelShift.dx, pixelShift.dy),
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    SizedBox(
-                                      width: diameter,
-                                      height: diameter,
-                                      child: CustomPaint(
-                                        painter: _MinimalAnalogClockPainter(
-                                          now: _now,
+                              child: RepaintBoundary(
+                                child: Transform.translate(
+                                  offset: Offset(pixelShift.dx, pixelShift.dy),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      SizedBox(
+                                        width: diameter,
+                                        height: diameter,
+                                        child: CustomPaint(
+                                          painter: _MinimalAnalogClockPainter(
+                                            now: _now,
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                    if (showDateBelow) ...[
-                                      const SizedBox(height: 18),
-                                      Text(
-                                        dateLabel,
-                                        style: TextStyle(
-                                          color: Colors.white.withOpacity(0.28),
-                                          fontSize: 12.5,
-                                          fontWeight: FontWeight.w500,
-                                          letterSpacing: 3.0,
+                                      if (showDateBelow) ...[
+                                        const SizedBox(height: 18),
+                                        Text(
+                                          dateLabel,
+                                          style: TextStyle(
+                                            color:
+                                                Colors.white.withOpacity(0.28),
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w500,
+                                            letterSpacing: 3.0,
+                                          ),
                                         ),
-                                      ),
+                                      ],
                                     ],
-                                  ],
+                                  ),
                                 ),
                               ),
                             ),

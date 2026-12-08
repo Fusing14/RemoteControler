@@ -718,3 +718,54 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 - **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
   - Re-ejecución íntegra idéntica: `py_compile` + auditoría AST (**76/76 OK, 0 violaciones**), `node --check` (**OK**) y `pytest tests -v` (**213/213 passed**).
   - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
+
+
+---
+
+## 25. Auditoría Integral de Extremo a Extremo (Seguridad Zero-Trust, OTA, Fluidez Visual UX y Estabilidad)
+
+### 25.1 Bloque 1 — Seguridad Zero-Trust (Prioridad Máxima)
+1. **Concurrencia criptográfica y redacción ampliada en logs (`host/core/audit/logger.py`):**
+   - Añadido `threading.Lock` (`_write_lock`) en `AuditLogger.log_event()` para serializar actualizaciones de `_last_index`, `_last_hash` y escritura `fsync` en disco, garantizando la integridad inmutable de la cadena HMAC-SHA256 bajo hilos WebSocket y Panel Web simultáneos.
+   - Ampliadas las expresiones regulares de redacción para cubrir claves privadas PEM multilínea (`-----BEGIN ... PRIVATE KEY-----`), `unlock_pin`, `credential`, `passphrase`, `host_private_key_der_hex` y `sd_panel_session`, y eliminada la captura silenciosa en `SensitiveDataRedactingFilter`.
+2. **Thread-safety de la bóveda DPAPI (`host/core/storage/device_store.py`):**
+   - Añadido `threading.RLock()` alrededor de `_sync_from_disk_if_modified`, `register_device`, `revoke_device`, `is_device_trusted`, `get_device_public_key` y `list_trusted_devices`, más archivo temporal único con PID + nanosegundos en `_save_to_disk()` para eliminar colisiones atómicas.
+3. **Endurecimiento adicional del Panel Web Local (`host/ui/web_panel.py`):**
+   - Añadido límite estricto de cuerpo HTTP (`MAX_PANEL_BODY_SIZE = 65536` → `413 Payload Too Large`), bloqueo de `Sec-Fetch-Site: cross-site` y validación de `Referer` externo cuando falta `Origin` en métodos mutadores.
+   - Eliminados estilos `style=` inline en las respuestas HTML `401`/`403` para cumplir al 100% con la propia política CSP (`style-src 'self'`).
+4. **Actualizador del Host con whitelist por salto (`host/core/updater.py`):**
+   - Añadido `_ZeroTrustGitHubRedirectHandler` para validar cada redirección 3xx contra `ALLOWED_UPDATE_HOSTS` (incluyendo `release-assets.githubusercontent.com`) y alineados `DEFAULT_REPO_URL` / `DEFAULT_ZIP_URL` con el repositorio real (`Fusing14/RemoteControler`).
+5. **Auditoría estática Zero-Trust verificada:** **0** `shell=True`, **0** `os.system()`, **0** `os.popen()`, **0** `eval()`, **0** `exec()`, **40/40** modelos Pydantic con `extra="forbid"`, y **0** `except ...: pass` silenciosos en todo `host/` (75 bloques convertidos a `logger.debug` estructurado).
+
+### 25.2 Bloque 2 — Blindaje Total de Actualizaciones OTA
+1. **CI/CD y Firma Release (`.github/workflows/build_apk.yml` + `mobile/android/app/build.gradle`):** Verificado que `flutter analyze --no-fatal-infos` y `flutter test` bloquean la compilación ante cualquier fallo, que los 4 secrets de firma Release son obligatorios sin fallback debug y que `apksigner`/`keytool` rechazan `Android Debug` o ausencia de `CN=SecureDeck`, generando y validando `.apk` + `.apk.sha256` en la GitHub Release `latest`.
+2. **Instalador nativo Android 10–15 (`MainActivity.kt`):** Añadido `ClipData.newRawUri` al `Intent.ACTION_VIEW` de `FileProvider` para propagación fiable de `FLAG_GRANT_READ_URI_PERMISSION` en OEMs Android 10–15, y captura explícita de `SecurityException` sin crashes devolviendo `PERMISSION_REQUIRED` si falta permiso de fuentes desconocidas.
+3. **Ciclo de vida y protección de diálogo OTA (`deck_dialogs.dart`):** Envoltorio `PopScope(canPop: hasError || needsInstallPermission)` compatible con Flutter 3.19 para impedir cierres accidentales con el botón Atrás durante descarga o verificación SHA-256, más limpieza determinista de `StreamSubscription` y `Timer` en `.whenComplete()`.
+
+### 25.3 Bloque 3 — Fluidez Visual, UX (0 Saltos Bruscos) y Panel Web Local
+1. **Transiciones suaves en toda la app móvil (`app_motion.dart` + 6 pantallas/diálogos):**
+   - Añadido `showSmoothDialog<T>` (`showGeneralDialog` con `FadeTransition` + `ScaleTransition(0.95 → 1.0)` sobre `Curves.easeOutCubic` / `Curves.easeInOutCubic` respetando `MediaQuery.maybeDisableAnimationsOf`) y sustituidas las **10/10** llamadas directas a `showDialog` en `deck_dialogs.dart`, `apps_screen.dart`, `hosts_manager_screen.dart`, `quick_settings_screen.dart`, `scanner_screen.dart` y `add_favorite_dialog.dart`.
+   - Corregido el orden de lectura de `textController.text` antes de `Navigator.pop` en `scanner_screen.dart`.
+   - Añadidos `AnimatedSize` + `SmoothStateSwitcher` en el banner de aviso TLS (`deck_screen.dart`) y en el banner de conexión y barra de teclado (`input_pad_screen.dart`).
+2. **Reloj en Modo Reposo y Notificaciones del PC (`standby_clock_overlay.dart`, `pc_notification_overlay.dart`):**
+   - Corregido el corte brusco al despertar del Modo Reposo: `StandbyClockOverlay` mantiene el contenido montado hasta `AnimatedOpacity.onEnd` para completar el fundido de salida de `350ms` (`Curves.easeInOutCubic`), y aísla el `CustomPaint` del reloj y los overlays animados de notificaciones con `RepaintBoundary`.
+3. **Panel Web Local 100% fluido sin parpadeos (`host/ui/web/app.js`, `styles.css`, `index.html`):**
+   - Refresco de estado cada `3s` mediante diff DOM (`setText`/`setClass`) + guardas anti-solapamiento (`statusInFlight`/`logsInFlight`) + caché por firma en `/api/logs` preservando posición de scroll (**0 parpadeos**).
+   - Confirmación en línea de revocación de dispositivos instantánea desde caché local con botón *Cancelar*.
+   - Animaciones CSS suaves (`panelFadeIn`, `modalBackdropIn`/`modalCardIn` con `backdrop-filter`, `toastIn`/`toast-leaving`, respetando `prefers-reduced-motion`).
+   - Corregido placeholder de Spotify Redirect URI en `index.html` (`http://127.0.0.1:8888/callback`) para evitar colisión con el puerto `8765` del Panel Web.
+
+### 25.4 Bloque 4 — Reconexión Resiliente y Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
+1. **Detección de sockets medio abiertos (`mobile/lib/transport/control_client.dart`):** Conteo de `_missedPongs` en el heartbeat de `15s` para detectar pérdidas silenciosas de red o suspensión del PC/móvil y disparar reconexión automática tras 2 heartbeats sin respuesta, limpiando cualquier `HttpClient` previo antes de reconectar.
+2. **Tests de regresión añadidos:**
+   - [test_zero_trust_audit.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_zero_trust_audit.py) (**+2 tests**): concurrencia multihilo de la cadena HMAC de `AuditLogger` + redacción de PEM/`unlock_pin`/`sd_panel_session`, y bloqueo de redirecciones externas en `_ZeroTrustGitHubRedirectHandler`.
+   - [test_web_panel.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_web_panel.py) (**+1 test**): bloqueo de `Sec-Fetch-Site: cross-site`, `Referer` externo, cuerpos `> 64 KB` (`413`) y ausencia de estilos inline en páginas `401`/`403`.
+3. **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
+   - `py_compile` + auditoría AST Zero-Trust / Flutter 3.19 / XML / Workflow / Web Panel: **76/76 Python OK, 52 Dart lib OK, 13 Dart test OK, 0 violaciones** (`0` `shell=True`, `0` `os.system()`, `0` `os.popen()`, `0` `eval()`, `0` `exec()`, `0` `except: pass` en `host/`, `0` `.withValues(`, `0` `WidgetStateProperty`, `0` `MaterialPageRoute(`, `0` `showDialog(`, `0` `// TODO`).
+   - `node --check host/ui/web/app.js`: **OK**.
+   - `pytest tests -v`: **216/216 passed**.
+   - `dart format --output=none lib test`: **0 errores (65 archivos)**; `dart analyze`: **No issues found!**; **13 suites en `mobile/test/`**: **88/88 passed**.
+   - Modificaciones realizadas durante la Vuelta 1: **0 líneas**.
+4. **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
+   - Re-ejecución íntegra idéntica: `py_compile` + auditoría AST/Flutter 3.19/XML/Workflow/Web (**76 py / 65 dart OK, 0 violaciones**), `node --check` (**OK**), `pytest tests -v` (**216/216 passed**), `dart format --output=none lib test` (**0 errores**), `dart analyze` (**No issues found!**) y **13 suites en `mobile/test/`** (**88/88 passed**).
+   - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.

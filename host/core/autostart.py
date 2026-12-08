@@ -108,8 +108,9 @@ def is_autostart_enabled() -> bool:
                 return True
         finally:
             winreg.CloseKey(key)
-    except Exception:
-        pass
+    except Exception as _exc:
+
+        logger.debug("Excepción controlada en autostart: %s", type(_exc).__name__)
 
     # 2. Comprobar Programador de Tareas
     try:
@@ -122,8 +123,9 @@ def is_autostart_enabled() -> bool:
         )
         if res.returncode == 0:
             return True
-    except Exception:
-        pass
+    except Exception as _exc:
+
+        logger.debug("Excepción controlada en autostart: %s", type(_exc).__name__)
 
     return False
 
@@ -259,8 +261,9 @@ def disable_autostart() -> bool:
             logger.info("Entrada SecureDeckHost eliminada de HKCU\\...\\Run")
         finally:
             winreg.CloseKey(key)
-    except FileNotFoundError:
-        pass
+    except FileNotFoundError as _exc:
+
+        logger.debug("Excepción controlada en autostart: %s", type(_exc).__name__)
     except Exception as e:
         logger.debug("Error al eliminar entrada del Registro HKCU: %s", e)
 
@@ -274,7 +277,8 @@ def disable_autostart() -> bool:
                 timeout=5,
             )
         logger.info("Tareas programadas de auto-arranque eliminadas.")
-    except Exception:
-        pass
+    except Exception as _exc:
+
+        logger.debug("Excepción controlada en autostart: %s", type(_exc).__name__)
 
     return True

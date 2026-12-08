@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../../crypto/key_manager.dart';
 import '../../services/favorite_apps_service.dart';
 import '../../transport/control_client.dart';
+import '../utils/app_motion.dart';
 import '../widgets/app_background.dart';
 import '../widgets/apps/add_favorite_dialog.dart';
 import '../widgets/apps/installed_apps_tab.dart';
@@ -542,7 +543,7 @@ class _AppsScreenState extends State<AppsScreen> {
   Future<void> _closeRunningApp(int pid, String appName,
       {required bool force}) async {
     if (force) {
-      final confirm = await showDialog<bool>(
+      final confirm = await showSmoothDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
           backgroundColor: const Color(0xFF161A23),

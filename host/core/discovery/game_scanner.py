@@ -45,8 +45,9 @@ def get_steam_install_path() -> Optional[Path]:
                 val, _ = winreg.QueryValueEx(key, "SteamPath")
                 if val and os.path.isdir(val):
                     return Path(val)
-        except OSError:
-            pass
+        except OSError as _exc:
+
+            logger.debug("Excepción controlada en game_scanner: %s", type(_exc).__name__)
 
         # HKLM\SOFTWARE\WOW6432Node\Valve\Steam -> InstallPath
         try:
@@ -54,10 +55,12 @@ def get_steam_install_path() -> Optional[Path]:
                 val, _ = winreg.QueryValueEx(key, "InstallPath")
                 if val and os.path.isdir(val):
                     return Path(val)
-        except OSError:
-            pass
-    except ImportError:
-        pass
+        except OSError as _exc:
+
+            logger.debug("Excepción controlada en game_scanner: %s", type(_exc).__name__)
+    except ImportError as _exc:
+
+        logger.debug("Excepción controlada en game_scanner: %s", type(_exc).__name__)
 
     # 2. Rutas estándar en discos del sistema
     candidates = [

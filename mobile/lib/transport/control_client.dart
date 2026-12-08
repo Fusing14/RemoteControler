@@ -51,6 +51,7 @@ class RemoteControlClient {
   Timer? _heartbeatTimer;
   Timer? _reconnectTimer;
   DateTime? _lastPingSentAt;
+  int _missedPongs = 0;
   int _lastLatencyMs = 0;
   String? _lastConnectionError;
   bool _requiresRepair = false;
@@ -158,6 +159,10 @@ class RemoteControlClient {
     HttpClient? pinnedClient;
 
     try {
+      final staleClient = _pinnedHttpClient;
+      _pinnedHttpClient = null;
+      staleClient?.close(force: true);
+
       pinnedClient = CertificatePinningVerifier.createPinnedHttpClient(
         pinnedFingerprint: pinnedCertFingerprint,
         connectionTimeout: const Duration(seconds: 8),
@@ -183,6 +188,7 @@ class RemoteControlClient {
       _setState(DeckConnectionState.connected);
       _lastConnectionError = null;
       _reconnectAttempts = 0;
+      _missedPongs = 0;
       _reconnectTimer?.cancel();
       _reconnectTimer = null;
 
@@ -236,6 +242,7 @@ class RemoteControlClient {
   /// Procesa una trama JSON entrante del túnel `wss://` (respuestas, heartbeats y push de notificaciones).
   void processIncomingMessage(dynamic data) {
     try {
+      _missedPongs = 0;
       final jsonMap = json.decode(data as String) as Map<String, dynamic>;
 
       if (jsonMap['type'] == 'PONG') {
@@ -367,12 +374,22 @@ class RemoteControlClient {
 
   void _startHeartbeat() {
     _heartbeatTimer?.cancel();
+    _missedPongs = 0;
     _heartbeatTimer = Timer.periodic(const Duration(seconds: 15), (_) {
       if (_state == DeckConnectionState.connected && _channel != null) {
+        if (_missedPongs >= 2) {
+          // Socket medio abierto detectado tras suspensión del PC o pérdida silenciosa de red
+          _lastConnectionError = 'Conexión sin respuesta (heartbeat agotado). Reconectando...';
+          _onConnectionClosed();
+          return;
+        }
         try {
+          _missedPongs++;
           _lastPingSentAt = DateTime.now();
           _channel!.sink.add('{"type":"PING"}');
-        } catch (_) {}
+        } catch (_) {
+          _onConnectionClosed();
+        }
       }
     });
   }

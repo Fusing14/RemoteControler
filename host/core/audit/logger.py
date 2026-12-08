@@ -12,6 +12,7 @@ import hmac
 import hashlib
 import logging
 import secrets
+import threading
 from pathlib import Path
 from typing import Optional, Tuple, Dict, Any
 
@@ -46,13 +47,16 @@ SENSITIVE_FIELD_NAMES = frozenset({
     "secret",
     "credential",
     "passphrase",
+    "cookie",
+    "sd_panel_session",
 })
 
 # Expresiones regulares para redactar secretos accidentales en cadenas de texto libre
 _SECRET_PATTERNS = [
-    re.compile(r'(?i)("?(?:password|pin|pairing_token|access_token|refresh_token|spotify_access_token|spotify_refresh_token|spotify_client_secret|spotify_token|discord_access_token|discord_refresh_token|discord_client_secret|discord_token|oauth_token|client_secret|private_key|secret)"?\s*[:=]\s*)"[^"]*"'),
-    re.compile(r"(?i)('?(?:password|pin|pairing_token|access_token|refresh_token|spotify_access_token|spotify_refresh_token|spotify_client_secret|spotify_token|discord_access_token|discord_refresh_token|discord_client_secret|discord_token|oauth_token|client_secret|private_key|secret)'?\s*[:=]\s*)'[^']*'"),
-    re.compile(r"(?i)(\b(?:password|pin|pairing_token|access_token|refresh_token|spotify_access_token|spotify_refresh_token|spotify_client_secret|spotify_token|discord_access_token|discord_refresh_token|discord_client_secret|discord_token|oauth_token|client_secret|private_key|secret)\s*=\s*)[^\s,;)]+"),
+    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"),
+    re.compile(r'(?i)("?(?:password|pin|unlock_pin|pairing_token|access_token|refresh_token|spotify_access_token|spotify_refresh_token|spotify_client_secret|spotify_token|discord_access_token|discord_refresh_token|discord_client_secret|discord_token|oauth_token|client_secret|private_key|host_private_key_der_hex|credential|passphrase|sd_panel_session|secret)"?\s*[:=]\s*)"[^"]*"'),
+    re.compile(r"(?i)('?(?:password|pin|unlock_pin|pairing_token|access_token|refresh_token|spotify_access_token|spotify_refresh_token|spotify_client_secret|spotify_token|discord_access_token|discord_refresh_token|discord_client_secret|discord_token|oauth_token|client_secret|private_key|host_private_key_der_hex|credential|passphrase|sd_panel_session|secret)'?\s*[:=]\s*)'[^']*'"),
+    re.compile(r"(?i)(\b(?:password|pin|unlock_pin|pairing_token|access_token|refresh_token|spotify_access_token|spotify_refresh_token|spotify_client_secret|spotify_token|discord_access_token|discord_refresh_token|discord_client_secret|discord_token|oauth_token|client_secret|private_key|host_private_key_der_hex|credential|passphrase|sd_panel_session|secret)\s*=\s*)[^\s,;)]+"),
     re.compile(r"(?i)(\bBearer\s+)[A-Za-z0-9\-._~+/]+=*"),
     re.compile(r"(?i)(\bBasic\s+)[A-Za-z0-9+/]+=*"),
 ]
@@ -63,8 +67,11 @@ def redact_sensitive_text(text: str) -> str:
     if not text:
         return text
     redacted = text
-    for pat in _SECRET_PATTERNS:
-        redacted = pat.sub(r'\1"***REDACTED***"', redacted)
+    for idx, pat in enumerate(_SECRET_PATTERNS):
+        if idx == 0:
+            redacted = pat.sub("***REDACTED_PRIVATE_KEY***", redacted)
+        else:
+            redacted = pat.sub(r'\1"***REDACTED***"', redacted)
     return redacted
 
 
@@ -104,7 +111,8 @@ class SensitiveDataRedactingFilter(logging.Filter):
                         for a in record.args
                     )
         except Exception:
-            pass
+            record.msg = "***REDACTED_LOG_RECORD***"
+            record.args = ()
         return True
 
 
@@ -153,6 +161,7 @@ class AuditLogger:
         self.key_path = self.audit_dir / self.KEY_FILENAME
         self.secondary_entropy = secondary_entropy
 
+        self._write_lock = threading.Lock()
         self._hmac_key = self._load_or_create_hmac_key()
         self._last_index, self._last_hash = self._get_tail_state()
 
@@ -205,42 +214,43 @@ class AuditLogger:
         Registra un evento atómicamente al final del archivo de auditoría,
         enmascarando cualquier secreto antes de persistir (CWE-532).
         """
-        now = int(time.time())
-        next_index = self._last_index + 1
-        prev_hash = self._last_hash
-
         safe_details = redact_sensitive_dict(details) if details else {}
 
-        entry_data = {
-            "client_ip": client_ip or "UNKNOWN",
-            "command_id": command_id or "NONE",
-            "details": safe_details,
-            "device_id": device_id or "ANONYMOUS",
-            "event_type": event_type,
-            "index": next_index,
-            "prev_hash": prev_hash,
-            "result_status": result_status,
-            "timestamp_utc": now,
-        }
+        with self._write_lock:
+            now = int(time.time())
+            next_index = self._last_index + 1
+            prev_hash = self._last_hash
 
-        # 1. Canonicalizar según RFC 8785
-        canonical_bytes = canonicalize(entry_data)
+            entry_data = {
+                "client_ip": client_ip or "UNKNOWN",
+                "command_id": command_id or "NONE",
+                "details": safe_details,
+                "device_id": device_id or "ANONYMOUS",
+                "event_type": event_type,
+                "index": next_index,
+                "prev_hash": prev_hash,
+                "result_status": result_status,
+                "timestamp_utc": now,
+            }
 
-        # 2. Firmar con HMAC-SHA256
-        mac = hmac.new(self._hmac_key, canonical_bytes, hashlib.sha256).hexdigest()
-        entry_data["entry_hmac"] = mac
+            # 1. Canonicalizar según RFC 8785
+            canonical_bytes = canonicalize(entry_data)
 
-        # 3. Escribir append-only y forzar flush al disco
-        line = json.dumps(entry_data, separators=(",", ":"), ensure_ascii=False) + "\n"
-        with open(self.log_path, "a", encoding="utf-8") as f:
-            f.write(line)
-            f.flush()
-            os.fsync(f.fileno())
+            # 2. Firmar con HMAC-SHA256
+            mac = hmac.new(self._hmac_key, canonical_bytes, hashlib.sha256).hexdigest()
+            entry_data["entry_hmac"] = mac
 
-        # 4. Actualizar estado en memoria
-        full_canonical = canonicalize(entry_data)
-        self._last_index = next_index
-        self._last_hash = hashlib.sha256(full_canonical).hexdigest()
+            # 3. Escribir append-only y forzar flush al disco
+            line = json.dumps(entry_data, separators=(",", ":"), ensure_ascii=False) + "\n"
+            with open(self.log_path, "a", encoding="utf-8") as f:
+                f.write(line)
+                f.flush()
+                os.fsync(f.fileno())
+
+            # 4. Actualizar estado en memoria
+            full_canonical = canonicalize(entry_data)
+            self._last_index = next_index
+            self._last_hash = hashlib.sha256(full_canonical).hexdigest()
 
     def get_hmac_key(self) -> bytes:
         """Retorna la clave HMAC activa (para propósitos de verificación o testing)."""

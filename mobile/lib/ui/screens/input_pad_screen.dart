@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import '../../protocol/remote_models.dart';
 import '../../transport/control_client.dart';
+import '../utils/app_motion.dart';
 import '../widgets/app_background.dart';
 
 /// Pantalla completa de Trackpad + Teclado Remoto ergonómica para una sola mano.
@@ -279,50 +280,77 @@ class _InputPadScreenState extends State<InputPadScreen>
           body: SafeArea(
             child: Column(
               children: [
-                if (_connectionState != DeckConnectionState.connected)
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 6),
-                    color: const Color(0xFFF59E0B).withOpacity(0.16),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.wifi_tethering_error_rounded,
-                            color: Color(0xFFF59E0B), size: 16),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            _connectionState == DeckConnectionState.disconnected
-                                ? 'Conexión wss:// pausada. Pulsa Reconectar.'
-                                : 'Reconectando con el PC...',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Color(0xFFFDE68A),
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
+                AnimatedSize(
+                  duration: AppMotion.duration(context, AppMotion.state),
+                  curve: AppMotion.standardCurve,
+                  child: SmoothStateSwitcher(
+                    child: _connectionState != DeckConnectionState.connected
+                        ? Container(
+                            key: ValueKey<DeckConnectionState>(
+                              _connectionState,
                             ),
-                          ),
-                        ),
-                        TextButton(
-                          style: TextButton.styleFrom(
-                            foregroundColor: Colors.white,
+                            width: double.infinity,
                             padding: const EdgeInsets.symmetric(
-                                horizontal: 10, vertical: 4),
-                            minimumSize: const Size(0, 28),
+                                horizontal: 12, vertical: 6),
+                            color: const Color(0xFFF59E0B).withOpacity(0.16),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.wifi_tethering_error_rounded,
+                                    color: Color(0xFFF59E0B), size: 16),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    _connectionState ==
+                                            DeckConnectionState.disconnected
+                                        ? 'Conexión wss:// pausada. Pulsa Reconectar.'
+                                        : 'Reconectando con el PC...',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Color(0xFFFDE68A),
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                TextButton(
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: Colors.white,
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10, vertical: 4),
+                                    minimumSize: const Size(0, 28),
+                                  ),
+                                  onPressed: () =>
+                                      widget.controlClient.ensureConnected(),
+                                  child: const Text(
+                                    'Reconectar',
+                                    style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.bold),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          )
+                        : const SizedBox.shrink(
+                            key: ValueKey<String>('connected_banner_hidden'),
                           ),
-                          onPressed: () =>
-                              widget.controlClient.ensureConnected(),
-                          child: const Text(
-                            'Reconectar',
-                            style: TextStyle(
-                                fontSize: 11.5, fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                      ],
-                    ),
                   ),
-                if (_showKeyboardBar) _buildKeyboardInputBar(),
+                ),
+                AnimatedSize(
+                  duration: AppMotion.duration(context, AppMotion.state),
+                  curve: AppMotion.standardCurve,
+                  child: SmoothStateSwitcher(
+                    child: _showKeyboardBar
+                        ? KeyedSubtree(
+                            key: const ValueKey<String>('kb_bar_open'),
+                            child: _buildKeyboardInputBar(),
+                          )
+                        : const SizedBox.shrink(
+                            key: ValueKey<String>('kb_bar_closed'),
+                          ),
+                  ),
+                ),
                 Expanded(
                   child: isLandscape
                       ? Row(

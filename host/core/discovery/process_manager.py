@@ -250,29 +250,35 @@ def _safe_read_process_metrics(pid: int) -> Dict[str, Any]:
         mem = proc.memory_info()
         if mem and getattr(mem, "rss", None) is not None:
             metrics["memory_mb"] = round(float(mem.rss) / (1024 * 1024), 1)
-    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError, PermissionError):
-        pass
-    except Exception:
-        pass
+    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError, PermissionError) as _exc:
+
+        logger.debug("Excepción controlada en process_manager: %s", type(_exc).__name__)
+    except Exception as _exc:
+
+        logger.debug("Excepción controlada en process_manager: %s", type(_exc).__name__)
 
     try:
         # interval=None retorna instantáneamente sin bloquear el hilo
         cpu = proc.cpu_percent(interval=None)
         if cpu is not None:
             metrics["cpu_percent"] = round(float(cpu), 1)
-    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError, PermissionError):
-        pass
-    except Exception:
-        pass
+    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError, PermissionError) as _exc:
+
+        logger.debug("Excepción controlada en process_manager: %s", type(_exc).__name__)
+    except Exception as _exc:
+
+        logger.debug("Excepción controlada en process_manager: %s", type(_exc).__name__)
 
     try:
         st = proc.status()
         if st:
             metrics["status"] = str(st)
-    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError, PermissionError):
-        pass
-    except Exception:
-        pass
+    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError, PermissionError) as _exc:
+
+        logger.debug("Excepción controlada en process_manager: %s", type(_exc).__name__)
+    except Exception as _exc:
+
+        logger.debug("Excepción controlada en process_manager: %s", type(_exc).__name__)
 
     return metrics
 
@@ -293,10 +299,12 @@ def get_process_name_by_pid(pid: int) -> str:
             name = p.name()
             if name:
                 return str(name)
-        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError, PermissionError):
-            pass
-        except Exception:
-            pass
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError, PermissionError) as _exc:
+
+            logger.debug("Excepción controlada en process_manager: %s", type(_exc).__name__)
+        except Exception as _exc:
+
+            logger.debug("Excepción controlada en process_manager: %s", type(_exc).__name__)
 
     try:
         h_proc = kernel32.OpenProcess(0x1000, False, pid)
@@ -336,14 +344,16 @@ def _resolve_uwp_child_process(hwnd: int, host_pid: int) -> Tuple[int, str]:
                     found_pid = int(c_pid.value)
                     found_name = c_name
                     return False  # Encontrado, detener enumeración
-        except Exception:
-            pass
+        except Exception as _exc:
+
+            logger.debug("Excepción controlada en process_manager: %s", type(_exc).__name__)
         return True
 
     try:
         user32.EnumChildWindows(hwnd, WNDENUMPROC(child_cb), 0)
-    except Exception:
-        pass
+    except Exception as _exc:
+
+        logger.debug("Excepción controlada en process_manager: %s", type(_exc).__name__)
 
     return found_pid, found_name
 
@@ -402,8 +412,9 @@ def _collect_background_processes(
                                         continue
                                     if proc_sid.value != my_sid.value:
                                         continue
-                        except Exception:
-                            pass
+                        except Exception as _exc:
+
+                            logger.debug("Excepción controlada en process_manager: %s", type(_exc).__name__)
 
                     # Leer atributos de telemetría con protección granular
                     memory_mb = 0.0
@@ -414,22 +425,25 @@ def _collect_background_processes(
                         mem = proc.memory_info()
                         if mem and getattr(mem, "rss", None) is not None:
                             memory_mb = round(float(mem.rss) / (1024 * 1024), 1)
-                    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError, PermissionError):
-                        pass
+                    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError, PermissionError) as _exc:
+
+                        logger.debug("Excepción controlada en process_manager: %s", type(_exc).__name__)
 
                     try:
                         cpu = proc.cpu_percent(interval=None)
                         if cpu is not None:
                             cpu_pct = round(float(cpu), 1)
-                    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError, PermissionError):
-                        pass
+                    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError, PermissionError) as _exc:
+
+                        logger.debug("Excepción controlada en process_manager: %s", type(_exc).__name__)
 
                     try:
                         st = proc.status()
                         if st:
                             proc_status = str(st)
-                    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError, PermissionError):
-                        pass
+                    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError, PermissionError) as _exc:
+
+                        logger.debug("Excepción controlada en process_manager: %s", type(_exc).__name__)
 
                     background_apps.append({
                         "pid": p_id,
@@ -563,8 +577,9 @@ def list_running_apps() -> List[Dict[str, Any]]:
                 dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, ctypes.byref(cloaked), ctypes.sizeof(cloaked))
                 if cloaked.value != 0:
                     return True
-            except Exception:
-                pass
+            except Exception as _exc:
+
+                logger.debug("Excepción controlada en process_manager: %s", type(_exc).__name__)
 
             # Filtrar tooltips, barras flotantes y overlays transparentes
             GWL_EXSTYLE = -20
@@ -667,8 +682,9 @@ def list_running_apps() -> List[Dict[str, Any]]:
             if h_desk and should_close_desk:
                 try:
                     user32.CloseDesktop(h_desk)
-                except Exception:
-                    pass
+                except Exception as _exc:
+
+                    logger.debug("Excepción controlada en process_manager: %s", type(_exc).__name__)
 
     # Deduplicar estrictamente por nombre de ejecutable (o título real si es UWP)
     # manteniendo la ventana en primer plano o la que tenga el título más descriptivo
@@ -744,8 +760,9 @@ def close_running_app(pid: int, force: bool = False) -> Dict[str, Any]:
                 user32.GetWindowThreadProcessId(hwnd, ctypes.byref(w_pid))
                 if int(w_pid.value) == pid:
                     hwnds_to_close.append(int(hwnd))
-            except Exception:
-                pass
+            except Exception as _exc:
+
+                logger.debug("Excepción controlada en process_manager: %s", type(_exc).__name__)
             return True
 
         try:
@@ -756,8 +773,9 @@ def close_running_app(pid: int, force: bool = False) -> Dict[str, Any]:
         for hwnd in hwnds_to_close:
             try:
                 user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
-            except Exception:
-                pass
+            except Exception as _exc:
+
+                logger.debug("Excepción controlada en process_manager: %s", type(_exc).__name__)
 
         # Esperar brevemente a que el proceso termine por las buenas
         time.sleep(0.3)

@@ -503,9 +503,11 @@ class _PcNotificationOverlayState extends State<PcNotificationOverlay>
           }
 
           return Center(
-            child: Opacity(
-              opacity: combinedOpacity,
-              child: cardContent,
+            child: RepaintBoundary(
+              child: Opacity(
+                opacity: combinedOpacity,
+                child: cardContent,
+              ),
             ),
           );
         },
@@ -531,63 +533,66 @@ class _PcNotificationOverlayState extends State<PcNotificationOverlay>
             alignment: Alignment.topCenter,
             child: Padding(
               padding: const EdgeInsets.only(top: 10),
-              child: SlideTransition(
-                position: _activeSlideAnimation,
-                child: FadeTransition(
-                  opacity: _activeFadeAnimation,
-                  child: Transform.translate(
-                    offset: _dragOffset,
-                    child: Opacity(
-                      opacity: dragOpacity,
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onPanStart: _handlePanStart,
-                        onPanUpdate: (d) =>
-                            _handlePanUpdate(d, allowDown: false),
-                        onPanEnd: (d) => _handlePanEnd(
-                          d,
-                          containerWidth: bannerWidth,
-                          containerHeight: approxBannerHeight,
-                          allowDown: false,
-                        ),
-                        onPanCancel: _handlePanCancel,
-                        child: Material(
-                          color: Colors.transparent,
-                          child: Container(
-                            width: bannerWidth,
-                            constraints: const BoxConstraints(
-                              minHeight: 74,
-                              maxHeight: 122,
-                            ),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 12,
-                            ),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF11141C).withOpacity(0.96),
-                              borderRadius: BorderRadius.circular(18),
-                              border: Border.all(
-                                color:
-                                    const Color(0xFF6366F1).withOpacity(0.36),
-                                width: 1.1,
+              child: RepaintBoundary(
+                child: SlideTransition(
+                  position: _activeSlideAnimation,
+                  child: FadeTransition(
+                    opacity: _activeFadeAnimation,
+                    child: Transform.translate(
+                      offset: _dragOffset,
+                      child: Opacity(
+                        opacity: dragOpacity,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onPanStart: _handlePanStart,
+                          onPanUpdate: (d) =>
+                              _handlePanUpdate(d, allowDown: false),
+                          onPanEnd: (d) => _handlePanEnd(
+                            d,
+                            containerWidth: bannerWidth,
+                            containerHeight: approxBannerHeight,
+                            allowDown: false,
+                          ),
+                          onPanCancel: _handlePanCancel,
+                          child: Material(
+                            color: Colors.transparent,
+                            child: Container(
+                              width: bannerWidth,
+                              constraints: const BoxConstraints(
+                                minHeight: 74,
+                                maxHeight: 122,
                               ),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withOpacity(0.55),
-                                  blurRadius: 22,
-                                  spreadRadius: 1,
-                                  offset: const Offset(0, 8),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 12,
+                              ),
+                              decoration: BoxDecoration(
+                                color:
+                                    const Color(0xFF11141C).withOpacity(0.96),
+                                borderRadius: BorderRadius.circular(18),
+                                border: Border.all(
+                                  color: const Color(0xFF6366F1)
+                                      .withOpacity(0.36),
+                                  width: 1.1,
                                 ),
-                              ],
-                            ),
-                            child: AnimatedSwitcher(
-                              duration: const Duration(milliseconds: 220),
-                              switchInCurve: Curves.easeOutCubic,
-                              switchOutCurve: Curves.easeInCubic,
-                              child: _ActiveBannerContent(
-                                key: ValueKey<String>(event.id),
-                                event: event,
-                                pendingCount: _displayedPendingCount,
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.black.withOpacity(0.55),
+                                    blurRadius: 22,
+                                    spreadRadius: 1,
+                                    offset: const Offset(0, 8),
+                                  ),
+                                ],
+                              ),
+                              child: AnimatedSwitcher(
+                                duration: const Duration(milliseconds: 220),
+                                switchInCurve: Curves.easeOutCubic,
+                                switchOutCurve: Curves.easeInCubic,
+                                child: _ActiveBannerContent(
+                                  key: ValueKey<String>(event.id),
+                                  event: event,
+                                  pendingCount: _displayedPendingCount,
+                                ),
                               ),
                             ),
                           ),

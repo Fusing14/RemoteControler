@@ -281,8 +281,9 @@ def get_discord_stream_config() -> Dict[str, Any]:
             try:
                 norm_hk, _ = validate_and_parse_stream_hotkey(raw["stream_hotkey"])
                 cfg["stream_hotkey"] = norm_hk
-            except ValueError:
-                pass
+            except ValueError as _exc:
+
+                logger.debug("Excepción controlada en discord_rpc: %s", type(_exc).__name__)
         if raw.get("preferred_quality") in ALLOWED_STREAM_QUALITIES:
             cfg["preferred_quality"] = str(raw["preferred_quality"])
         fps_val = raw.get("preferred_fps")
@@ -434,12 +435,14 @@ def clear_discord_rpc_credentials() -> None:
             size = cfg_path.stat().st_size
             if size > 0:
                 cfg_path.write_bytes(b"\x00" * size)
-        except OSError:
-            pass
+        except OSError as _exc:
+
+            logger.debug("Excepción controlada en discord_rpc: %s", type(_exc).__name__)
         try:
             cfg_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        except OSError as _exc:
+
+            logger.debug("Excepción controlada en discord_rpc: %s", type(_exc).__name__)
 
 
 def is_discord_process_running() -> bool:
@@ -452,8 +455,9 @@ def is_discord_process_running() -> bool:
                     return True
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
                 continue
-    except Exception:
-        pass
+    except Exception as _exc:
+
+        logger.debug("Excepción controlada en discord_rpc: %s", type(_exc).__name__)
     return False
 
 
@@ -766,12 +770,14 @@ def _close_pipe_win32(handle: int, send_close_frame: bool = False) -> None:
         if send_close_frame:
             try:
                 _pipe_write_all_win32(handle, _pack_ipc_frame(IPC_OP_CLOSE, {}))
-            except Exception:
-                pass
+            except Exception as _exc:
+
+                logger.debug("Excepción controlada en discord_rpc: %s", type(_exc).__name__)
         try:
             ctypes.windll.kernel32.CloseHandle(wintypes.HANDLE(handle))
-        except Exception:
-            pass
+        except Exception as _exc:
+
+            logger.debug("Excepción controlada en discord_rpc: %s", type(_exc).__name__)
 
 
 def _oauth2_token_request(form_fields: Dict[str, str], timeout_seconds: float = 10.0) -> Dict[str, Any]:
@@ -1498,8 +1504,9 @@ def _find_discord_window_hwnd() -> Optional[int]:
                 if length > 0:
                     found_hwnd.append(int(hwnd))
                     return False
-        except Exception:
-            pass
+        except Exception as _exc:
+
+            logger.debug("Excepción controlada en discord_rpc: %s", type(_exc).__name__)
         return True
 
     try:
@@ -1675,8 +1682,9 @@ def list_streamable_windows(
                     "title": title[:80],
                     "process_name": proc_name or f"PID {pid}",
                 })
-            except Exception:
-                pass
+            except Exception as _exc:
+
+                logger.debug("Excepción controlada en discord_rpc: %s", type(_exc).__name__)
             return True
 
         user32.EnumWindows(WNDENUMPROC(_enum_cb), 0)
@@ -1709,8 +1717,9 @@ def _bring_window_to_foreground_win32(hwnd: int) -> bool:
         user32.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
         user32.AllowSetForegroundWindow.restype = wintypes.BOOL
         user32.AllowSetForegroundWindow(ASFW_ANY)
-    except Exception:
-        pass
+    except Exception as _exc:
+
+        logger.debug("Excepción controlada en discord_rpc: %s", type(_exc).__name__)
 
     user32.IsIconic.argtypes = [wintypes.HWND]
     user32.IsIconic.restype = wintypes.BOOL
@@ -1721,16 +1730,18 @@ def _bring_window_to_foreground_win32(hwnd: int) -> bool:
     try:
         user32.BringWindowToTop.argtypes = [wintypes.HWND]
         user32.BringWindowToTop.restype = wintypes.BOOL
-    except Exception:
-        pass
+    except Exception as _exc:
+
+        logger.debug("Excepción controlada en discord_rpc: %s", type(_exc).__name__)
 
     try:
         if user32.IsIconic(hwnd):
             user32.ShowWindow(hwnd, SW_RESTORE)
         try:
             user32.BringWindowToTop(hwnd)
-        except Exception:
-            pass
+        except Exception as _exc:
+
+            logger.debug("Excepción controlada en discord_rpc: %s", type(_exc).__name__)
         return bool(user32.SetForegroundWindow(hwnd))
     except Exception:
         return False
@@ -1881,8 +1892,9 @@ def _send_discord_fallback_hotkey(vk_codes: Tuple[int, ...]) -> None:
             time.sleep(0.04)
             try:
                 user32.SetForegroundWindow(prev_hwnd)
-            except Exception:
-                pass
+            except Exception as _exc:
+
+                logger.debug("Excepción controlada en discord_rpc: %s", type(_exc).__name__)
 
 
 def get_discord_status() -> Dict[str, Any]:

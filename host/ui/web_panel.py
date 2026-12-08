@@ -30,7 +30,7 @@ import time
 from collections import deque
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
@@ -94,6 +94,7 @@ logger = logging.getLogger("RemoteControler.WebPanel")
 
 HOST_VERSION = "2.0.0"
 DEFAULT_WEB_PANEL_PORT = 8765
+MAX_PANEL_BODY_SIZE = 65536
 SESSION_COOKIE_NAME = "sd_panel_session"
 WEB_ASSETS_DIR = Path(__file__).resolve().parent / "web"
 ALLOWED_STATIC_FILES = frozenset({"styles.css", "app.js"})
@@ -811,14 +812,45 @@ def create_web_panel_app(
                 content={"error": "Forbidden Host", "detail": "Cabecera Host no autorizada."},
             )
 
-        # 3. Protección anti-CSRF adicional en peticiones mutadoras
+        # 2b. Protección anti-DoS de cuerpo HTTP (> 64 KB)
+        content_length = request.headers.get("content-length")
+        if content_length:
+            try:
+                if int(content_length) > MAX_PANEL_BODY_SIZE:
+                    return JSONResponse(
+                        status_code=getattr(status, "HTTP_413_CONTENT_TOO_LARGE", 413),
+                        content={"error": "Payload Too Large", "detail": "Cuerpo de petición excede el límite de 64 KB."},
+                    )
+            except ValueError:
+                return JSONResponse(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    content={"error": "Bad Request", "detail": "Cabecera Content-Length inválida."},
+                )
+
+        # 3. Protección anti-CSRF estricta en peticiones mutadoras (Origin, Sec-Fetch-Site y Referer)
         if request.method.upper() in ("POST", "PUT", "PATCH", "DELETE"):
+            sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+            if sec_fetch_site == "cross-site":
+                return JSONResponse(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    content={"error": "Forbidden Origin", "detail": "Petición cross-site bloqueada."},
+                )
             origin = (request.headers.get("origin") or "").strip().lower()
             if origin and origin not in allowed_origins:
                 return JSONResponse(
                     status_code=status.HTTP_403_FORBIDDEN,
                     content={"error": "Forbidden Origin", "detail": "Origen no autorizado."},
                 )
+            if not origin:
+                referer = (request.headers.get("referer") or "").strip()
+                if referer:
+                    parsed_ref = urlparse(referer)
+                    ref_origin = f"{parsed_ref.scheme.lower()}://{parsed_ref.netloc.lower()}"
+                    if ref_origin not in allowed_origins:
+                        return JSONResponse(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            content={"error": "Forbidden Referer", "detail": "Referer no autorizado."},
+                        )
 
         response = await call_next(request)
         response.headers["Content-Security-Policy"] = _CSP_HEADER
@@ -846,8 +878,8 @@ def create_web_panel_app(
             return HTMLResponse(
                 status_code=status.HTTP_403_FORBIDDEN,
                 content=(
-                    "<!doctype html><html lang='es'><body style='background:#090a0f;color:#f8fafc;"
-                    "font-family:Segoe UI,sans-serif;padding:40px'><h2>Token inválido</h2>"
+                    "<!doctype html><html lang='es'><head><meta charset='utf-8'>"
+                    "<title>Token inválido</title></head><body><h2>Token inválido</h2>"
                     "<p>Abre el Panel Web desde el icono de SecureDeck en la bandeja del sistema.</p>"
                     "</body></html>"
                 ),
@@ -857,8 +889,8 @@ def create_web_panel_app(
             return HTMLResponse(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 content=(
-                    "<!doctype html><html lang='es'><body style='background:#090a0f;color:#f8fafc;"
-                    "font-family:Segoe UI,sans-serif;padding:40px'><h2>Sesión requerida</h2>"
+                    "<!doctype html><html lang='es'><head><meta charset='utf-8'>"
+                    "<title>Sesión requerida</title></head><body><h2>Sesión requerida</h2>"
                     "<p>Abre el Panel Web desde el icono de SecureDeck en la bandeja del sistema.</p>"
                     "</body></html>"
                 ),

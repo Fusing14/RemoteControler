@@ -154,8 +154,9 @@ def set_windows_auto_start(enabled: bool) -> bool:
                 try:
                     winreg.DeleteValue(key, REG_APP_NAME)
                     logger.info("Auto-arranque en Windows eliminado.")
-                except FileNotFoundError:
-                    pass
+                except FileNotFoundError as _exc:
+
+                    logger.debug("Excepción controlada en host_config: %s", type(_exc).__name__)
         return True
     except Exception as e:
         logger.error("Error modificando clave Run del Registro: %s", e)

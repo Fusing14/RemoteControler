@@ -95,8 +95,9 @@ class CameraManager:
                 if self._cap is not None:
                     try:
                         self._cap.release()
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+
+                        logger.debug("Excepción controlada en camera: %s", type(_exc).__name__)
 
                 api_preference = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
                 self._cap = cv2.VideoCapture(camera_index, api_preference)

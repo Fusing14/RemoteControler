@@ -297,8 +297,9 @@ def _get_wifi_ssid() -> Optional[str]:
                     ssid = parts[1].strip()
                     if ssid:
                         return ssid
-    except Exception:
-        pass
+    except Exception as _exc:
+
+        logger.debug("Excepción controlada en quick_settings: %s", type(_exc).__name__)
     return None
 
 
@@ -499,8 +500,9 @@ def _get_audio_summary() -> Dict[str, Any]:
             if isinstance(master_vol, (int, float)):
                 volume_percent = max(0, min(100, int(round(float(master_vol) * 100.0))))
             volume_muted = bool(mixer.get("master_muted", False))
-    except Exception:
-        pass
+    except Exception as _exc:
+
+        logger.debug("Excepción controlada en quick_settings: %s", type(_exc).__name__)
 
     if sys.platform == "win32":
         try:
@@ -509,8 +511,9 @@ def _get_audio_summary() -> Dict[str, Any]:
             friendly = getattr(speakers, "FriendlyName", None)
             if isinstance(friendly, str) and friendly.strip():
                 output_device = friendly.strip()
-        except Exception:
-            pass
+        except Exception as _exc:
+
+            logger.debug("Excepción controlada en quick_settings: %s", type(_exc).__name__)
 
     return {
         "volume_percent": volume_percent,

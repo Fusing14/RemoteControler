@@ -49,8 +49,9 @@ def close_thread_mss() -> None:
     if sct is not None:
         try:
             sct.close()
-        except Exception:
-            pass
+        except Exception as _exc:
+
+            logger.debug("Excepción controlada en screen: %s", type(_exc).__name__)
         _thread_local_mss.sct = None
 
 

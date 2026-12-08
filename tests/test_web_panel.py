@@ -326,3 +326,31 @@ def test_server_retry_reports_tailscale_waiting_without_crashing_panel(isolated_
         assert body["tailscale"]["connected"] is False
 
     controller.stop_server()
+
+
+def test_web_panel_blocks_cross_site_fetch_foreign_referer_oversize_and_inline_styles(isolated_panel_env):
+    """Bloquea Sec-Fetch-Site cross-site, Referer externo, cuerpos >64KB y evita estilos inline en 401/403."""
+    client: TestClient = isolated_panel_env["client"]
+    token: str = isolated_panel_env["token"]
+
+    # Páginas 401/403 deben cumplir estrictamente CSP (sin atributos style inline)
+    unauth_root = client.get("/")
+    assert unauth_root.status_code == 401
+    assert "style=" not in unauth_root.text
+    bad_tok = client.get("/?token=invalid_token_xyz")
+    assert bad_tok.status_code == 403
+    assert "style=" not in bad_tok.text
+
+    _authenticate_client(client, token)
+
+    # Sec-Fetch-Site: cross-site en mutación -> 403
+    r_sfs = client.post("/api/server/retry", headers={"Sec-Fetch-Site": "cross-site"})
+    assert r_sfs.status_code == 403
+
+    # Referer externo sin Origin -> 403
+    r_ref = client.post("/api/server/retry", headers={"Referer": "https://evil.example/csrf.html"})
+    assert r_ref.status_code == 403
+
+    # Content-Length > 64 KB -> 413
+    r_big = client.post("/api/config", content=b"{}", headers={"Content-Length": "70000"})
+    assert r_big.status_code == 413

@@ -14,13 +14,13 @@ import qrcode
 if sys.platform == "win32":
     try:
         sys.stdout.reconfigure(encoding="utf-8")
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger("RemoteControler.Main").debug("No se pudo reconfigurar stdout UTF-8: %s", type(exc).__name__)
     try:
         from host.engine.handlers.mouse import make_process_dpi_aware
         make_process_dpi_aware()
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger("RemoteControler.Main").debug("No se pudo activar DPI awareness: %s", type(exc).__name__)
 
 from host.core.storage.device_store import TrustedDeviceStore
 from host.core.storage.pairing import PairingManager

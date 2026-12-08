@@ -52,8 +52,9 @@ def _read_cpu_temperature() -> Optional[float]:
                         val = getattr(entries[0], "current", None)
                         if val is not None and val > 0:
                             return round(float(val), 1)
-    except Exception:
-        pass
+    except Exception as _exc:
+
+        logger.debug("Excepción controlada en system_monitor: %s", type(_exc).__name__)
     return None
 
 
@@ -163,8 +164,9 @@ def _probe_windows_generic_gpu() -> Dict[str, Any]:
                 )
                 if res_name.returncode == 0 and res_name.stdout.strip():
                     probed_name = res_name.stdout.strip().splitlines()[0].strip()
-            except Exception:
-                pass
+            except Exception as _exc:
+
+                logger.debug("Excepción controlada en system_monitor: %s", type(_exc).__name__)
 
         try:
             res_usage = subprocess.run(
@@ -184,10 +186,12 @@ def _probe_windows_generic_gpu() -> Dict[str, Any]:
                 raw_val = res_usage.stdout.strip().replace(",", ".")
                 val = max(0.0, min(100.0, float(raw_val)))
                 probed_usage = round(val, 1)
-        except Exception:
-            pass
-    except Exception:
-        pass
+        except Exception as _exc:
+
+            logger.debug("Excepción controlada en system_monitor: %s", type(_exc).__name__)
+    except Exception as _exc:
+
+        logger.debug("Excepción controlada en system_monitor: %s", type(_exc).__name__)
 
     with _gpu_lock:
         if probed_name is not None:
@@ -272,8 +276,9 @@ def get_system_stats() -> Dict[str, Any]:
         freq = psutil.cpu_freq()
         if freq and freq.current:
             cpu_freq_mhz = round(float(freq.current), 0)
-    except Exception:
-        pass
+    except Exception as _exc:
+
+        logger.debug("Excepción controlada en system_monitor: %s", type(_exc).__name__)
 
     cpu_cores_logical = psutil.cpu_count(logical=True) or 1
     cpu_cores_physical = psutil.cpu_count(logical=False) or cpu_cores_logical

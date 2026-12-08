@@ -104,7 +104,7 @@ class _QuickSettingsScreenState extends State<QuickSettingsScreen> {
 
     // Seguridad explícita al apagar el Wi-Fi del PC
     if (setting == 'wifi' && !nextEnabled) {
-      final confirm = await showDialog<bool>(
+      final confirm = await showSmoothDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
           backgroundColor: const Color(0xFF161A23),

@@ -530,10 +530,61 @@ def test_log_redaction_covers_spotify_discord_and_private_keys():
 
     raw_line = (
         'discord_token="secret_disc_1" spotify_token="secret_sp_2" '
-        "Authorization: Bearer tok_live_999"
+        "unlock_pin=998877 sd_panel_session=sess_secret_xyz "
+        "Authorization: Bearer tok_live_999\n"
+        "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQE\n-----END PRIVATE KEY-----"
     )
     redacted_line = redact_sensitive_text(raw_line)
     assert "secret_disc_1" not in redacted_line
     assert "secret_sp_2" not in redacted_line
+    assert "998877" not in redacted_line
+    assert "sess_secret_xyz" not in redacted_line
     assert "tok_live_999" not in redacted_line
+    assert "MIIEvQIBADANBgkqhkiG9w0BAQE" not in redacted_line
     assert "***REDACTED***" in redacted_line
+    assert "***REDACTED_PRIVATE_KEY***" in redacted_line
+
+
+def test_audit_logger_thread_safe_hmac_chain_under_concurrency(tmp_path: Path):
+    """Múltiples hilos escribiendo en paralelo preservan intacta la cadena HMAC-SHA256."""
+    import threading
+    from host.core.audit.logger import AuditLogger, verify_audit_log_integrity
+
+    audit = AuditLogger(audit_dir=tmp_path)
+    errors = []
+
+    def _worker(worker_id: int) -> None:
+        try:
+            for idx in range(10):
+                audit.log_event(
+                    event_type="CONCURRENT_TEST",
+                    result_status="SUCCESS",
+                    device_id=f"dev_{worker_id}",
+                    command_id="MEDIA",
+                    details={"seq": idx, "unlock_pin": "123456"},
+                )
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_worker, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+
+    assert not errors
+    ok, msg = verify_audit_log_integrity(audit.log_path, audit.get_hmac_key())
+    assert ok, msg
+    assert "40 registros" in msg
+    assert "123456" not in audit.log_path.read_text(encoding="utf-8")
+
+
+def test_updater_redirect_handler_blocks_untrusted_host():
+    """El manejador de redirecciones del Host bloquea saltos 3xx fuera de GitHub HTTPS."""
+    import urllib.request
+    from host.core.updater import _ZeroTrustGitHubRedirectHandler
+
+    handler = _ZeroTrustGitHubRedirectHandler()
+    req = urllib.request.Request("https://github.com/Fusing14/RemoteControler/archive/refs/heads/main.zip")
+    with pytest.raises(UpdateSecurityError):
+        handler.redirect_request(req, None, 302, "Found", {}, "https://evil.attacker.invalid/malware.zip")

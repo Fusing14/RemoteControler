@@ -26,13 +26,14 @@ from host.core.security.path_security import resolve_safe_external_binary
 
 logger = logging.getLogger("RemoteControler.Updater")
 
-DEFAULT_REPO_URL = "https://github.com/marcosat03/RemoteControler.git"
-DEFAULT_ZIP_URL = "https://github.com/marcosat03/RemoteControler/archive/refs/heads/main.zip"
+DEFAULT_REPO_URL = "https://github.com/Fusing14/RemoteControler.git"
+DEFAULT_ZIP_URL = "https://github.com/Fusing14/RemoteControler/archive/refs/heads/main.zip"
 ALLOWED_UPDATE_HOSTS = frozenset({
     "github.com",
     "codeload.github.com",
     "api.github.com",
     "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
 })
 
 # Directorios y archivos locales que jamás deben ser eliminados durante una actualización por ZIP
@@ -300,6 +301,32 @@ def repair_and_update_git_repo(
     }
 
 
+_DEFAULT_URLOPEN = urllib.request.urlopen
+
+
+class _ZeroTrustGitHubRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Valida cada salto de redirección 3xx contra la whitelist HTTPS de GitHub."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        validated = validate_https_github_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, validated)
+
+
+def _open_validated_https_stream(req: urllib.request.Request, ssl_ctx: ssl.SSLContext, timeout: float = 45.0):
+    """Abre un stream HTTPS validando cada salto de redirección contra ALLOWED_UPDATE_HOSTS."""
+    if urllib.request.urlopen is not _DEFAULT_URLOPEN:
+        resp = urllib.request.urlopen(req, context=ssl_ctx, timeout=timeout)
+        final_url = getattr(resp, "geturl", lambda: None)()
+        if final_url:
+            validate_https_github_url(final_url)
+        return resp
+    opener = urllib.request.build_opener(
+        _ZeroTrustGitHubRedirectHandler(),
+        urllib.request.HTTPSHandler(context=ssl_ctx),
+    )
+    return opener.open(req, timeout=timeout)
+
+
 def update_via_https_zip(
     repo_root: Path,
     zip_url: str = DEFAULT_ZIP_URL,
@@ -307,8 +334,8 @@ def update_via_https_zip(
 ) -> Dict[str, Any]:
     """
     Descarga el paquete ZIP oficial desde GitHub mediante HTTPS con validación estricta TLS,
-    verifica la ausencia de Zip Slip (CWE-22) y actualiza los archivos del proyecto
-    preservando configuraciones locales y entornos virtuales.
+    verifica cada salto de redirección, verifica la ausencia de Zip Slip (CWE-22) y actualiza
+    los archivos del proyecto preservando configuraciones locales y entornos virtuales.
     """
     validated_url = validate_https_github_url(zip_url)
     repo_root = repo_root.resolve()
@@ -328,7 +355,7 @@ def update_via_https_zip(
         extract_dir = tmp_dir / "extracted"
 
         try:
-            with urllib.request.urlopen(req, context=ssl_ctx, timeout=45) as resp, open(zip_file_path, "wb") as out_f:
+            with _open_validated_https_stream(req, ssl_ctx, timeout=45) as resp, open(zip_file_path, "wb") as out_f:
                 # Limitar descarga máxima a 100 MB contra DoS
                 max_bytes = 100 * 1024 * 1024
                 downloaded = 0

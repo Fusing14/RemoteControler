@@ -180,8 +180,9 @@ def clear_unlock_pin() -> None:
             size = path.stat().st_size
             if size > 0:
                 path.write_bytes(b"\x00" * size)
-        except Exception:
-            pass
+        except Exception as _exc:
+
+            logger.debug("Excepción controlada en unlock: %s", type(_exc).__name__)
         path.unlink(missing_ok=True)
         logger.info("PIN de desbloqueo eliminado.")
 
@@ -325,8 +326,9 @@ def is_workstation_locked() -> bool:
                     return False
         finally:
             user32.CloseDesktop(h_desk)
-    except Exception:
-        pass
+    except Exception as _exc:
+
+        logger.debug("Excepción controlada en unlock: %s", type(_exc).__name__)
 
     return False
 
@@ -422,8 +424,9 @@ def _inject_win32_unlock_sequence(credential_to_inject: str) -> Dict[str, Any]:
         tscon_bin = resolve_system_binary("tscon.exe")
         if os.path.exists(tscon_bin):
             subprocess.run([tscon_bin, str(session_id), "/dest:console"], capture_output=True, timeout=3)
-    except Exception:
-        pass
+    except Exception as _exc:
+
+        logger.debug("Excepción controlada en unlock: %s", type(_exc).__name__)
 
     # Paso 2: Acoplar el hilo actual al escritorio seguro activo (OpenInputDesktop / Winlogon)
     h_desk = None
@@ -505,8 +508,9 @@ def _inject_win32_unlock_sequence(credential_to_inject: str) -> Dict[str, Any]:
         if h_desk:
             try:
                 user32.CloseDesktop(h_desk)
-            except Exception:
-                pass
+            except Exception as _exc:
+
+                logger.debug("Excepción controlada en unlock: %s", type(_exc).__name__)
 
     # Paso 5: Verificación post-inyección tras 1.5s
     time.sleep(1.5)

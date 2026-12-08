@@ -184,3 +184,40 @@ class SmoothStateSwitcher extends StatelessWidget {
     );
   }
 }
+
+/// Diálogo modal con transición suave (fundido + escala sutil 0.95 → 1.0)
+/// que elimina los saltos bruscos de `showDialog` y respeta la reducción de movimiento.
+Future<T?> showSmoothDialog<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  bool barrierDismissible = true,
+  Color barrierColor = const Color(0x99000000),
+}) {
+  final reduced = AppMotion.isReducedMotion(context);
+  return showGeneralDialog<T>(
+    context: context,
+    barrierDismissible: barrierDismissible,
+    barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+    barrierColor: barrierColor,
+    transitionDuration: reduced
+        ? Duration.zero
+        : const Duration(milliseconds: 220),
+    pageBuilder: (dialogCtx, animation, secondaryAnimation) =>
+        builder(dialogCtx),
+    transitionBuilder: (dialogCtx, animation, secondaryAnimation, child) {
+      if (reduced) return child;
+      final curved = CurvedAnimation(
+        parent: animation,
+        curve: AppMotion.standardCurve,
+        reverseCurve: AppMotion.smoothCurve,
+      );
+      return FadeTransition(
+        opacity: curved,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.95, end: 1.0).animate(curved),
+          child: child,
+        ),
+      );
+    },
+  );
+}

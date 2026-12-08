@@ -89,7 +89,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
 
   void _showManualEntryDialog() {
     final textController = TextEditingController();
-    showDialog(
+    showSmoothDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF1E2230),
@@ -133,8 +133,8 @@ class _ScannerScreenState extends State<ScannerScreen> {
               backgroundColor: const Color(0xFF6366F1),
             ),
             onPressed: () async {
-              Navigator.pop(ctx);
               final input = textController.text.trim();
+              Navigator.pop(ctx);
               if (input.isNotEmpty) {
                 _handleBarcodeDetected(
                   BarcodeCapture(barcodes: [Barcode(rawValue: input)]),

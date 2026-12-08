@@ -73,8 +73,9 @@ def make_process_dpi_aware() -> bool:
         if res:
             _DPI_AWARE_CONFIGURED = True
             return True
-    except Exception:
-        pass
+    except Exception as _exc:
+
+        logger.debug("Excepción controlada en mouse: %s", type(_exc).__name__)
 
     try:
         # Windows 8.1 / Windows 10: PROCESS_PER_MONITOR_DPI_AWARE = 2
@@ -83,8 +84,9 @@ def make_process_dpi_aware() -> bool:
         if res == 0:
             _DPI_AWARE_CONFIGURED = True
             return True
-    except Exception:
-        pass
+    except Exception as _exc:
+
+        logger.debug("Excepción controlada en mouse: %s", type(_exc).__name__)
 
     try:
         # Fallback Windows Vista / 7
@@ -93,8 +95,9 @@ def make_process_dpi_aware() -> bool:
         if res:
             _DPI_AWARE_CONFIGURED = True
             return True
-    except Exception:
-        pass
+    except Exception as _exc:
+
+        logger.debug("Excepción controlada en mouse: %s", type(_exc).__name__)
 
     _DPI_AWARE_CONFIGURED = True
     return False

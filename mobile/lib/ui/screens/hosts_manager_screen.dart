@@ -86,7 +86,7 @@ class _HostsManagerScreenState extends State<HostsManagerScreen> {
     final ctrl = TextEditingController(text: host.customName);
     String? newName;
     try {
-      newName = await showDialog<String>(
+      newName = await showSmoothDialog<String>(
         context: context,
         builder: (ctx) => AlertDialog(
           backgroundColor: const Color(0xFF161A23),
@@ -132,7 +132,7 @@ class _HostsManagerScreenState extends State<HostsManagerScreen> {
   }
 
   Future<void> _deleteHost(SavedHost host) async {
-    final confirm = await showDialog<bool>(
+    final confirm = await showSmoothDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF161A23),

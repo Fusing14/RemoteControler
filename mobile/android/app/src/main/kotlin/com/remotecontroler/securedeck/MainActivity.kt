@@ -1,6 +1,7 @@
 package com.remotecontroler.securedeck
 
 import android.Manifest
+import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioFormat
@@ -127,12 +128,22 @@ class MainActivity : FlutterActivity() {
 
                         val installIntent = Intent(Intent.ACTION_VIEW).apply {
                             setDataAndType(contentUri, "application/vnd.android.package-archive")
+                            clipData = ClipData.newRawUri("SecureDeck APK", contentUri)
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
                         }
                         startActivity(installIntent)
                         result.success("INSTALL_STARTED")
+                    } catch (se: SecurityException) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                            !packageManager.canRequestPackageInstalls()
+                        ) {
+                            openUnknownAppSourcesSettings()
+                            result.success("PERMISSION_REQUIRED")
+                        } else {
+                            result.error("PERMISSION_DENIED", "Permiso denegado al abrir el instalador: ${se.message}", null)
+                        }
                     } catch (e: Exception) {
                         result.error("INSTALL_ERROR", "Error al abrir el instalador: ${e.message}", null)
                     }
