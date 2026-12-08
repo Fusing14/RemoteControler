@@ -1,0 +1,14 @@
+# Android signing & keystore files (NEVER commit secrets or signing keys)
+*.jks
+*.keystore
+*.p12
+*.pfx
+key.properties
+android/key.properties
+android/app/*.jks
+android/app/*.keystore
+
+# Local Android / Flutter build configuration
+android/local.properties
+.dart_tool/
+build/
