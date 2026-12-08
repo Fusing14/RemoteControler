@@ -786,3 +786,30 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
   - Blindaje adicional de exclusiones Git en `mobile/.gitignore` (`*.jks`, `*.keystore`, `*.p12`, `*.pfx`, `key.properties`, `android/key.properties`) reforzando `.gitignore` raíz (commit `725079d`).
   - Almacenamiento del keystore `v2` exclusivamente fuera del repositorio con ACLs NTFS restringidas al usuario propietario, eliminación de la copia local obsoleta `v1` y gestión de credenciales únicamente vía GitHub Actions Secrets (cero secretos en el repositorio).
   - **Nota de migración Android:** Los dispositivos con una APK firmada con el certificado `v1` requieren una única desinstalación limpia antes de instalar la primera Release firmada con `v2`; las actualizaciones OTA posteriores con `v2` continúan siendo transparentes.
+
+
+---
+
+## 27. Botones de Autorización OAuth (Discord y Spotify) en el Panel Web Local
+
+### 27.1 Cambios Implementados
+1. **Endpoints Zero-Trust de Autorización en Segundo Plano (`host/ui/web_panel.py`):**
+   - Añadido `POST /api/discord/authorize` (`HostServerController.authorize_discord` ejecutado mediante `asyncio.to_thread`): reutiliza directamente `authorize_discord_rpc()` con las credenciales cifradas en Windows DPAPI, verifica que Discord Desktop esté en ejecución, protege frente a ejecuciones concurrentes con `_discord_auth_lock`, registra auditoría `DISCORD_OAUTH_AUTHORIZED` sin tokens ni secretos y devuelve estado descriptivo (`ok`, `authorized`, `discord_running`, `username`, `message`).
+   - Añadido `POST /api/spotify/authorize` (`HostServerController.authorize_spotify` ejecutado mediante `asyncio.to_thread`): reutiliza directamente `authorize_spotify_oauth2(..., open_browser=True)` abriendo el flujo oficial de Spotify y esperando el callback en `http://127.0.0.1:8888/callback` sin congelar el event loop del Panel Web, con candado `_spotify_auth_lock`, auditoría `SPOTIFY_OAUTH_AUTHORIZED` sin secretos y errores legibles si faltan Client ID / Client Secret.
+   - Protegidos automáticamente por el middleware Zero-Trust existente (loopback `127.0.0.1`, cookie `HttpOnly; SameSite=Strict`, validación estricta `Host`, `Origin`, `Referer` y `Sec-Fetch-Site: cross-site`).
+   - Añadido indicador booleano `oauth_authorized` (sin secretos) en `/api/status` para Discord y Spotify.
+2. **Interfaz Web Local (`host/ui/web/index.html`, `host/ui/web/app.js`, `host/ui/web/styles.css`):**
+   - Añadidas barras de estado OAuth2 y botones **"Autorizar / Conectar Discord"** (`#btnAuthorizeDiscord`) y **"Autorizar / Conectar Spotify"** (`#btnAuthorizeSpotify`) dentro de las tarjetas de **Discord** y **Spotify** en la pestaña **Configuración**.
+   - Estado de carga visual con spinner CSS (`.btn-loading`, compatible con CSP `style-src 'self'` y `prefers-reduced-motion`), feedback inmediato mediante toast y refresco automático de `/api/config` y `/api/status` al finalizar.
+
+### 27.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
+- **Tests añadidos:**
+  - [test_web_panel.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_web_panel.py) (**+1 suite integral** `test_discord_and_spotify_authorize_endpoints_zero_trust_and_flows` y cobertura en `test_unauthenticated_requests_rejected_401`): verifica rechazo `401` sin sesión, bloqueo `403` ante `Sec-Fetch-Site: cross-site`, `Origin`/`Referer`/`Host` externos, validación de credenciales faltantes y Discord cerrado, invocación mockeada de `authorize_discord_rpc` / `authorize_spotify_oauth2` con `open_browser=True`, manejo de `DiscordRpcError`/`SpotifyControllerError` y cero fuga de secretos en respuestas y logs.
+- **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
+  - `py_compile` + auditoría AST Zero-Trust + comprobación sin estilos inline en `index.html`: **76/76 Python OK, 0 violaciones**.
+  - `node --check host/ui/web/app.js`: **OK**.
+  - `pytest tests -v`: **217/217 passed**.
+  - Modificaciones realizadas durante la Vuelta 1: **0 líneas**.
+- **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
+  - Re-ejecución íntegra idéntica: `py_compile` + auditoría AST (**76/76 OK, 0 violaciones**), `node --check host/ui/web/app.js` (**OK**) y `pytest tests -v` (**217/217 passed**).
+  - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.

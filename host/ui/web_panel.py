@@ -17,6 +17,7 @@ Arquitectura de seguridad estricta:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hmac
 import io
@@ -59,6 +60,8 @@ from host.engine.handlers.audio_stream import release_audio_stream
 from host.engine.handlers.discord_rpc import (
     DEFAULT_STREAM_HOTKEY,
     DISCORD_DEFAULT_REDIRECT_URI,
+    DiscordRpcError,
+    authorize_discord_rpc,
     clear_discord_rpc_credentials,
     get_discord_rpc_credentials,
     get_discord_stream_config,
@@ -69,6 +72,8 @@ from host.engine.handlers.discord_rpc import (
 )
 from host.engine.handlers.spotify_controller import (
     SPOTIFY_DEFAULT_REDIRECT_URI,
+    SpotifyControllerError,
+    authorize_spotify_oauth2,
     clear_spotify_credentials,
     get_spotify_credentials,
     has_spotify_credentials,
@@ -231,6 +236,8 @@ class HostServerController:
         self.server_port = int(self.config.get("port", 8443))
 
         self._lock = threading.RLock()
+        self._discord_auth_lock = threading.Lock()
+        self._spotify_auth_lock = threading.Lock()
         self._uvicorn_server: Optional[uvicorn.Server] = None
         self._server_thread: Optional[threading.Thread] = None
         self._tls_key_path: Optional[Path] = None
@@ -442,9 +449,13 @@ class HostServerController:
             status_label = "Servidor Detenido"
 
         stream_cfg = get_discord_stream_config()
+        discord_creds = get_discord_rpc_credentials()
         discord_configured = has_discord_rpc_credentials()
+        discord_oauth = bool(discord_creds and discord_creds.get("access_token"))
         discord_running = is_discord_process_running()
+        spotify_creds = get_spotify_credentials()
         spotify_configured = has_spotify_credentials()
+        spotify_oauth = bool(spotify_creds and spotify_creds.get("access_token"))
         spotify_running = is_spotify_process_running()
 
         return {
@@ -473,6 +484,7 @@ class HostServerController:
             "discord": {
                 "running": discord_running,
                 "rpc_configured": discord_configured,
+                "oauth_authorized": discord_oauth,
                 "mode": "rpc_oauth" if discord_configured else "basic_fallback",
                 "stream_hotkey": stream_cfg.get("stream_hotkey", DEFAULT_STREAM_HOTKEY),
                 "preferred_quality": stream_cfg.get("preferred_quality", "1080p"),
@@ -482,6 +494,7 @@ class HostServerController:
             "spotify": {
                 "running": spotify_running,
                 "api_configured": spotify_configured,
+                "oauth_authorized": spotify_oauth,
             },
             "permissions": {
                 "is_admin": is_elevated_admin(),
@@ -691,6 +704,170 @@ class HostServerController:
             "restarted_server": restart_needed,
             "config": self.get_safe_config(),
         }
+
+    def authorize_discord(self) -> Dict[str, Any]:
+        """
+        Ejecuta el flujo de autorización RPC / OAuth2 de Discord usando las credenciales
+        cifradas en DPAPI. Pensado para ejecutarse en hilo secundario (`asyncio.to_thread`)
+        y nunca devolver tokens ni secretos.
+        """
+        if not self._discord_auth_lock.acquire(blocking=False):
+            return {
+                "ok": False,
+                "authorized": False,
+                "in_progress": True,
+                "discord_running": is_discord_process_running(),
+                "message": "Ya hay una autorización de Discord en curso. Acepta la solicitud en la ventana de Discord Desktop.",
+            }
+        try:
+            creds = get_discord_rpc_credentials() or {}
+            client_id = str(creds.get("client_id") or "").strip()
+            client_secret = str(creds.get("client_secret") or "").strip()
+            redirect_uri = str(creds.get("redirect_uri") or DISCORD_DEFAULT_REDIRECT_URI).strip()
+
+            if not client_id or not client_secret:
+                return {
+                    "ok": False,
+                    "authorized": False,
+                    "discord_running": is_discord_process_running(),
+                    "message": "Faltan Client ID o Client Secret de Discord. Guárdalos primero en la configuración y vuelve a intentarlo.",
+                }
+
+            if not is_discord_process_running():
+                return {
+                    "ok": False,
+                    "authorized": False,
+                    "discord_running": False,
+                    "message": "Discord debe estar abierto en el PC para solicitar el permiso RPC. Abre Discord Desktop y vuelve a intentarlo.",
+                }
+
+            res = authorize_discord_rpc(
+                client_id=client_id,
+                client_secret=client_secret,
+                redirect_uri=redirect_uri,
+                timeout_seconds=45.0,
+            )
+            username = str((res or {}).get("username") or "Usuario")
+            self.audit_logger.log_event(
+                event_type="DISCORD_OAUTH_AUTHORIZED",
+                result_status="AUTHORIZED",
+                details={"source": "local_web_panel"},
+            )
+            return {
+                "ok": True,
+                "authorized": True,
+                "discord_running": True,
+                "username": username,
+                "message": (
+                    f"Discord autorizado y conectado como {username}. "
+                    "Permiso aceptado en la ventana de Discord y tokens cifrados en DPAPI."
+                ),
+            }
+        except (DiscordRpcError, ValueError) as exc:
+            safe_msg = redact_sensitive_text(str(exc))
+            logger.warning("Autorización Discord RPC no completada: %s", safe_msg)
+            self.audit_logger.log_event(
+                event_type="DISCORD_OAUTH_AUTHORIZED",
+                result_status="FAILED",
+                details={"source": "local_web_panel", "reason": type(exc).__name__},
+            )
+            return {
+                "ok": False,
+                "authorized": False,
+                "discord_running": is_discord_process_running(),
+                "message": f"{safe_msg} Asegúrate de tener Discord abierto y aceptar el permiso en la ventana de Discord.",
+            }
+        except Exception as exc:
+            logger.error("Error inesperado autorizando Discord RPC: %s", redact_sensitive_text(str(exc)))
+            self.audit_logger.log_event(
+                event_type="DISCORD_OAUTH_AUTHORIZED",
+                result_status="ERROR",
+                details={"source": "local_web_panel", "reason": type(exc).__name__},
+            )
+            return {
+                "ok": False,
+                "authorized": False,
+                "discord_running": is_discord_process_running(),
+                "message": "No se pudo completar la autorización de Discord RPC. Verifica que Discord esté abierto y tus credenciales.",
+            }
+        finally:
+            self._discord_auth_lock.release()
+
+    def authorize_spotify(self) -> Dict[str, Any]:
+        """
+        Ejecuta el flujo OAuth2 completo de Spotify usando las credenciales cifradas en DPAPI,
+        abriendo el navegador oficial y esperando el callback en `127.0.0.1:8888/callback`
+        sin bloquear el event loop de FastAPI ni exponer tokens.
+        """
+        if not self._spotify_auth_lock.acquire(blocking=False):
+            return {
+                "ok": False,
+                "authorized": False,
+                "in_progress": True,
+                "message": "Ya hay una autorización OAuth2 de Spotify en curso. Completa el permiso en tu navegador.",
+            }
+        try:
+            creds = get_spotify_credentials() or {}
+            client_id = str(creds.get("client_id") or "").strip()
+            client_secret = str(creds.get("client_secret") or "").strip()
+            redirect_uri = str(creds.get("redirect_uri") or SPOTIFY_DEFAULT_REDIRECT_URI).strip()
+
+            if not client_id or not client_secret:
+                return {
+                    "ok": False,
+                    "authorized": False,
+                    "message": "Faltan Client ID o Client Secret de Spotify. Guárdalos primero en la configuración y vuelve a intentarlo.",
+                }
+
+            res = authorize_spotify_oauth2(
+                client_id=client_id,
+                client_secret=client_secret,
+                redirect_uri=redirect_uri,
+                timeout_seconds=90.0,
+                open_browser=True,
+            )
+            display_name = str((res or {}).get("display_name") or "Usuario Spotify")
+            self.audit_logger.log_event(
+                event_type="SPOTIFY_OAUTH_AUTHORIZED",
+                result_status="AUTHORIZED",
+                details={"source": "local_web_panel"},
+            )
+            return {
+                "ok": True,
+                "authorized": True,
+                "display_name": display_name,
+                "message": (
+                    f"Spotify autorizado y conectado como {display_name}. "
+                    "Tokens OAuth2 cifrados localmente en Windows DPAPI."
+                ),
+            }
+        except (SpotifyControllerError, ValueError) as exc:
+            safe_msg = redact_sensitive_text(str(exc))
+            logger.warning("Autorización Spotify OAuth2 no completada: %s", safe_msg)
+            self.audit_logger.log_event(
+                event_type="SPOTIFY_OAUTH_AUTHORIZED",
+                result_status="FAILED",
+                details={"source": "local_web_panel", "reason": type(exc).__name__},
+            )
+            return {
+                "ok": False,
+                "authorized": False,
+                "message": safe_msg,
+            }
+        except Exception as exc:
+            logger.error("Error inesperado autorizando Spotify OAuth2: %s", redact_sensitive_text(str(exc)))
+            self.audit_logger.log_event(
+                event_type="SPOTIFY_OAUTH_AUTHORIZED",
+                result_status="ERROR",
+                details={"source": "local_web_panel", "reason": type(exc).__name__},
+            )
+            return {
+                "ok": False,
+                "authorized": False,
+                "message": "No se pudo completar la autorización OAuth2 de Spotify. Verifica tus credenciales y el puerto local.",
+            }
+        finally:
+            self._spotify_auth_lock.release()
 
     def get_audit_logs(self, limit: int = 100) -> Dict[str, Any]:
         """Devuelve las últimas `limit` líneas redactadas del archivo de auditoría."""
@@ -970,6 +1147,14 @@ def create_web_panel_app(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="No se pudo guardar la configuración.",
             )
+
+    @app.post("/api/discord/authorize")
+    async def api_discord_authorize(_auth: None = Depends(_require_authenticated_session)):
+        return await asyncio.to_thread(controller.authorize_discord)
+
+    @app.post("/api/spotify/authorize")
+    async def api_spotify_authorize(_auth: None = Depends(_require_authenticated_session)):
+        return await asyncio.to_thread(controller.authorize_spotify)
 
     @app.get("/api/logs")
     async def api_logs(

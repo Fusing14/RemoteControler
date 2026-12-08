@@ -11,6 +11,10 @@
     devices: [],
     statusInFlight: false,
     logsInFlight: false,
+    discordAuthInFlight: false,
+    spotifyAuthInFlight: false,
+    discordReadyForAuth: false,
+    spotifyReadyForAuth: false,
     lastLogsSignature: null,
   };
 
@@ -182,30 +186,52 @@
     setText($("valServerPort"), String(srv.port || 8443));
 
     // Tarjeta Discord
-    if (dc.running && dc.rpc_configured) {
-      setPill($("pillDiscord"), "RPC Listo", "ok");
+    if (dc.running && dc.oauth_authorized) {
+      setPill($("pillDiscord"), "RPC Autorizado", "ok");
+    } else if (dc.running && dc.rpc_configured) {
+      setPill($("pillDiscord"), "Pendiente autorizar", "warn");
     } else if (dc.running) {
       setPill($("pillDiscord"), "Modo Básico", "info");
     } else {
       setPill($("pillDiscord"), "Discord Cerrado", "muted");
     }
     setText($("valDiscordRunning"), dc.running ? "En ejecución" : "Cerrado");
-    setText($("valDiscordCreds"), dc.rpc_configured ? "Configuradas (DPAPI)" : "No configuradas");
+    setText(
+      $("valDiscordCreds"),
+      dc.oauth_authorized
+        ? "Autorizadas OAuth2 (DPAPI)"
+        : dc.rpc_configured
+          ? "Guardadas (pendiente autorizar)"
+          : "No configuradas"
+    );
     setText($("valDiscordHotkey"), dc.stream_hotkey || "Ctrl+Shift+F9");
 
     // Tarjeta Spotify
-    if (sp.api_configured && sp.running) {
-      setPill($("pillSpotify"), "Conectado", "ok");
+    if (sp.oauth_authorized && sp.running) {
+      setPill($("pillSpotify"), "Conectado (OAuth2)", "ok");
+    } else if (sp.oauth_authorized) {
+      setPill($("pillSpotify"), "Autorizado (OAuth2)", "ok");
     } else if (sp.api_configured) {
-      setPill($("pillSpotify"), "API Configurada", "info");
+      setPill($("pillSpotify"), "Pendiente autorizar", "warn");
     } else {
       setPill($("pillSpotify"), "Sin configurar", "muted");
     }
     setText($("valSpotifyRunning"), sp.running ? "En ejecución" : "Cerrado");
-    setText($("valSpotifyCreds"), sp.api_configured ? "Configuradas (DPAPI)" : "No configuradas");
+    setText(
+      $("valSpotifyCreds"),
+      sp.oauth_authorized
+        ? "Autorizadas OAuth2 (DPAPI)"
+        : sp.api_configured
+          ? "Guardadas (pendiente autorizar)"
+          : "No configuradas"
+    );
     setText(
       $("valSpotifyMode"),
-      sp.api_configured ? "Spotify Web API" : "Control multimedia básico"
+      sp.oauth_authorized
+        ? "Spotify Web API (OAuth2 activo)"
+        : sp.api_configured
+          ? "Spotify Web API (requiere autorizar)"
+          : "Control multimedia básico"
     );
 
     // Permisos
@@ -435,11 +461,26 @@
       $("cfgPort").value = String(net.port || 8443);
       $("cfgAutoStart").checked = Boolean(net.auto_start);
 
-      setPill(
-        $("cfgDiscordBadge"),
-        dc.configured ? "Configurado" : "Sin configurar",
-        dc.configured ? "ok" : "muted"
-      );
+      state.discordReadyForAuth = Boolean(dc.configured && dc.has_client_secret);
+      if (dc.has_oauth_tokens) {
+        setPill($("cfgDiscordBadge"), "Autorizado (OAuth2)", "ok");
+        setText($("cfgDiscordAuthStatus"), "Conectado y autorizado. Tokens cifrados en DPAPI.");
+      } else if (dc.configured && dc.has_client_secret) {
+        setPill($("cfgDiscordBadge"), "Pendiente autorizar", "warn");
+        setText(
+          $("cfgDiscordAuthStatus"),
+          "Credenciales guardadas. Abre Discord Desktop y autoriza el permiso RPC."
+        );
+      } else if (dc.configured) {
+        setPill($("cfgDiscordBadge"), "Falta Client Secret", "warn");
+        setText(
+          $("cfgDiscordAuthStatus"),
+          "Añade Client Secret y guarda para habilitar la autorización RPC."
+        );
+      } else {
+        setPill($("cfgDiscordBadge"), "Sin configurar", "muted");
+        setText($("cfgDiscordAuthStatus"), "Guarda Client ID y Client Secret antes de autorizar.");
+      }
       $("cfgDiscordClientId").value = "";
       $("cfgDiscordClientSecret").value = "";
       $("cfgDiscordRedirectUri").value = dc.redirect_uri || "";
@@ -448,11 +489,26 @@
       $("cfgDiscordFps").value = String(dc.preferred_fps || 60);
       $("cfgDiscordStreamAudio").checked = Boolean(dc.stream_audio);
 
-      setPill(
-        $("cfgSpotifyBadge"),
-        sp.configured ? "Configurado" : "Sin configurar",
-        sp.configured ? "ok" : "muted"
-      );
+      state.spotifyReadyForAuth = Boolean(sp.configured && sp.has_client_secret);
+      if (sp.has_oauth_tokens) {
+        setPill($("cfgSpotifyBadge"), "Autorizado (OAuth2)", "ok");
+        setText($("cfgSpotifyAuthStatus"), "Conectado y autorizado. Tokens cifrados en DPAPI.");
+      } else if (sp.configured && sp.has_client_secret) {
+        setPill($("cfgSpotifyBadge"), "Pendiente autorizar", "warn");
+        setText(
+          $("cfgSpotifyAuthStatus"),
+          "Credenciales guardadas. Pulsa para abrir Spotify y autorizar en el navegador."
+        );
+      } else if (sp.configured) {
+        setPill($("cfgSpotifyBadge"), "Falta Client Secret", "warn");
+        setText(
+          $("cfgSpotifyAuthStatus"),
+          "Añade Client Secret y guarda para habilitar OAuth2."
+        );
+      } else {
+        setPill($("cfgSpotifyBadge"), "Sin configurar", "muted");
+        setText($("cfgSpotifyAuthStatus"), "Guarda Client ID y Client Secret antes de autorizar.");
+      }
       $("cfgSpotifyClientId").value = "";
       $("cfgSpotifyClientSecret").value = "";
       $("cfgSpotifyRedirectUri").value = sp.redirect_uri || "";
@@ -479,6 +535,72 @@
       await refreshStatus();
     } catch (err) {
       showToast(err.message, "danger");
+    }
+  }
+
+  async function authorizeDiscord() {
+    if (state.discordAuthInFlight) return;
+    const btn = $("btnAuthorizeDiscord");
+    const defaultLabel = "Autorizar / Conectar Discord";
+    state.discordAuthInFlight = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.classList.add("btn-loading");
+      btn.textContent = "Autorizando Discord...";
+    }
+    if (state.discordReadyForAuth) {
+      showToast("Solicitando permiso RPC en Discord Desktop. Acepta la ventana emergente en Discord.");
+    }
+    try {
+      const data = await apiRequest("/api/discord/authorize", { method: "POST" });
+      showToast(
+        data.message || (data.ok ? "Discord autorizado correctamente." : "No se pudo autorizar Discord."),
+        data.ok ? "ok" : "danger"
+      );
+    } catch (err) {
+      showToast(err.message, "danger");
+    } finally {
+      state.discordAuthInFlight = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.classList.remove("btn-loading");
+        btn.textContent = defaultLabel;
+      }
+      await loadConfig();
+      await refreshStatus();
+    }
+  }
+
+  async function authorizeSpotify() {
+    if (state.spotifyAuthInFlight) return;
+    const btn = $("btnAuthorizeSpotify");
+    const defaultLabel = "Autorizar / Conectar Spotify";
+    state.spotifyAuthInFlight = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.classList.add("btn-loading");
+      btn.textContent = "Esperando Spotify...";
+    }
+    if (state.spotifyReadyForAuth) {
+      showToast("Abriendo Spotify en tu navegador. Completa la autorización para finalizar.");
+    }
+    try {
+      const data = await apiRequest("/api/spotify/authorize", { method: "POST" });
+      showToast(
+        data.message || (data.ok ? "Spotify autorizado correctamente." : "No se pudo autorizar Spotify."),
+        data.ok ? "ok" : "danger"
+      );
+    } catch (err) {
+      showToast(err.message, "danger");
+    } finally {
+      state.spotifyAuthInFlight = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.classList.remove("btn-loading");
+        btn.textContent = defaultLabel;
+      }
+      await loadConfig();
+      await refreshStatus();
     }
   }
 
@@ -644,6 +766,8 @@
       );
     });
 
+    $("btnAuthorizeDiscord").addEventListener("click", authorizeDiscord);
+
     // Form Spotify
     $("formSpotify").addEventListener("submit", async (evt) => {
       evt.preventDefault();
@@ -666,6 +790,8 @@
         "Credenciales de Spotify eliminadas."
       );
     });
+
+    $("btnAuthorizeSpotify").addEventListener("click", authorizeSpotify);
 
     // Form Seguridad / PIN
     $("formSecurity").addEventListener("submit", async (evt) => {

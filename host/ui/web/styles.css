@@ -361,6 +361,73 @@ body {
   color: #ffffff;
 }
 
+.btn-auth {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #6ee7b7;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.btn-auth:hover {
+  background: rgba(16, 185, 129, 0.26);
+  border-color: rgba(16, 185, 129, 0.65);
+}
+
+@keyframes btnSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.btn-loading::before {
+  content: "";
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  display: inline-block;
+  animation: btnSpin 0.75s linear infinite;
+}
+
+.auth-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+}
+
+.auth-status-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 180px;
+  flex: 1 1 200px;
+}
+
+.auth-status-title {
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.auth-status-text {
+  font-size: 0.83rem;
+  color: #e2e8f0;
+  line-height: 1.35;
+}
+
 /* Alert banner */
 .alert-banner {
   display: flex;
@@ -860,7 +927,8 @@ body {
   .alert-banner,
   .modal-backdrop,
   .modal-card,
-  .toast {
+  .toast,
+  .btn-loading::before {
     animation: none !important;
     transition: none !important;
   }

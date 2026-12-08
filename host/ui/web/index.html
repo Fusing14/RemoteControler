@@ -251,6 +251,13 @@
               <h3>Discord RPC &amp; Go Live</h3>
               <span class="pill pill-muted" id="cfgDiscordBadge">Sin configurar</span>
             </div>
+            <div class="auth-action-bar">
+              <div class="auth-status-copy">
+                <span class="auth-status-title">Estado OAuth / RPC</span>
+                <span class="auth-status-text" id="cfgDiscordAuthStatus">Guarda Client ID y Client Secret antes de autorizar.</span>
+              </div>
+              <button class="btn btn-auth" id="btnAuthorizeDiscord" type="button">Autorizar / Conectar Discord</button>
+            </div>
             <label class="field">
               <span>Client ID de Discord (opcional para actualizar)</span>
               <input type="text" id="cfgDiscordClientId" autocomplete="off" placeholder="Introduce Client ID si deseas actualizarlo">
@@ -300,6 +307,13 @@
             <div class="card-head">
               <h3>Spotify Web API</h3>
               <span class="pill pill-muted" id="cfgSpotifyBadge">Sin configurar</span>
+            </div>
+            <div class="auth-action-bar">
+              <div class="auth-status-copy">
+                <span class="auth-status-title">Estado OAuth2</span>
+                <span class="auth-status-text" id="cfgSpotifyAuthStatus">Guarda Client ID y Client Secret antes de autorizar.</span>
+              </div>
+              <button class="btn btn-auth" id="btnAuthorizeSpotify" type="button">Autorizar / Conectar Spotify</button>
             </div>
             <label class="field">
               <span>Client ID de Spotify</span>

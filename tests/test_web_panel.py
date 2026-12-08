@@ -23,6 +23,8 @@ from host.core.crypto.signer import (
 from host.core.storage.device_store import TrustedDeviceStore
 from host.core.storage.host_config import HostConfig
 from host.core.storage.pairing import PairingManager
+from host.engine.handlers.discord_rpc import DiscordRpcError
+from host.engine.handlers.spotify_controller import SpotifyControllerError
 from host.ui.tray import HostTrayApplication, build_tray_icon_image
 from host.ui.web_panel import (
     HostServerController,
@@ -112,6 +114,8 @@ def test_unauthenticated_requests_rejected_401(isolated_panel_env):
     assert client.get("/api/devices").status_code == 401
     assert client.post("/api/pairing/qr", json={}).status_code == 401
     assert client.post("/api/server/retry").status_code == 401
+    assert client.post("/api/discord/authorize").status_code == 401
+    assert client.post("/api/spotify/authorize").status_code == 401
     assert client.get("/api/logs").status_code == 401
 
     # Token inválido en query param debe devolver 403 y no establecer cookie
@@ -354,3 +358,144 @@ def test_web_panel_blocks_cross_site_fetch_foreign_referer_oversize_and_inline_s
     # Content-Length > 64 KB -> 413
     r_big = client.post("/api/config", content=b"{}", headers={"Content-Length": "70000"})
     assert r_big.status_code == 413
+
+
+def test_discord_and_spotify_authorize_endpoints_zero_trust_and_flows(isolated_panel_env):
+    """
+    Verifica seguridad Zero-Trust (401/403 cross-site/Origin/Referer) y flujos completos
+    de autorización OAuth/RPC para `POST /api/discord/authorize` y `POST /api/spotify/authorize`,
+    sin filtrar jamás secretos ni tokens.
+    """
+    client: TestClient = isolated_panel_env["client"]
+    token: str = isolated_panel_env["token"]
+
+    # Sin sesión -> 401
+    assert client.post("/api/discord/authorize").status_code == 401
+    assert client.post("/api/spotify/authorize").status_code == 401
+
+    _authenticate_client(client, token)
+
+    # UI sirve los botones de autorización
+    html = client.get("/").text
+    assert "btnAuthorizeDiscord" in html
+    assert "btnAuthorizeSpotify" in html
+    assert "Autorizar / Conectar Discord" in html
+    assert "Autorizar / Conectar Spotify" in html
+
+    # Bloqueo anti-CSRF / cross-site en ambos endpoints
+    for endpoint in ("/api/discord/authorize", "/api/spotify/authorize"):
+        assert client.post(endpoint, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+        assert client.post(endpoint, headers={"Origin": "https://evil.example"}).status_code == 403
+        assert client.post(endpoint, headers={"Referer": "https://evil.example/page"}).status_code == 403
+        assert client.post(endpoint, headers={"Host": "evil.example:8765"}).status_code == 403
+
+    # 1. Sin credenciales guardadas -> respuesta legible sin llamar a helpers externos
+    with patch("host.ui.web_panel.authorize_discord_rpc") as mock_dc_auth, \
+         patch("host.ui.web_panel.authorize_spotify_oauth2") as mock_sp_auth:
+        dc_missing = client.post("/api/discord/authorize")
+        assert dc_missing.status_code == 200
+        assert dc_missing.json()["ok"] is False
+        assert "Client ID" in dc_missing.json()["message"]
+        mock_dc_auth.assert_not_called()
+
+        sp_missing = client.post("/api/spotify/authorize")
+        assert sp_missing.status_code == 200
+        assert sp_missing.json()["ok"] is False
+        assert "Client ID" in sp_missing.json()["message"]
+        mock_sp_auth.assert_not_called()
+
+    # Guardar credenciales cifradas en DPAPI vía /api/config
+    dc_secret = "DISCORD_AUTH_TEST_SECRET_7788"
+    sp_secret = "SPOTIFY_AUTH_TEST_SECRET_9900"
+    cfg_resp = client.post(
+        "/api/config",
+        json={
+            "discord": {
+                "client_id": "112233445566778899",
+                "client_secret": dc_secret,
+            },
+            "spotify": {
+                "client_id": "spotify_id_123456",
+                "client_secret": sp_secret,
+            },
+        },
+    )
+    assert cfg_resp.status_code == 200
+
+    # 2. Discord cerrado -> indica abrir Discord Desktop
+    with patch("host.ui.web_panel.is_discord_process_running", return_value=False), \
+         patch("host.ui.web_panel.authorize_discord_rpc") as mock_dc_auth:
+        dc_closed = client.post("/api/discord/authorize")
+        assert dc_closed.status_code == 200
+        body = dc_closed.json()
+        assert body["ok"] is False
+        assert body["discord_running"] is False
+        assert "Discord" in body["message"]
+        mock_dc_auth.assert_not_called()
+
+    # 3. Discord abierto y autorización exitosa (mock) -> cero secretos en respuesta/logs
+    with patch("host.ui.web_panel.is_discord_process_running", return_value=True), \
+         patch(
+             "host.ui.web_panel.authorize_discord_rpc",
+             return_value={"status": "success", "authorized": True, "username": "MarcoDev"},
+         ) as mock_dc_auth:
+        dc_ok = client.post("/api/discord/authorize")
+        assert dc_ok.status_code == 200
+        body = dc_ok.json()
+        assert body["ok"] is True
+        assert body["authorized"] is True
+        assert body["username"] == "MarcoDev"
+        assert dc_secret not in json.dumps(body)
+        mock_dc_auth.assert_called_once()
+        call_kwargs = mock_dc_auth.call_args.kwargs
+        assert call_kwargs["client_id"] == "112233445566778899"
+        assert call_kwargs["client_secret"] == dc_secret
+
+    # 4. Discord error controlado (timeout / rechazo en ventana de Discord)
+    with patch("host.ui.web_panel.is_discord_process_running", return_value=True), \
+         patch(
+             "host.ui.web_panel.authorize_discord_rpc",
+             side_effect=DiscordRpcError("Tiempo agotado esperando confirmación."),
+         ):
+        dc_err = client.post("/api/discord/authorize")
+        assert dc_err.status_code == 200
+        body = dc_err.json()
+        assert body["ok"] is False
+        assert body["authorized"] is False
+        assert "Discord" in body["message"]
+
+    # 5. Spotify autorización OAuth2 exitosa (mock con open_browser=True)
+    with patch(
+        "host.ui.web_panel.authorize_spotify_oauth2",
+        return_value={"authorized": True, "display_name": "Marco Spotify"},
+    ) as mock_sp_auth:
+        sp_ok = client.post("/api/spotify/authorize")
+        assert sp_ok.status_code == 200
+        body = sp_ok.json()
+        assert body["ok"] is True
+        assert body["authorized"] is True
+        assert body["display_name"] == "Marco Spotify"
+        assert sp_secret not in json.dumps(body)
+        mock_sp_auth.assert_called_once()
+        call_kwargs = mock_sp_auth.call_args.kwargs
+        assert call_kwargs["client_id"] == "spotify_id_123456"
+        assert call_kwargs["client_secret"] == sp_secret
+        assert call_kwargs["open_browser"] is True
+
+    # 6. Spotify error controlado
+    with patch(
+        "host.ui.web_panel.authorize_spotify_oauth2",
+        side_effect=SpotifyControllerError("Puerto 8888 ocupado."),
+    ):
+        sp_err = client.post("/api/spotify/authorize")
+        assert sp_err.status_code == 200
+        body = sp_err.json()
+        assert body["ok"] is False
+        assert "8888" in body["message"]
+
+    # Verificar que los logs de auditoría nunca filtran secretos ni tokens
+    logs_text = json.dumps(client.get("/api/logs?limit=100").json())
+    assert dc_secret not in logs_text
+    assert sp_secret not in logs_text
+    assert "DISCORD_OAUTH_AUTHORIZED" in logs_text
+    assert "SPOTIFY_OAUTH_AUTHORIZED" in logs_text
