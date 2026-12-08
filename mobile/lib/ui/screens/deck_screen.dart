@@ -17,6 +17,8 @@ import '../widgets/deck/deck_header.dart';
 import '../widgets/deck/deck_media_controls.dart';
 import '../widgets/deck/deck_system_grid.dart';
 import '../widgets/deck/deck_tools_grid.dart';
+import '../widgets/notification_settings_sheet.dart';
+import '../widgets/pc_notification_overlay.dart';
 import '../widgets/standby_wrapper.dart';
 import '../widgets/wallpaper_settings_sheet.dart';
 import 'apps_screen.dart';
@@ -123,6 +125,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
     final builder = EnvelopeBuilder(keyManager: km);
 
     await _stateSubscription?.cancel();
+    PcNotificationHub.detachClient(_controlClient);
     _controlClient?.dispose();
 
     final client = RemoteControlClient(
@@ -131,6 +134,8 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
       allowLoopback: widget.allowLoopback,
       pinnedCertFingerprint: pinnedFp,
     );
+
+    PcNotificationHub.attachClient(client);
 
     _stateSubscription = client.stateStream.listen((state) {
       if (mounted) {
@@ -143,6 +148,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
 
     if (!mounted) {
       await _stateSubscription?.cancel();
+      PcNotificationHub.detachClient(client);
       await client.dispose();
       return;
     }
@@ -169,9 +175,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
       ),
     );
 
-    if (selectedHost != null &&
-        selectedHost.endpoint.isNotEmpty &&
-        mounted) {
+    if (selectedHost != null && selectedHost.endpoint.isNotEmpty && mounted) {
       final changed = selectedHost.endpoint != _currentEndpoint ||
           _controlClient?.requiresRepair == true;
       setState(() {
@@ -215,6 +219,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
     _stopMic();
     WidgetsBinding.instance.removeObserver(this);
     _stateSubscription?.cancel();
+    PcNotificationHub.detachClient(_controlClient);
     _controlClient?.dispose();
     super.dispose();
   }
@@ -364,8 +369,8 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
         backgroundColor: const Color(0xFFEF4444),
         content: Text(
           error.toString().replaceAll('Exception: ', ''),
-          style: const TextStyle(
-              color: Colors.white, fontWeight: FontWeight.w600),
+          style:
+              const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
         ),
         duration: const Duration(seconds: 2),
       ),
@@ -440,7 +445,8 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
             await widget.pairingClient.savePairedCertFingerprint(certFp.trim());
           }
 
-          final devId = await widget.pairingClient.getPairedHostDeviceId() ?? '';
+          final devId =
+              await widget.pairingClient.getPairedHostDeviceId() ?? '';
           final saved = await _savedHostsService.addOrUpdateHost(
             endpoint: _currentEndpoint,
             deviceId: devId,
@@ -524,6 +530,8 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
   Future<void> _handleSettingsMenuAction(String value) async {
     if (value == 'wallpaper') {
       WallpaperSettingsSheet.show(context);
+    } else if (value == 'notifications') {
+      NotificationSettingsSheet.show(context);
     } else if (value == 'standby') {
       final nextEnabled = !StandbyController.isEnabled;
       await StandbyController.setEnabled(nextEnabled);
@@ -590,9 +598,8 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
     return LayoutBuilder(
       builder: (context, constraints) {
         final isLandscape = constraints.maxWidth > constraints.maxHeight;
-        final gridColumns = constraints.maxWidth >= 860
-            ? 4
-            : (isLandscape ? 3 : 2);
+        final gridColumns =
+            constraints.maxWidth >= 860 ? 4 : (isLandscape ? 3 : 2);
         final gridAspectRatio = isLandscape ? 1.75 : 1.38;
 
         return AppBackground(

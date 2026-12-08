@@ -652,3 +652,41 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 - **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
   - Re-ejecución íntegra idéntica: `py_compile` + auditoría AST (**71/71 OK, 0 violaciones**) y `pytest tests -v` (**199/199 passed**).
   - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
+
+
+---
+
+## 23. Espejado de Notificaciones de Windows en Tiempo Real (Host + Flutter)
+
+### 23.1 Cambios Implementados
+1. **Captura Segura de Notificaciones Nativas de Windows (`host/engine/handlers/windows_notifications.py`):**
+   - Lectura estrictamente en **solo lectura** de `%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db` mediante URI SQLite `file:...?mode=ro` + `PRAGMA query_only = ON` + `busy_timeout` corto (`350ms`) y tolerancia total a bloqueos transitorios (`OperationalError`) o BD inexistente. Funciona incluso con **Modo Juego / Asistente de concentración** activos.
+   - Parseo seguro de XML Toast (`parse_toast_xml`) compatible con `defusedxml` y bloqueo explícito de `<!DOCTYPE` / `<!ENTITY` y payloads > 64 KB (defensa anti-XXE / Billion Laughs).
+   - Resolución de nombre legible de aplicación (`HandlerAssets.DisplayName` ignorando recursos indirectos `@{...}`/`ms-resource:`, atribución y mapeo limpio de AUMIDs) y conversión Windows FILETIME a timestamp Unix UTC.
+   - Línea base inicial (`initialize_baseline`) al arrancar para no reenviar notificaciones históricas, deduplicación acotada por `Id`, sanitización estricta de caracteres de control y límites de longitud (`app_name <= 80`, `title <= 160`, `body <= 500`).
+   - **Privacidad estricta:** el texto/contenido de las notificaciones jamás se registra en `logger.py` ni en `AuditLogger`.
+2. **Push Autenticado en Tiempo Real sobre `wss://` (`host/transport/server.py`):**
+   - `create_app` integra el sondeo no bloqueante (`asyncio.to_thread`) en el `lifespan` de FastAPI y emite eventos `type: "PC_NOTIFICATION"` **exclusivamente** a sesiones WebSocket autenticadas con Ed25519 y no revocadas, serializando escrituras por socket mediante `asyncio.Lock` para evitar colisiones de tramas.
+3. **Protocolo, Preferencias y Cola FIFO en Móvil (`remote_models.dart`, `control_client.dart`, `notification_settings_service.dart`):**
+   - Añadido el modelo `PcNotificationEvent` (`id`, `appName`, `title`, `body`, `timestamp`) con sanitización cliente de defensa en profundidad y stream broadcast `notificationStream` en `RemoteControlClient`.
+   - Servicio persistente `NotificationSettingsService` (`enabled` por defecto `true`, duración estándar `8s` configurable `4–15s`, duración en cola `5s` configurable `3–10s`).
+   - Gestor `PcNotificationController` con cola FIFO estricta, deduplicación por `id`, cambio automático de `8s` a `5s` en cuanto entra una segunda notificación (recalculando el tiempo restante de la actual), descarte manual inmediato y limpieza total al desactivar la preferencia.
+4. **UI de Configuración y Overlay Dual Fluido (`notification_settings_sheet.dart`, `pc_notification_overlay.dart`, `standby_clock_overlay.dart`, `standby_wrapper.dart`, `deck_header.dart`, `deck_screen.dart`, `main.dart`):**
+   - Nueva sección **Notificaciones** en el menú **Ajustes** de `DeckHeaderBar` que abre `NotificationSettingsSheet` (interruptor activar/desactivar, sliders de duración estándar y en cola, y botón de prueba visual).
+   - `PcNotificationOverlay` montado globalmente sobre `StandbyWrapper` en dos modos:
+     - **Modo Reposo (Reloj activo):** cross-fade sincronizado de `450ms` (`Curves.easeInOutCubic`) con ligera escala y desenfoque transitorio entre el reloj analógico y una ventana centrada al **80% de ancho**, `BorderRadius.circular(18)`, nombre de app arriba-izquierda y mensaje centrado verticalmente con texto alineado a la izquierda (`TextAlign.left`); descartable tocando o deslizando.
+     - **Modo Activo:** banner compacto del mismo **80% de ancho** que se desliza suavemente desde arriba (`SlideTransition` + `FadeTransition`, `Curves.easeOutCubic`) bajo `SafeArea`, auto-cierre suave hacia arriba y descarte manual siguiendo el dedo hacia arriba o hacia izquierda/derecha.
+   - Compatibilidad estricta con **Flutter 3.19** (`0` `.withValues(`, `0` `WidgetStateProperty`, `0` `MaterialPageRoute(`).
+
+### 23.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
+- **Tests añadidos:**
+  - [test_windows_notifications.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_windows_notifications.py) (**7 tests**): parseo de XML toast estándar/adaptativo, bloqueo estricto anti-XXE/ENTITY, sanitización y límites de longitud, resolución de nombres y FILETIME, línea base sin replay histórico + deduplicación + privacidad en logs, tolerancia a BD ausente/bloqueada y push WebSocket autenticado en tiempo real.
+  - [pc_notifications_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/pc_notifications_test.dart) (**8 tests**): parseo/sanitización de `PcNotificationEvent`, stream broadcast `PC_NOTIFICATION` en `RemoteControlClient`, persistencia y acotado de `NotificationSettingsService`, cola FIFO estricta, cambio automático de `8s` a `5s` (incluyendo avance inmediato si ya superó `5s`), descarte manual y toggle activado/desactivado.
+- **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
+  - `py_compile` + auditoría AST Zero-Trust / Flutter 3.19: **73/73 Python OK, 52 Dart lib OK, 0 violaciones** (`0` `shell=True`, `0` `os.system()`, `0` `eval()`, `0` `exec()`, `0` `.withValues(`, `0` `WidgetStateProperty`, `0` `MaterialPageRoute(`, `0` `// TODO`).
+  - `pytest tests -v`: **206/206 passed**.
+  - `dart format --output=none lib test`: **0 errores**; `dart analyze`: **No issues found!**; **13 suites en `mobile/test/`**: **88/88 passed**.
+  - Modificaciones realizadas durante la Vuelta 1: **0 líneas**.
+- **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
+  - Re-ejecución íntegra idéntica: `py_compile` + auditoría AST/Flutter 3.19 (**73 py / 52 dart OK, 0 violaciones**), `pytest tests -v` (**206/206 passed**), `dart format --output=none lib test` (**0 errores**), `dart analyze` (**No issues found!**) y **13 suites en `mobile/test/`** (**88/88 passed**).
+  - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../transport/control_client.dart';
+import '../pc_notification_overlay.dart';
 import '../standby_wrapper.dart';
 
 /// Cabecera SliverAppBar del Deck principal con indicador de estado TLS,
@@ -54,6 +55,7 @@ class DeckHeaderBar extends StatelessWidget {
           onSelected: onMenuActionSelected,
           itemBuilder: (_) {
             final standbyOn = StandbyController.isEnabled;
+            final notificationsOn = PcNotificationHub.isEnabled;
             return [
               const PopupMenuItem<String>(
                 value: 'wallpaper',
@@ -64,6 +66,31 @@ class DeckHeaderBar extends StatelessWidget {
                     SizedBox(width: 10),
                     Text('Fondo de pantalla',
                         style: TextStyle(color: Colors.white)),
+                  ],
+                ),
+              ),
+              PopupMenuItem<String>(
+                value: 'notifications',
+                child: Row(
+                  children: [
+                    Icon(
+                      notificationsOn
+                          ? Icons.notifications_active_rounded
+                          : Icons.notifications_off_rounded,
+                      color: notificationsOn
+                          ? const Color(0xFF10B981)
+                          : const Color(0xFF64748B),
+                      size: 20,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        notificationsOn
+                            ? 'Notificaciones: ON'
+                            : 'Notificaciones: OFF',
+                        style: const TextStyle(color: Colors.white),
+                      ),
+                    ),
                   ],
                 ),
               ),

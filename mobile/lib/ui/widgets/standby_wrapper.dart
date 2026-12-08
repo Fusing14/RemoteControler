@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../crypto/key_manager.dart';
+import '../../services/notification_settings_service.dart';
 import '../../services/standby_service.dart';
+import 'pc_notification_overlay.dart';
 import 'standby_clock_overlay.dart';
 
 /// Adaptador nativo de Wakelock para Android mediante FLAG_KEEP_SCREEN_ON en MainActivity.
@@ -147,15 +149,27 @@ class _StandbyWrapperState extends State<StandbyWrapper>
       child: ValueListenableBuilder<StandbyState>(
         valueListenable: StandbyController.notifier,
         builder: (context, standbyState, _) {
-          return Stack(
-            fit: StackFit.expand,
-            children: [
-              widget.child,
-              StandbyClockOverlay(
-                visible: standbyState.isStandbyActive,
-                onWake: StandbyController.wakeUp,
-              ),
-            ],
+          return ValueListenableBuilder<PcNotificationOverlayState>(
+            valueListenable: PcNotificationHub.stateNotifier,
+            builder: (context, notifState, __) {
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  widget.child,
+                  StandbyClockOverlay(
+                    visible: standbyState.isStandbyActive,
+                    suppressedByNotification:
+                        standbyState.isStandbyActive && notifState.isVisible,
+                    onWake: StandbyController.wakeUp,
+                  ),
+                  PcNotificationOverlay(
+                    isStandby: standbyState.isStandbyActive,
+                    state: notifState,
+                    onDismiss: PcNotificationHub.dismissCurrent,
+                  ),
+                ],
+              );
+            },
           );
         },
       ),

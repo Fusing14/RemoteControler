@@ -9,6 +9,7 @@ Endurecido bajo arquitectura Zero-Trust:
 """
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import logging
 from pathlib import Path
@@ -30,6 +31,11 @@ from host.core.security.tls_pinning import collect_host_san_ips
 from host.engine.contracts.commands import CommandCatalog
 from host.engine.contracts.envelope import SignedEnvelope
 from host.engine.dispatcher import CommandDispatcher, ExecutionResult, ExecutionStatus
+from host.engine.handlers.windows_notifications import (
+    DEFAULT_POLL_INTERVAL_SECONDS,
+    WindowsNotification,
+    WindowsNotificationWatcher,
+)
 from host.core.storage.device_store import TrustedDeviceStore
 from host.core.storage.pairing import PairingManager
 from host.core.security.rate_limiter import RateLimiter
@@ -100,15 +106,97 @@ def create_app(
     allow_loopback: bool = False,
     max_concurrent_ws: int = MAX_CONCURRENT_WS_CLIENTS,
     ws_idle_timeout: float = WS_IDLE_TIMEOUT_SECONDS,
+    notification_watcher: Optional[WindowsNotificationWatcher] = None,
+    enable_notifications_push: bool = True,
+    notification_poll_interval: float = DEFAULT_POLL_INTERVAL_SECONDS,
 ) -> FastAPI:
     """
     Factoría de la aplicación FastAPI / Starlette con hardening Zero-Trust.
     """
-    app = FastAPI(title="RemoteControler Daemon", docs_url=None, redoc_url=None, openapi_url=None)
-
     active_websockets: Set[WebSocket] = set()
     device_websockets: Dict[str, Set[WebSocket]] = {}
+    ws_send_locks: Dict[WebSocket, asyncio.Lock] = {}
     revoked_device_ids: Set[str] = set()
+
+    watcher = notification_watcher or WindowsNotificationWatcher(
+        poll_interval=notification_poll_interval,
+    )
+
+    async def _safe_ws_send_text(websocket: WebSocket, payload_text: str, timeout: float = 3.0) -> bool:
+        lock = ws_send_locks.setdefault(websocket, asyncio.Lock())
+        async with lock:
+            try:
+                await asyncio.wait_for(websocket.send_text(payload_text), timeout=timeout)
+                return True
+            except Exception:
+                return False
+
+    async def broadcast_pc_notification(notification: WindowsNotification) -> int:
+        """
+        Envía una notificación del PC como evento push autenticado (`type: "PC_NOTIFICATION"`)
+        únicamente a clientes WebSocket cuya identidad Ed25519 siga siendo de confianza.
+        No bloquea el event loop y jamás escribe el contenido de la notificación en logs.
+        """
+        targets: list[Tuple[str, WebSocket]] = []
+        for dev_id, sockets in list(device_websockets.items()):
+            if not sockets or dev_id in revoked_device_ids:
+                continue
+            if not device_store.is_device_trusted(dev_id):
+                continue
+            for ws in list(sockets):
+                targets.append((dev_id, ws))
+
+        if not targets:
+            return 0
+
+        payload_text = json.dumps(notification.to_push_event(), ensure_ascii=False)
+        results = await asyncio.gather(
+            *(_safe_ws_send_text(ws, payload_text, timeout=2.0) for _, ws in targets),
+            return_exceptions=True,
+        )
+        return sum(1 for ok in results if ok is True)
+
+    async def _notification_polling_loop() -> None:
+        try:
+            await asyncio.to_thread(watcher.initialize_baseline)
+            while True:
+                await asyncio.sleep(watcher.poll_interval)
+                try:
+                    new_items = await asyncio.to_thread(watcher.poll_new_notifications)
+                except Exception as exc:
+                    logger.debug("Error no crítico sondeando notificaciones de Windows: %s", type(exc).__name__)
+                    continue
+                if not new_items or not device_websockets:
+                    continue
+                for notif in new_items:
+                    await broadcast_pc_notification(notif)
+        except asyncio.CancelledError:
+            raise
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        poll_task: Optional[asyncio.Task] = None
+        if enable_notifications_push:
+            poll_task = asyncio.create_task(_notification_polling_loop())
+        try:
+            yield
+        finally:
+            if poll_task is not None:
+                poll_task.cancel()
+                try:
+                    await poll_task
+                except asyncio.CancelledError:
+                    logger.debug("Tarea de sondeo de notificaciones detenida limpiamente.")
+
+    app = FastAPI(
+        title="RemoteControler Daemon",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        lifespan=lifespan,
+    )
+    app.state.notification_watcher = watcher
+    app.state.broadcast_pc_notification = broadcast_pc_notification
 
     def _on_device_revoked(revoked_id: str) -> None:
         revoked_device_ids.add(revoked_id)
@@ -371,6 +459,7 @@ def create_app(
 
         await websocket.accept()
         active_websockets.add(websocket)
+        ws_send_locks[websocket] = asyncio.Lock()
         authenticated_device_id: str | None = None
         logger.info("Conexión WebSocket establecida desde: %s", client_ip)
 
@@ -396,7 +485,7 @@ def create_app(
                         client_ip=client_ip,
                         details={"length": len(raw_text)}
                     )
-                    await websocket.send_text(json.dumps({
+                    await _safe_ws_send_text(websocket, json.dumps({
                         "status": ExecutionStatus.REJECTED.value,
                         "message": "Mensaje excede el tamaño máximo permitido (64 KB).",
                         "error_code": "MESSAGE_TOO_LARGE"
@@ -408,14 +497,14 @@ def create_app(
                     if authenticated_device_id and not device_store.is_device_trusted(authenticated_device_id):
                         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
                         return
-                    await websocket.send_text(json.dumps({"type": "PONG", "timestamp_utc": int(asyncio.get_running_loop().time())}))
+                    await _safe_ws_send_text(websocket, json.dumps({"type": "PONG", "timestamp_utc": int(asyncio.get_running_loop().time())}))
                     continue
 
                 # B. Verificación de ban continuo por IP
                 is_ip_banned, ip_remaining = rate_limiter.is_banned(client_ip)
                 if is_ip_banned:
                     logger.warning("Conexión WebSocket cerrada: IP %s bloqueada tras fallos (restan %.1fs)", client_ip, ip_remaining)
-                    await websocket.send_text(json.dumps({
+                    await _safe_ws_send_text(websocket, json.dumps({
                         "status": ExecutionStatus.REJECTED.value,
                         "message": f"IP temporalmente bloqueada tras fallos reiterados ({int(ip_remaining)}s restantes).",
                         "error_code": "IP_BANNED"
@@ -433,7 +522,7 @@ def create_app(
                         result_status="SCHEMA_VALIDATION_ERROR",
                         client_ip=client_ip
                     )
-                    await websocket.send_text(json.dumps({
+                    await _safe_ws_send_text(websocket, json.dumps({
                         "status": ExecutionStatus.REJECTED.value,
                         "message": "Formato de SignedEnvelope inválido.",
                         "error_code": "INVALID_ENVELOPE"
@@ -454,7 +543,7 @@ def create_app(
                         device_id=dev_id,
                         client_ip=client_ip
                     )
-                    await websocket.send_text(json.dumps({
+                    await _safe_ws_send_text(websocket, json.dumps({
                         "status": ExecutionStatus.REJECTED.value,
                         "message": "Dispositivo revocado por el administrador del Host.",
                         "error_code": "UNTRUSTED_DEVICE"
@@ -465,7 +554,7 @@ def create_app(
                 # D. Control de Tasa y Ban por device_id
                 is_dev_banned, dev_remaining = rate_limiter.is_banned(dev_id)
                 if is_dev_banned:
-                    await websocket.send_text(json.dumps({
+                    await _safe_ws_send_text(websocket, json.dumps({
                         "status": ExecutionStatus.REJECTED.value,
                         "message": f"Dispositivo temporalmente bloqueado tras fallos reiterados ({int(dev_remaining)}s restantes).",
                         "error_code": "DEVICE_BANNED"
@@ -483,7 +572,7 @@ def create_app(
                         continue
                 elif is_high_freq_cmd and is_trusted_device:
                     if not stream_rate_limiter.check_rate_limit(dev_id):
-                        await websocket.send_text(json.dumps({
+                        await _safe_ws_send_text(websocket, json.dumps({
                             "status": ExecutionStatus.REJECTED.value,
                             "message": "Tasa máxima de streaming/entrada excedida.",
                             "error_code": "RATE_LIMITED"
@@ -491,7 +580,7 @@ def create_app(
                         continue
                 else:
                     if not rate_limiter.check_rate_limit(client_ip) or not rate_limiter.check_rate_limit(dev_id):
-                        await websocket.send_text(json.dumps({
+                        await _safe_ws_send_text(websocket, json.dumps({
                             "status": ExecutionStatus.REJECTED.value,
                             "message": "Tasa máxima por dispositivo excedida.",
                             "error_code": "RATE_LIMITED"
@@ -537,7 +626,7 @@ def create_app(
                         continue
 
                 # Enviar resultado al cliente
-                await websocket.send_text(result.model_dump_json())
+                await _safe_ws_send_text(websocket, result.model_dump_json())
 
         except WebSocketDisconnect:
             logger.info("Cliente WebSocket desconectado: %s", client_ip)
@@ -545,7 +634,10 @@ def create_app(
             logger.error("Error inesperado en loop WebSocket: %s", e)
         finally:
             active_websockets.discard(websocket)
+            ws_send_locks.pop(websocket, None)
             if authenticated_device_id and authenticated_device_id in device_websockets:
                 device_websockets[authenticated_device_id].discard(websocket)
+                if not device_websockets[authenticated_device_id]:
+                    device_websockets.pop(authenticated_device_id, None)
 
     return app

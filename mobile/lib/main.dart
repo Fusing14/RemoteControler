@@ -11,6 +11,7 @@ import 'services/updater_service.dart';
 import 'ui/screens/scanner_screen.dart';
 import 'ui/screens/deck_screen.dart';
 import 'ui/widgets/app_background.dart';
+import 'ui/widgets/pc_notification_overlay.dart';
 import 'ui/widgets/standby_wrapper.dart';
 
 void main() async {
@@ -33,6 +34,7 @@ void main() async {
   );
   await WallpaperController.initialize(storage);
   await StandbyController.initialize(storage);
+  await PcNotificationHub.initialize(storage);
   final keyManager = KeyManager(storage: storage);
   await keyManager.ensureInitialized();
 

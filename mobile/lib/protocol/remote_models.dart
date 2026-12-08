@@ -1187,3 +1187,113 @@ class QuickSettingsSnapshot {
     );
   }
 }
+
+/// Evento push autenticado de notificación nativa de Windows (`type: "PC_NOTIFICATION"`).
+class PcNotificationEvent {
+  static const int maxAppNameLength = 80;
+  static const int maxTitleLength = 160;
+  static const int maxBodyLength = 500;
+
+  final String id;
+  final String appName;
+  final String title;
+  final String body;
+  final int timestamp;
+
+  const PcNotificationEvent({
+    required this.id,
+    required this.appName,
+    required this.title,
+    required this.body,
+    required this.timestamp,
+  });
+
+  bool get hasContent => title.isNotEmpty || body.isNotEmpty;
+
+  DateTime get receivedAt =>
+      DateTime.fromMillisecondsSinceEpoch(timestamp * 1000, isUtc: true)
+          .toLocal();
+
+  static String sanitizeField(
+    Object? raw, {
+    required int maxLength,
+    bool allowNewlines = false,
+  }) {
+    if (raw == null || maxLength <= 0) return '';
+    final normalized = raw
+        .toString()
+        .replaceAll('\ufeff', '')
+        .replaceAll('\r\n', '\n')
+        .replaceAll('\r', '\n');
+    final buf = StringBuffer();
+    for (final rune in normalized.runes) {
+      if (rune == 0x0A) {
+        buf.write(allowNewlines ? '\n' : ' ');
+        continue;
+      }
+      if (rune == 0x09) {
+        buf.write(' ');
+        continue;
+      }
+      if (rune < 0x20 || rune == 0x7F || (rune >= 0x80 && rune <= 0x9F)) {
+        continue;
+      }
+      buf.writeCharCode(rune);
+    }
+
+    var text = buf.toString();
+    if (allowNewlines) {
+      final lines = text
+          .split('\n')
+          .map((line) => line.replaceAll(RegExp(r'[ ]+'), ' ').trim())
+          .toList();
+      text = lines.join('\n').trim().replaceAll(RegExp(r'\n{3,}'), '\n\n');
+    } else {
+      text = text.replaceAll(RegExp(r'[ ]+'), ' ').trim();
+    }
+
+    if (text.length <= maxLength) return text;
+    if (maxLength == 1) return text.substring(0, 1);
+    return '${text.substring(0, maxLength - 1).trimRight()}…';
+  }
+
+  factory PcNotificationEvent.fromMap(Map<String, dynamic> map) {
+    final rawId = map['id'];
+    final cleanId = sanitizeField(
+      rawId ?? DateTime.now().microsecondsSinceEpoch.toString(),
+      maxLength: 64,
+    );
+    final cleanApp = sanitizeField(
+      map['app_name'] ?? map['appName'] ?? 'Windows',
+      maxLength: maxAppNameLength,
+    );
+    final cleanTitle = sanitizeField(
+      map['title'],
+      maxLength: maxTitleLength,
+    );
+    final cleanBody = sanitizeField(
+      map['body'],
+      maxLength: maxBodyLength,
+      allowNewlines: true,
+    );
+    final fallbackTs = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+    final rawTs = _safeInt(map['timestamp'], fallback: fallbackTs);
+
+    return PcNotificationEvent(
+      id: cleanId.isEmpty ? '$fallbackTs' : cleanId,
+      appName: cleanApp.isEmpty ? 'Windows' : cleanApp,
+      title: cleanTitle,
+      body: cleanBody,
+      timestamp: rawTs > 0 ? rawTs : fallbackTs,
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+        'type': 'PC_NOTIFICATION',
+        'id': id,
+        'app_name': appName,
+        'title': title,
+        'body': body,
+        'timestamp': timestamp,
+      };
+}

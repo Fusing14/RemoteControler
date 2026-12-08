@@ -13,11 +13,13 @@ import '../../services/standby_service.dart';
 /// - Absorbe por completo el primer toque (HitTestBehavior.opaque) para despertar sin pulsar nada debajo.
 class StandbyClockOverlay extends StatefulWidget {
   final bool visible;
+  final bool suppressedByNotification;
   final VoidCallback onWake;
 
   const StandbyClockOverlay({
     super.key,
     required this.visible,
+    this.suppressedByNotification = false,
     required this.onWake,
   });
 
@@ -122,33 +124,45 @@ class _StandbyClockOverlayState extends State<StandbyClockOverlay> {
                             constraints.maxHeight > (diameter + 46.0);
 
                         return Center(
-                          child: Transform.translate(
-                            offset: Offset(pixelShift.dx, pixelShift.dy),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                SizedBox(
-                                  width: diameter,
-                                  height: diameter,
-                                  child: CustomPaint(
-                                    painter: _MinimalAnalogClockPainter(
-                                      now: _now,
+                          child: AnimatedOpacity(
+                            opacity:
+                                widget.suppressedByNotification ? 0.0 : 1.0,
+                            duration: const Duration(milliseconds: 450),
+                            curve: Curves.easeInOutCubic,
+                            child: AnimatedScale(
+                              scale:
+                                  widget.suppressedByNotification ? 0.94 : 1.0,
+                              duration: const Duration(milliseconds: 450),
+                              curve: Curves.easeInOutCubic,
+                              child: Transform.translate(
+                                offset: Offset(pixelShift.dx, pixelShift.dy),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    SizedBox(
+                                      width: diameter,
+                                      height: diameter,
+                                      child: CustomPaint(
+                                        painter: _MinimalAnalogClockPainter(
+                                          now: _now,
+                                        ),
+                                      ),
                                     ),
-                                  ),
+                                    if (showDateBelow) ...[
+                                      const SizedBox(height: 18),
+                                      Text(
+                                        dateLabel,
+                                        style: TextStyle(
+                                          color: Colors.white.withOpacity(0.28),
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w500,
+                                          letterSpacing: 3.0,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
                                 ),
-                                if (showDateBelow) ...[
-                                  const SizedBox(height: 18),
-                                  Text(
-                                    dateLabel,
-                                    style: TextStyle(
-                                      color: Colors.white.withOpacity(0.28),
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w500,
-                                      letterSpacing: 3.0,
-                                    ),
-                                  ),
-                                ],
-                              ],
+                              ),
                             ),
                           ),
                         );
@@ -200,15 +214,15 @@ class _MinimalAnalogClockPainter extends CustomPainter {
 
     final outerR = radius - 8.0;
     for (int i = 0; i < 60; i++) {
-      final angle = AnalogClockGeometry.toCanvasAngle((i / 60.0) * 2.0 * math.pi);
+      final angle =
+          AnalogClockGeometry.toCanvasAngle((i / 60.0) * 2.0 * math.pi);
       final cosA = math.cos(angle);
       final sinA = math.sin(angle);
 
       final isMajor = i % 15 == 0;
       final isHour = i % 5 == 0;
-      final tickLen = isMajor
-          ? radius * 0.125
-          : (isHour ? radius * 0.08 : radius * 0.032);
+      final tickLen =
+          isMajor ? radius * 0.125 : (isHour ? radius * 0.08 : radius * 0.032);
       final innerR = outerR - tickLen;
 
       final p1 = Offset(center.dx + outerR * cosA, center.dy + outerR * sinA);

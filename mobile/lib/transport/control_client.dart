@@ -11,6 +11,7 @@ import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../protocol/envelope_builder.dart';
+import '../protocol/remote_models.dart';
 import 'certificate_pinning.dart';
 
 class NetworkConnectionException implements Exception {
@@ -57,6 +58,8 @@ class RemoteControlClient {
   DeckConnectionState _state = DeckConnectionState.disconnected;
   final StreamController<DeckConnectionState> _stateController =
       StreamController<DeckConnectionState>.broadcast();
+  final StreamController<PcNotificationEvent> _notificationController =
+      StreamController<PcNotificationEvent>.broadcast();
 
   final Map<String, List<Completer<Map<String, dynamic>>>>
       _pendingCommandCompleters = {};
@@ -76,6 +79,8 @@ class RemoteControlClient {
   }
 
   Stream<DeckConnectionState> get stateStream => _stateController.stream;
+  Stream<PcNotificationEvent> get notificationStream =>
+      _notificationController.stream;
   DeckConnectionState get state => _state;
   bool get isConnected => _state == DeckConnectionState.connected;
   int get lastLatencyMs => _lastLatencyMs;
@@ -225,6 +230,11 @@ class RemoteControlClient {
   }
 
   void _onMessageReceived(dynamic data) {
+    processIncomingMessage(data);
+  }
+
+  /// Procesa una trama JSON entrante del túnel `wss://` (respuestas, heartbeats y push de notificaciones).
+  void processIncomingMessage(dynamic data) {
     try {
       final jsonMap = json.decode(data as String) as Map<String, dynamic>;
 
@@ -232,6 +242,14 @@ class RemoteControlClient {
         if (_lastPingSentAt != null) {
           _lastLatencyMs =
               DateTime.now().difference(_lastPingSentAt!).inMilliseconds;
+        }
+        return;
+      }
+
+      if (jsonMap['type'] == 'PC_NOTIFICATION') {
+        final event = PcNotificationEvent.fromMap(jsonMap);
+        if (event.hasContent && !_notificationController.isClosed) {
+          _notificationController.add(event);
         }
         return;
       }
@@ -676,5 +694,6 @@ class RemoteControlClient {
     _cleanupConnection();
     _setState(DeckConnectionState.disconnected);
     await _stateController.close();
+    await _notificationController.close();
   }
 }
