@@ -12,7 +12,7 @@ import threading
 import time
 import tkinter as tk
 from tkinter import ttk, messagebox
-from typing import Optional
+from typing import Optional, Tuple
 
 from PIL import ImageTk
 import qrcode
@@ -64,8 +64,14 @@ from host.core.autostart import (
 )
 from pathlib import Path
 from host.core.updater import perform_resilient_update
-from host.transport.network_utils import get_tailscale_ip, validate_bind_address
-from host.transport.server import create_app
+from host.transport.network_utils import (
+    StartupDiagnostic,
+    StartupErrorKind,
+    TailscaleUnavailableError,
+    classify_startup_error,
+    get_tailscale_ip,
+)
+from host.transport.server import create_app, prepare_tls_server_startup
 
 logger = logging.getLogger("RemoteControler.GUI")
 
@@ -85,6 +91,8 @@ COLOR_WARNING = "#F59E0B"  # Ámbar
 class HostDashboardApp:
     """Ventana principal del panel de control de RemoteControler."""
 
+    TAILSCALE_RETRY_INTERVAL_MS = 3000
+
     def __init__(self, root: tk.Tk, minimized: bool = False, dev_mode: bool = False) -> None:
         self.root = root
         self.minimized = minimized
@@ -98,10 +106,16 @@ class HostDashboardApp:
         self.server_thread: Optional[threading.Thread] = None
         self.uvicorn_server: Optional[uvicorn.Server] = None
         self.is_running = False
-        self.server_ip = "127.0.0.1" if dev_mode else (get_tailscale_ip() or "127.0.0.1")
+        self.server_ip: Optional[str] = "127.0.0.1" if dev_mode else get_tailscale_ip()
         self.server_port = int(self.config.get("port", 8443))
         self._tls_key_path: Optional[Path] = None
         self._tls_fingerprint: Optional[str] = None
+        self._waiting_for_tailscale = False
+        self._tailscale_retry_after_id: Optional[str] = None
+        self._tailscale_probe_in_flight = False
+        self._tailscale_probe_result: Optional[Tuple[bool, Optional[str]]] = None
+        self._startup_error: Optional[StartupDiagnostic] = None
+        self._is_closing = False
 
         self.is_admin = is_elevated_admin()
         self._qr_image_ref = None  # Evitar recolección de basura en Tkinter
@@ -218,7 +232,8 @@ class HostDashboardApp:
         info_grid.pack(fill="x", padx=14, pady=(6, 12))
 
         ttk.Label(info_grid, text="Endpoint de red:", style="CardMuted.TLabel").grid(row=0, column=0, sticky="w", pady=2)
-        self.lbl_endpoint = ttk.Label(info_grid, text=f"{self.server_ip}:{self.server_port}", style="Card.TLabel", font=("Consolas", 10, "bold"))
+        endpoint_text = f"{self.server_ip}:{self.server_port}" if self.server_ip else f"Esperando Tailscale (:{self.server_port})"
+        self.lbl_endpoint = ttk.Label(info_grid, text=endpoint_text, style="Card.TLabel", font=("Consolas", 10, "bold"))
         self.lbl_endpoint.grid(row=0, column=1, sticky="w", padx=10, pady=2)
 
         ttk.Label(info_grid, text="Modo de red:", style="CardMuted.TLabel").grid(row=1, column=0, sticky="w", pady=2)
@@ -268,9 +283,45 @@ class HostDashboardApp:
         self.lbl_spotify_status.grid(row=6, column=1, sticky="w", padx=10, pady=2)
         self._update_spotify_status_label()
 
+        # Banner de recuperación de arranque TLS (visible únicamente cuando hay error de inicio)
+        self._startup_error_bar = tk.Frame(
+            server_card,
+            bg="#2A0B0B",
+            highlightbackground=COLOR_DANGER,
+            highlightthickness=1,
+        )
+        self.lbl_startup_error_detail = tk.Label(
+            self._startup_error_bar,
+            text="",
+            fg="#FCA5A5",
+            bg="#2A0B0B",
+            font=("Segoe UI", 9, "bold"),
+            anchor="w",
+            justify="left",
+            wraplength=520,
+        )
+        self.lbl_startup_error_detail.pack(side="left", fill="x", expand=True, padx=(10, 8), pady=6)
+
+        self.btn_retry_start = tk.Button(
+            self._startup_error_bar,
+            text="Reintentar inicio",
+            command=self._retry_server_start,
+            bg=COLOR_WARNING,
+            fg="#111827",
+            activebackground="#D97706",
+            activeforeground="#FFFFFF",
+            font=("Segoe UI", 9, "bold"),
+            relief="flat",
+            padx=10,
+            pady=4,
+            cursor="hand2",
+        )
+        self.btn_retry_start.pack(side="right", padx=(0, 8), pady=5)
+
         # Botonera de acciones de servidor
-        btn_row = ttk.Frame(server_card, style="Card.TFrame")
-        btn_row.pack(fill="x", padx=14, pady=(0, 6))
+        self._btn_row = ttk.Frame(server_card, style="Card.TFrame")
+        self._btn_row.pack(fill="x", padx=14, pady=(0, 6))
+        btn_row = self._btn_row
 
         self.btn_toggle_server = tk.Button(
             btn_row,
@@ -1481,6 +1532,20 @@ class HostDashboardApp:
         btn_cancel.pack(side="right")
 
     def _show_pairing_qr_dialog(self) -> None:
+        if not self.server_ip:
+            detected = "127.0.0.1" if self.dev_mode else get_tailscale_ip()
+            if detected:
+                self.server_ip = detected
+                self.lbl_endpoint.config(text=f"{self.server_ip}:{self.server_port}")
+            else:
+                messagebox.showwarning(
+                    "Esperando a Tailscale",
+                    "Aún no se ha detectado una IP de Tailscale (100.x.x.x).\n\n"
+                    "Conecta Tailscale en Windows; el servidor arrancará automáticamente en unos segundos.",
+                    parent=self.root,
+                )
+                return
+
         endpoint = f"{self.server_ip}:{self.server_port}"
         self.device_store.get_host_cert_fingerprint(
             san_ips=collect_host_san_ips([self.server_ip])
@@ -1555,12 +1620,187 @@ class HostDashboardApp:
         )
         btn_close.pack(pady=(12, 16))
 
+    def _set_startup_error_visible(self, visible: bool, detail: str = "") -> None:
+        """Muestra u oculta el banner de error y el botón 'Reintentar inicio'."""
+        if not hasattr(self, "_startup_error_bar"):
+            return
+        try:
+            if not self.root.winfo_exists():
+                return
+            is_packed = bool(self._startup_error_bar.winfo_manager())
+            if visible:
+                self.lbl_startup_error_detail.config(text=detail)
+                if not is_packed:
+                    self._startup_error_bar.pack(
+                        fill="x",
+                        padx=14,
+                        pady=(0, 8),
+                        before=self._btn_row,
+                    )
+            else:
+                if is_packed:
+                    self._startup_error_bar.pack_forget()
+        except tk.TclError as exc:
+            logger.debug("Widget Tkinter no disponible al actualizar banner de error: %s", exc)
+
+    def _cancel_tailscale_retry(self) -> None:
+        """Cancela cualquier temporizador pendiente de detección de Tailscale."""
+        self._waiting_for_tailscale = False
+        after_id = self._tailscale_retry_after_id
+        self._tailscale_retry_after_id = None
+        if after_id is not None:
+            try:
+                if self.root.winfo_exists():
+                    self.root.after_cancel(after_id)
+            except tk.TclError as exc:
+                logger.debug("No se pudo cancelar timer de Tailscale: %s", exc)
+
+    def _schedule_tailscale_retry(self) -> None:
+        """Programa un sondeo no bloqueante de la interfaz Tailscale cada 3 segundos."""
+        if self._is_closing or not self._waiting_for_tailscale or self.is_running:
+            return
+        if self._tailscale_retry_after_id is not None:
+            return
+        try:
+            if self.root.winfo_exists():
+                self._tailscale_retry_after_id = self.root.after(
+                    self.TAILSCALE_RETRY_INTERVAL_MS,
+                    self._probe_tailscale_async,
+                )
+        except tk.TclError as exc:
+            logger.debug("No se pudo programar reintento de Tailscale: %s", exc)
+
+    def _check_tailscale_probe_result(self) -> None:
+        """Recolecta desde el hilo principal de Tkinter el resultado del sondeo de Tailscale."""
+        self._tailscale_retry_after_id = None
+        if self._is_closing or not self._waiting_for_tailscale or self.is_running:
+            return
+        result = self._tailscale_probe_result
+        if result is None:
+            try:
+                if self.root.winfo_exists():
+                    self._tailscale_retry_after_id = self.root.after(80, self._check_tailscale_probe_result)
+            except tk.TclError as exc:
+                logger.debug("No se pudo continuar sondeo de Tailscale: %s", exc)
+            return
+
+        self._tailscale_probe_result = None
+        self._tailscale_probe_in_flight = False
+        _, detected_ip = result
+        if detected_ip:
+            logger.info("Interfaz Tailscale disponible (%s); iniciando servidor TLS.", detected_ip)
+            self.server_ip = detected_ip
+            self._waiting_for_tailscale = False
+            self._start_server()
+        else:
+            self._schedule_tailscale_retry()
+
+    def _probe_tailscale_async(self) -> None:
+        """Ejecuta get_tailscale_ip() en un hilo auxiliar sin tocar Tkinter desde hilos secundarios."""
+        self._tailscale_retry_after_id = None
+        if self._is_closing or not self._waiting_for_tailscale or self.is_running:
+            return
+        if self._tailscale_probe_in_flight:
+            self._schedule_tailscale_retry()
+            return
+
+        self._tailscale_probe_in_flight = True
+        self._tailscale_probe_result = None
+
+        def _worker() -> None:
+            detected_ip: Optional[str] = None
+            try:
+                detected_ip = get_tailscale_ip()
+            except Exception as probe_err:
+                logger.debug("Error sondeando interfaz Tailscale: %s", probe_err)
+            finally:
+                self._tailscale_probe_result = (True, detected_ip)
+
+        threading.Thread(target=_worker, daemon=True, name="SecureDeck-TailscaleProbe").start()
+        try:
+            if not self._is_closing and self.root.winfo_exists():
+                self._tailscale_retry_after_id = self.root.after(80, self._check_tailscale_probe_result)
+        except tk.TclError as ui_err:
+            self._tailscale_probe_in_flight = False
+            logger.debug("GUI cerrada al iniciar sondeo de Tailscale: %s", ui_err)
+
+    def _enter_waiting_for_tailscale(self, detail: str) -> None:
+        """Deja el Host en estado de espera resiliente hasta que Tailscale asigne IP 100.x.x.x."""
+        self._cancel_tailscale_retry()
+        self.is_running = False
+        self.server_ip = None
+        self._startup_error = None
+        self._waiting_for_tailscale = True
+        self._set_startup_error_visible(False)
+
+        if hasattr(self, "lbl_endpoint"):
+            self.lbl_endpoint.config(text=f"Sin IP Tailscale (puerto {self.server_port})")
+        if hasattr(self, "status_badge"):
+            self.status_badge.config(text="● Esperando a Tailscale...", fg=COLOR_WARNING, bg="#231B0A")
+        if hasattr(self, "lbl_tls_status"):
+            self.lbl_tls_status.config(text="Esperando red Tailscale...", fg=COLOR_WARNING)
+        if hasattr(self, "btn_toggle_server"):
+            self.btn_toggle_server.config(text="Detener Espera", bg="#475569")
+
+        logger.warning("%s Reintentando automáticamente cada %ds.", detail, self.TAILSCALE_RETRY_INTERVAL_MS // 1000)
+        self._schedule_tailscale_retry()
+
+    def _handle_startup_failure(self, exc: BaseException) -> None:
+        """Clasifica el error real de arranque TLS/red, limpia claves temporales y habilita recuperación."""
+        self._cancel_tailscale_retry()
+        cleanup_uvicorn_ssl_key(self._tls_key_path)
+        self._tls_key_path = None
+        self.uvicorn_server = None
+        self.is_running = False
+
+        diag = classify_startup_error(exc, port=self.server_port)
+        if diag.kind == StartupErrorKind.TAILSCALE_DISCONNECTED and not self.dev_mode:
+            self._enter_waiting_for_tailscale(diag.detail)
+            return
+
+        self._startup_error = diag
+        logger.error("Fallo al iniciar el servidor (%s): %s", diag.kind.value, diag.detail)
+
+        if hasattr(self, "status_badge"):
+            self.status_badge.config(text="● Error al Iniciar", fg=COLOR_DANGER, bg="#2A0B0B")
+        if hasattr(self, "lbl_tls_status"):
+            self.lbl_tls_status.config(text=diag.short_label, fg=COLOR_DANGER)
+        if hasattr(self, "btn_toggle_server"):
+            self.btn_toggle_server.config(text="Iniciar Servidor", bg=COLOR_SUCCESS)
+        self._set_startup_error_visible(True, diag.detail)
+
+    def _retry_server_start(self) -> None:
+        """Relanza manualmente el arranque del servidor wss:// sin reiniciar toda la app."""
+        self._set_startup_error_visible(False)
+        self._startup_error = None
+        self._cancel_tailscale_retry()
+        if not self.dev_mode:
+            self.server_ip = get_tailscale_ip()
+        self._start_server()
+
     def _start_server(self) -> None:
         if self.is_running:
             return
 
+        self._cancel_tailscale_retry()
+        self._startup_error = None
+        self._set_startup_error_visible(False)
+
         try:
             device_store = self.device_store
+            bind_addr, cert_path, key_path, tls_fp = prepare_tls_server_startup(
+                device_store=device_store,
+                port=self.server_port,
+                dev_mode=self.dev_mode,
+                explicit_bind_ip=self.server_ip if self.dev_mode else None,
+            )
+            self.server_ip = bind_addr
+            self._tls_key_path = key_path
+            self._tls_fingerprint = tls_fp
+
+            if hasattr(self, "lbl_endpoint"):
+                self.lbl_endpoint.config(text=f"{bind_addr}:{self.server_port}")
+
             anti_replay = AntiReplayValidator(max_clock_skew_seconds=30, nonce_ttl_seconds=60)
             dispatcher = CommandDispatcher(device_store, anti_replay)
             rate_limiter = RateLimiter(max_rate_per_second=10.0, base_ban_duration_seconds=300.0)
@@ -1575,13 +1815,6 @@ class HostDashboardApp:
                 allow_loopback=self.dev_mode,
             )
 
-            bind_addr = validate_bind_address(self.server_ip, allow_loopback=self.dev_mode)
-            cert_path, key_path, tls_fp = device_store.prepare_tls_server_files(
-                san_ips=collect_host_san_ips([bind_addr])
-            )
-            self._tls_key_path = key_path
-            self._tls_fingerprint = tls_fp
-
             cfg = uvicorn.Config(
                 app=app,
                 host=bind_addr,
@@ -1590,17 +1823,33 @@ class HostDashboardApp:
                 ssl_keyfile=str(key_path),
                 log_level="warning",
             )
-            self.uvicorn_server = uvicorn.Server(cfg)
+            server_instance = uvicorn.Server(cfg)
+            self.uvicorn_server = server_instance
 
-            def run(active_key_path: Path = key_path):
+            def run(active_server: uvicorn.Server = server_instance, active_key_path: Path = key_path) -> None:
+                runtime_exc: Optional[BaseException] = None
                 try:
-                    self.uvicorn_server.run()
-                except Exception as ex:
-                    logger.error("Error en el servidor ASGI uvicorn: %s", ex)
+                    active_server.run()
+                except BaseException as ex:
+                    if not isinstance(ex, SystemExit) or (ex.code not in (None, 0)):
+                        runtime_exc = ex
+                        logger.error("Error en el servidor ASGI uvicorn: %s", ex)
                 finally:
                     cleanup_uvicorn_ssl_key(active_key_path)
+                    if (
+                        not self._is_closing
+                        and not active_server.should_exit
+                        and (runtime_exc is not None or not getattr(active_server, "started", False))
+                    ):
+                        err_obj = runtime_exc or RuntimeError(
+                            f"El servidor TLS no pudo enlazarse en {bind_addr}:{self.server_port}"
+                        )
+                        try:
+                            self.root.after(0, self._handle_startup_failure, err_obj)
+                        except (tk.TclError, RuntimeError) as ui_err:
+                            logger.debug("No se pudo notificar fallo de uvicorn a la GUI: %s", ui_err)
 
-            self.server_thread = threading.Thread(target=run, daemon=True)
+            self.server_thread = threading.Thread(target=run, daemon=True, name="SecureDeck-Uvicorn")
             self.server_thread.start()
 
             self.is_running = True
@@ -1617,18 +1866,25 @@ class HostDashboardApp:
                 tls_fp[:16],
             )
 
+        except TailscaleUnavailableError as ts_err:
+            self._enter_waiting_for_tailscale(str(ts_err))
         except Exception as e:
-            logger.error("Fallo al iniciar el servidor: %s", e)
-            cleanup_uvicorn_ssl_key(self._tls_key_path)
-            self._tls_key_path = None
-            self.status_badge.config(text="● Error al Iniciar", fg=COLOR_DANGER, bg="#2A0B0B")
-            if hasattr(self, "lbl_tls_status"):
-                self.lbl_tls_status.config(text="Error TLS al iniciar", fg=COLOR_DANGER)
+            self._handle_startup_failure(e)
 
     def _stop_server(self) -> None:
+        was_waiting = self._waiting_for_tailscale
+        self._cancel_tailscale_retry()
+        self._startup_error = None
+        self._set_startup_error_visible(False)
+
         if not self.is_running or not self.uvicorn_server:
             cleanup_uvicorn_ssl_key(self._tls_key_path)
             self._tls_key_path = None
+            if was_waiting:
+                self.status_badge.config(text="● Servidor Detenido", fg=COLOR_WARNING, bg="#231B0A")
+                if hasattr(self, "lbl_tls_status"):
+                    self.lbl_tls_status.config(text="TLS en espera (Servidor detenido)", fg=COLOR_WARNING)
+                self.btn_toggle_server.config(text="Iniciar Servidor", bg=COLOR_SUCCESS)
             return
 
         self.uvicorn_server.should_exit = True
@@ -1644,12 +1900,14 @@ class HostDashboardApp:
         logger.info("Servidor detenido por el usuario.")
 
     def _toggle_server(self) -> None:
-        if self.is_running:
+        if self.is_running or self._waiting_for_tailscale:
             self._stop_server()
         else:
             self._start_server()
 
     def _on_close(self) -> None:
+        self._is_closing = True
+        self._cancel_tailscale_retry()
         disconnect_discord_rpc()
         release_audio_stream()
         self._stop_server()

@@ -623,3 +623,32 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 - **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
   - Re-ejecución íntegra idéntica: `py_compile` + auditoría AST/Flutter 3.19 (**70 py / 49 dart OK, 0 violaciones**), `pytest tests` (**189/189 passed**), `dart format --output=none lib test` (**0 errores**), `dart analyze` (**No issues found!**) y **12 suites en `mobile/test/`** (**80/80 passed**).
   - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
+
+
+---
+
+## 22. Blindaje de Arranque TLS, Auto-Recuperación de Certificados y Detección Resiliente de Tailscale (Host)
+
+### 22.1 Cambios Implementados
+1. **Validación Previa y Auto-Recuperación Atómica de Certificados TLS (`host/core/security/tls_pinning.py`, `host/core/security/path_security.py`, `host/core/storage/device_store.py`):**
+   - **Validación criptográfica integral (`validate_tls_cert_and_key_bytes` + `verify_ssl_context_loads`):** Antes de arrancar Uvicorn verifica que tanto `host_tls_cert.pem` como la clave privada descifrada desde DPAPI existen, no están vacíos, están vigentes (no caducados), **coinciden criptográficamente en clave pública** (`hmac.compare_digest` sobre SPKI DER), cubren las IPs SAN actuales y cargan correctamente en un `ssl.SSLContext` (`TLS >= 1.2`) mediante `load_cert_chain`.
+   - **Respaldo y regeneración atómica con ACLs seguras:** Si el certificado está corrupto, truncado, expirado, desajustado o falla `load_cert_chain`, respalda el certificado dañado (`host_tls_cert.pem.corrupt.bak`), sobrescribe/limpia la clave DPAPI dañada y regenera atómicamente (`tmp + fsync + os.replace`) aplicando `enforce_restrictive_acls` con `USERDOMAIN\USERNAME` (con fallback a `USERNAME`, `SYSTEM` y `Administradores`) para evitar bloqueos de permisos al alternar entre sesión elevada y usuario estándar.
+   - **Eliminación de import circular:** Desacoplado el import de `tls_pinning` dentro de `TrustedDeviceStore` para permitir importar `tls_pinning` en cualquier orden.
+2. **Clasificación Precisa de Errores y Verificación de Puerto (`host/transport/network_utils.py`, `host/transport/server.py`, `host/main.py`, `host/core/audit/logger.py`):**
+   - Añadidos `resolve_server_bind_ip`, `check_port_available` (usando `SO_EXCLUSIVEADDRUSE` en Windows para detectar fielmente instancias en el mismo puerto), `classify_startup_error` (`StartupErrorKind`: `PORT_IN_USE`, `TAILSCALE_DISCONNECTED`, `TLS_ERROR`, `NETWORK_ERROR`) y `prepare_tls_server_startup`.
+   - Eliminado el fallback silencioso a `127.0.0.1` en modo Tailscale Zero-Trust (que provocaba `SecurityConfigurationError` disfrazado de `"Error TLS al iniciar"`).
+   - Añadido `private_key` a la expresión regular de redacción sin comillas en `host/core/audit/logger.py` para garantizar cero fuga de secretos en diagnósticos.
+3. **Espera Resiliente a Tailscale (3s) y Botón de Recuperación en GUI (`host/ui/gui.py`):**
+   - Si Tailscale no presenta IP `100.x.x.x` al arrancar en modo Zero-Trust, la GUI entra en estado `"● Esperando a Tailscale..."` / `"Esperando red Tailscale..."` y sondea `get_tailscale_ip()` cada `3s` en un hilo auxiliar sin congelar Tkinter ni llamar métodos Tk desde hilos secundarios, iniciando el servidor `wss://` automáticamente en cuanto Tailscale levanta.
+   - En el panel **Servidor y Conexión**, los errores de arranque muestran su motivo real (p. ej. `"Error TLS: Puerto 8443 ocupado"` o `"Error de permisos o certificado TLS"`) junto a un banner con el botón **"Reintentar inicio"** visible **únicamente cuando hay error de arranque**, que desaparece automáticamente al iniciar o detener limpiamente el servidor.
+
+### 22.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
+- **Tests añadidos:**
+  - [test_tls_startup.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_tls_startup.py) (**10 tests**): auto-regeneración ante certificado corrupto/truncado, desajuste cert/clave, certificado expirado y fallo en `load_cert_chain`; detección real de puerto ocupado y clasificación de `EADDRINUSE`/`WinError 10048`, Tailscale desconectado y errores TLS/permisos redactados; espera + arranque automático de la GUI cuando Tailscale levanta; y visibilidad/recuperación del botón `"Reintentar inicio"` ante puerto ocupado.
+- **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
+  - `py_compile` + auditoría AST Zero-Trust: **71/71 Python OK, 0 violaciones** (`0` `shell=True`, `0` `os.system()`, `0` `eval()`, `0` `exec()`, `0` `except: pass` en módulos TLS/red/servidor).
+  - `pytest tests -v`: **199/199 passed**.
+  - Modificaciones realizadas durante la Vuelta 1: **0 líneas**.
+- **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
+  - Re-ejecución íntegra idéntica: `py_compile` + auditoría AST (**71/71 OK, 0 violaciones**) y `pytest tests -v` (**199/199 passed**).
+  - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.

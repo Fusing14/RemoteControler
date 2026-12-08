@@ -134,6 +134,7 @@ def enforce_restrictive_acls(target_path: Path | str) -> bool:
     """
     Aplica permisos restrictivos de lectura/escritura exclusivamente al propietario,
     Administradores y SYSTEM sobre archivos o directorios de configuración sensible.
+    Garantiza acceso para el usuario actual incluso si el archivo fue creado en una sesión elevada.
     """
     p = Path(target_path)
     if not p.exists():
@@ -142,13 +143,15 @@ def enforce_restrictive_acls(target_path: Path | str) -> bool:
     try:
         # Permisos estándar a nivel de sistema de archivos
         os.chmod(p, stat.S_IRUSR | stat.S_IWUSR)
-    except Exception:
-        pass
+    except OSError as chmod_err:
+        logger.debug("No se pudo aplicar chmod en %s: %s", p, chmod_err)
 
     if sys.platform == "win32":
         try:
             icacls_bin = resolve_system_binary("icacls.exe")
-            username = os.environ.get("USERNAME", "")
+            username = (os.environ.get("USERNAME") or "").strip()
+            userdomain = (os.environ.get("USERDOMAIN") or "").strip()
+            user_principal = f"{userdomain}\\{username}" if (userdomain and username) else username
             cmd = [
                 icacls_bin,
                 str(p.resolve()),
@@ -158,11 +161,25 @@ def enforce_restrictive_acls(target_path: Path | str) -> bool:
                 "/grant:r",
                 "*S-1-5-32-544:(OI)(CI)F" if p.is_dir() else "*S-1-5-32-544:F",  # Built-in Administrators SID
             ]
-            if username:
-                perm = f"{username}:(OI)(CI)F" if p.is_dir() else f"{username}:F"
+            if user_principal:
+                perm = f"{user_principal}:(OI)(CI)F" if p.is_dir() else f"{user_principal}:F"
                 cmd.extend(["/grant:r", perm])
 
-            subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+            if res.returncode != 0 and username and user_principal != username:
+                # Reintento con USERNAME simple si el dominio local no resolvió
+                fallback_cmd = [
+                    icacls_bin,
+                    str(p.resolve()),
+                    "/inheritance:r",
+                    "/grant:r",
+                    "SYSTEM:(OI)(CI)F" if p.is_dir() else "SYSTEM:F",
+                    "/grant:r",
+                    "*S-1-5-32-544:(OI)(CI)F" if p.is_dir() else "*S-1-5-32-544:F",
+                    "/grant:r",
+                    f"{username}:(OI)(CI)F" if p.is_dir() else f"{username}:F",
+                ]
+                subprocess.run(fallback_cmd, capture_output=True, text=True, timeout=5)
             return True
         except Exception as e:
             logger.debug("No se pudieron ajustar ACLs avanzadas en %s: %s", p, e)

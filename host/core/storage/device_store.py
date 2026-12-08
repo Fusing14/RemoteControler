@@ -23,10 +23,6 @@ from host.core.crypto.signer import (
 from host.core.crypto.verifier import load_public_key_from_raw_bytes
 from host.core.crypto.exceptions import UntrustedDeviceError
 from host.core.security.path_security import enforce_restrictive_acls
-from host.core.security.tls_pinning import (
-    ensure_host_tls_certificate,
-    prepare_uvicorn_ssl_files,
-)
 
 
 class TrustedDeviceStore:
@@ -184,6 +180,8 @@ class TrustedDeviceStore:
         if self._cert_fingerprint and not force_refresh and san_ips is None:
             return self._cert_fingerprint
         try:
+            from host.core.security.tls_pinning import ensure_host_tls_certificate
+
             _, _, fp = ensure_host_tls_certificate(
                 vault_dir=self.vault_dir,
                 host_device_id=self.get_host_device_id(),
@@ -205,6 +203,8 @@ class TrustedDeviceStore:
         Prepara el par certificado/clave PEM (con clave temporal protegida por ACLs)
         para Uvicorn TLS/WSS y sincroniza la huella SHA-256 cacheada para el QR.
         """
+        from host.core.security.tls_pinning import prepare_uvicorn_ssl_files
+
         cert_path, key_path, fp = prepare_uvicorn_ssl_files(
             vault_dir=self.vault_dir,
             host_device_id=self.get_host_device_id(),

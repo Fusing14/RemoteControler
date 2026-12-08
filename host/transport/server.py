@@ -11,12 +11,22 @@ Endurecido bajo arquitectura Zero-Trust:
 import asyncio
 import json
 import logging
-from typing import Dict, Set
+from pathlib import Path
+from typing import Dict, Optional, Set, Tuple
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from host.transport.network_utils import is_allowed_source_ip
+from host.transport.network_utils import (
+    StartupDiagnostic,
+    StartupErrorKind,
+    TailscaleUnavailableError,
+    check_port_available,
+    classify_startup_error,
+    is_allowed_source_ip,
+    resolve_server_bind_ip,
+)
+from host.core.security.tls_pinning import collect_host_san_ips
 from host.engine.contracts.commands import CommandCatalog
 from host.engine.contracts.envelope import SignedEnvelope
 from host.engine.dispatcher import CommandDispatcher, ExecutionResult, ExecutionStatus
@@ -57,6 +67,30 @@ def _is_unauthorized_browser_origin(origin: str | None) -> bool:
     return True
 
 
+def prepare_tls_server_startup(
+    device_store: TrustedDeviceStore,
+    port: int = 8443,
+    dev_mode: bool = False,
+    explicit_bind_ip: Optional[str] = None,
+) -> Tuple[str, Path, Path, str]:
+    """
+    Prepara de forma atómica y validada todos los prerequisitos de arranque del servidor wss://:
+    1. Resuelve y valida la IP de enlace Zero-Trust (Tailscale 100.x.x.x o 127.0.0.1 en dev_mode).
+    2. Comprueba que el puerto configurado no esté ocupado por otra instancia (WinError 10048 / EADDRINUSE).
+    3. Valida/auto-recupera el certificado X.509 y la clave privada DPAPI verificando SSLContext.load_cert_chain.
+    Retorna (bind_ip, cert_path, runtime_key_path, tls_fingerprint).
+    """
+    bind_ip = resolve_server_bind_ip(dev_mode=dev_mode, explicit_bind_ip=explicit_bind_ip)
+    port_free, port_err = check_port_available(bind_ip, port)
+    if not port_free and port_err is not None:
+        raise port_err
+
+    cert_path, key_path, tls_fp = device_store.prepare_tls_server_files(
+        san_ips=collect_host_san_ips([bind_ip])
+    )
+    return bind_ip, cert_path, key_path, tls_fp
+
+
 def create_app(
     dispatcher: CommandDispatcher,
     device_store: TrustedDeviceStore,
@@ -83,8 +117,8 @@ def create_app(
             try:
                 loop = asyncio.get_running_loop()
                 loop.create_task(ws.close(code=status.WS_1008_POLICY_VIOLATION))
-            except RuntimeError:
-                pass
+            except RuntimeError as loop_err:
+                logger.debug("Sin event loop activo al cerrar WebSocket revocado: %s", loop_err)
 
     device_store.register_revocation_callback(_on_device_revoked)
 

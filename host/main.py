@@ -34,6 +34,8 @@ from host.transport.network_utils import (
     get_tailscale_ip,
     validate_bind_address,
     SecurityConfigurationError,
+    check_port_available,
+    classify_startup_error,
 )
 from host.transport.server import create_app
 from host.ui.gui import launch_gui
@@ -130,9 +132,22 @@ def cmd_run(args):
     else:
         logger.info("Verificación de integridad de auditoría: OK (%s)", audit_msg)
 
-    cert_path, key_path, tls_fp = device_store.prepare_tls_server_files(
-        san_ips=collect_host_san_ips([validated_ip])
-    )
+    port_free, port_err = check_port_available(validated_ip, args.port)
+    if not port_free and port_err is not None:
+        diag = classify_startup_error(port_err, port=args.port)
+        logger.critical("Fallo de arranque (%s): %s", diag.kind.value, diag.detail)
+        print(f"[-] ERROR: {diag.detail}")
+        sys.exit(1)
+
+    try:
+        cert_path, key_path, tls_fp = device_store.prepare_tls_server_files(
+            san_ips=collect_host_san_ips([validated_ip])
+        )
+    except Exception as tls_err:
+        diag = classify_startup_error(tls_err, port=args.port)
+        logger.critical("Fallo de inicialización TLS (%s): %s", diag.kind.value, diag.detail)
+        print(f"[-] ERROR: {diag.detail}")
+        sys.exit(1)
 
     audit_logger.log_event(
         event_type="DAEMON_STARTUP",

@@ -52,7 +52,7 @@ SENSITIVE_FIELD_NAMES = frozenset({
 _SECRET_PATTERNS = [
     re.compile(r'(?i)("?(?:password|pin|pairing_token|access_token|refresh_token|spotify_access_token|spotify_refresh_token|spotify_client_secret|spotify_token|discord_access_token|discord_refresh_token|discord_client_secret|discord_token|oauth_token|client_secret|private_key|secret)"?\s*[:=]\s*)"[^"]*"'),
     re.compile(r"(?i)('?(?:password|pin|pairing_token|access_token|refresh_token|spotify_access_token|spotify_refresh_token|spotify_client_secret|spotify_token|discord_access_token|discord_refresh_token|discord_client_secret|discord_token|oauth_token|client_secret|private_key|secret)'?\s*[:=]\s*)'[^']*'"),
-    re.compile(r"(?i)(\b(?:password|pin|pairing_token|access_token|refresh_token|spotify_access_token|spotify_refresh_token|spotify_client_secret|spotify_token|discord_access_token|discord_refresh_token|discord_client_secret|discord_token|oauth_token|client_secret|secret)\s*=\s*)[^\s,;)]+"),
+    re.compile(r"(?i)(\b(?:password|pin|pairing_token|access_token|refresh_token|spotify_access_token|spotify_refresh_token|spotify_client_secret|spotify_token|discord_access_token|discord_refresh_token|discord_client_secret|discord_token|oauth_token|client_secret|private_key|secret)\s*=\s*)[^\s,;)]+"),
     re.compile(r"(?i)(\bBearer\s+)[A-Za-z0-9\-._~+/]+=*"),
     re.compile(r"(?i)(\bBasic\s+)[A-Za-z0-9+/]+=*"),
 ]
