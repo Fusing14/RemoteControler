@@ -842,3 +842,35 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 - **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
   - Re-ejecución íntegra idéntica: `py_compile` + auditoría AST (**76/76 OK, 0 violaciones**), `node --check host/ui/web/app.js` (**OK**) y `pytest tests -v` (**218/218 passed**).
   - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
+
+
+---
+
+## 29. Auditoría Real y Endurecimiento Integral de `host/core/updater.py` + Reinicio Limpio del Host
+
+### 29.1 Causas Reales de Fallo Corregidas
+1. **Ruta real de dependencias (`host/core/updater.py`):** Corregido el bug por el que `create_config_backup` y `perform_resilient_update` buscaban `host/requirements.txt` (inexistente) en lugar de `requirements.txt` en la raíz del proyecto (`_resolve_requirements_file`), ejecutando `sys.executable -m pip install -r <requirements.txt> --quiet` con lista de argumentos y `CREATE_NO_WINDOW` (sin `shell=True`).
+2. **Actualización Git no destructiva (`git fetch` + árbol limpio + `git pull --ff-only`):**
+   - Añadida verificación previa `git status --porcelain --untracked-files=no`: si existen cambios locales sin commitear lanza `UpdateDirtyTreeError` con mensaje claro y accionable (sin destruir cambios con `git reset --hard` ni caer silenciosamente al fallback ZIP).
+   - Validación HTTPS de `origin`, variables `GIT_TERMINAL_PROMPT=0` / `GCM_INTERACTIVE=never` y `CREATE_NO_WINDOW` en Windows para evitar cuelgues o parpadeos de consola.
+   - Traducción de errores a excepciones tipadas legibles (`UpdateDirtyTreeError`, `UpdateNetworkError`, `UpdateRateLimitError`, `UpdatePermissionError`).
+3. **Detección de modo (`git` / `archive` / `exe`), resiliencia frente a rate limit y reemplazo `.exe` con SHA-256:**
+   - Añadidos `detect_update_mode()` y fallback automático a `git ls-remote` cuando `api.github.com` devuelve HTTP 403/429 rate limit en instalaciones Git.
+   - Añadido `apply_frozen_exe_update()` para ejecutables congelados en Windows: valida URL HTTPS GitHub, verifica huella SHA-256 en tiempo constante (`hmac.compare_digest`), renombra el `.exe` en uso a `.old` y aplica reemplazo atómico con rollback ante fallo.
+4. **Reinicio ordenado sin `ModuleNotFoundError` ni `Address already in use` (`updater.py`, `tray.py`, `gui.py`, `web_panel.py`):**
+   - Añadido `build_host_restart_command()` usando `[sys.executable, "-m", "host.main"] + argv` en modo fuente (corrigiendo el relanzamiento `[sys.executable] + sys.argv` que fallaba al arrancar desde `Iniciar_SecureDeck.bat`).
+   - `HostTrayApplication` registra `schedule_restart` en `HostServerController`, cierra ordenadamente `pystray`, `LocalWebPanelServer` (`127.0.0.1`) y el servidor `wss://` antes de lanzar el nuevo proceso (idempotente, máximo una vez).
+   - `GET /api/update/check` expone `update_mode` (`git` / `archive` / `exe`) y la tarjeta de **Actualización del Host** en `index.html`/`app.js` muestra el modo y estado de reinicio automático/manual con cero estilos inline.
+
+### 29.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
+- **Tests añadidos/ampliados:**
+  - [test_updater.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_updater.py) (**5 suites unitarias**): detección `git`/`archive`/`exe` y `build_host_restart_command`, comprobación con/sin actualización + fallback `git ls-remote` ante HTTP 403 + `UpdateRateLimitError`/`UpdateNetworkError`, bloqueo de árbol sucio `UpdateDirtyTreeError` sin fallback ZIP, `git pull --ff-only` + `pip install -r requirements.txt` raíz sin `shell=True`, y reemplazo atómico `.exe` con verificación SHA-256.
+  - [test_web_panel.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_web_panel.py): cobertura de `update_mode`, `UpdateRateLimitError`, `UpdateDirtyTreeError` y programación de reinicio automático (`will_restart: true`) vs manual (`restart_required: true`).
+- **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
+  - `py_compile` + auditoría AST Zero-Trust + HTML sin estilos inline: **77/77 Python OK, 0 violaciones**.
+  - `node --check host/ui/web/app.js`: **OK**.
+  - `pytest tests -v`: **223/223 passed**.
+  - Modificaciones realizadas durante la Vuelta 1: **0 líneas**.
+- **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
+  - Re-ejecución íntegra idéntica: `py_compile` + auditoría AST (**77/77 OK, 0 violaciones**), `node --check host/ui/web/app.js` (**OK**) y `pytest tests -v` (**223/223 passed**).
+  - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.

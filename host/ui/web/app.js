@@ -342,6 +342,7 @@
         setText($("valUpdateCurrentVersion"), data.current_version);
       }
       setText($("valUpdateLatestVersion"), data.latest_version || "—");
+      setText($("valUpdateMode"), data.update_mode || "—");
       setText($("valUpdateMessage"), data.message || "Comprobación completada.");
 
       const notesEl = $("valUpdateNotes");
@@ -397,11 +398,15 @@
       setText($("valUpdateMessage"), data.message || "Proceso de actualización finalizado.");
       if (data.ok && data.updated) {
         state.updateAvailable = false;
-        setPill(
-          $("pillHostUpdate"),
-          data.restart_required ? "Reinicio requerido" : "Actualizado",
-          data.restart_required ? "warn" : "ok"
-        );
+        if (data.will_restart) {
+          setPill($("pillHostUpdate"), "Reiniciando Host...", "info");
+        } else {
+          setPill(
+            $("pillHostUpdate"),
+            data.restart_required ? "Reinicio requerido" : "Actualizado",
+            data.restart_required ? "warn" : "ok"
+          );
+        }
         showToast(data.message || "Host actualizado correctamente.");
       } else if (data.ok) {
         state.updateAvailable = false;

@@ -30,7 +30,7 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlencode, urlparse
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
@@ -59,6 +59,7 @@ from host.core.updater import (
     UpdateExecutionError,
     UpdateSecurityError,
     check_for_host_update,
+    detect_update_mode,
     perform_resilient_update,
 )
 from host.engine.dispatcher import CommandDispatcher
@@ -246,6 +247,7 @@ class HostServerController:
         self._spotify_auth_lock = threading.Lock()
         self._update_lock = threading.Lock()
         self._repo_root = Path(__file__).resolve().parent.parent.parent
+        self._restart_handler: Optional[Callable[[], None]] = None
         self._uvicorn_server: Optional[uvicorn.Server] = None
         self._server_thread: Optional[threading.Thread] = None
         self._tls_key_path: Optional[Path] = None
@@ -877,11 +879,17 @@ class HostServerController:
         finally:
             self._spotify_auth_lock.release()
 
+    def set_restart_handler(self, handler: Optional[Callable[[], None]]) -> None:
+        """Registra el callback de reinicio ordenado (cierre de `pystray`, panel web y `wss://`)."""
+        with self._lock:
+            self._restart_handler = handler
+
     def check_host_update(self) -> Dict[str, Any]:
         """
         Comprueba si existe una nueva versión del Host en GitHub sin bloquear el event loop
         ni modificar archivos locales.
         """
+        detected_mode = detect_update_mode(self._repo_root)
         try:
             info = check_for_host_update(
                 repo_root=self._repo_root,
@@ -892,6 +900,7 @@ class HostServerController:
                 "current_version": str(info.get("current_version") or HOST_VERSION),
                 "latest_version": str(info.get("latest_version") or HOST_VERSION),
                 "update_available": bool(info.get("update_available", False)),
+                "update_mode": str(info.get("update_mode") or detected_mode),
                 "release_notes": str(info.get("release_notes") or ""),
                 "message": redact_sensitive_text(str(info.get("message") or "Comprobación completada.")),
             }
@@ -903,6 +912,7 @@ class HostServerController:
                 "current_version": HOST_VERSION,
                 "latest_version": None,
                 "update_available": False,
+                "update_mode": detected_mode,
                 "release_notes": "",
                 "message": safe_msg,
             }
@@ -914,6 +924,7 @@ class HostServerController:
                 "current_version": HOST_VERSION,
                 "latest_version": None,
                 "update_available": False,
+                "update_mode": detected_mode,
                 "release_notes": "",
                 "message": "No se pudo comprobar si hay actualizaciones disponibles en GitHub.",
             }
@@ -921,8 +932,8 @@ class HostServerController:
     def apply_host_update(self) -> Dict[str, Any]:
         """
         Aplica la actualización resiliente del Host protegida por `_update_lock` anti-concurrencia
-        y auditoría HMAC-SHA256. No termina abruptamente el proceso del panel web; indica
-        claramente si requiere reinicio manual para cargar la nueva versión.
+        y auditoría HMAC-SHA256. Si existe un `restart_handler` registrado (p. ej. desde System Tray),
+        programa un reinicio ordenado cerrando puertos antes de relanzar; si no, indica reinicio manual.
         """
         if not self._update_lock.acquire(blocking=False):
             return {
@@ -946,6 +957,7 @@ class HostServerController:
             )
             updated = bool((res or {}).get("updated", False))
             method = str((res or {}).get("method") or "unknown")
+            update_mode = str((res or {}).get("update_mode") or detect_update_mode(self._repo_root))
             raw_msg = redact_sensitive_text(
                 str((res or {}).get("message") or ("Host actualizado correctamente." if updated else "El Host ya está en la última versión."))
             )
@@ -953,14 +965,35 @@ class HostServerController:
             self.audit_logger.log_event(
                 event_type="HOST_UPDATE_APPLIED",
                 result_status="APPLIED" if updated else "UP_TO_DATE",
-                details={"source": "local_web_panel", "method": method, "updated": updated},
+                details={"source": "local_web_panel", "method": method, "update_mode": update_mode, "updated": updated},
             )
             if updated:
+                with self._lock:
+                    restart_cb = self._restart_handler
+                if restart_cb is not None:
+                    try:
+                        restart_cb()
+                        return {
+                            "ok": True,
+                            "updated": True,
+                            "in_progress": False,
+                            "method": method,
+                            "update_mode": update_mode,
+                            "restart_required": False,
+                            "will_restart": True,
+                            "message": (
+                                f"{raw_msg} SecureDeck Host cerrará sus servicios y se reiniciará "
+                                "automáticamente en unos segundos."
+                            ),
+                        }
+                    except Exception as restart_exc:
+                        logger.warning("No se pudo programar el reinicio automático: %s", restart_exc)
                 return {
                     "ok": True,
                     "updated": True,
                     "in_progress": False,
                     "method": method,
+                    "update_mode": update_mode,
                     "restart_required": True,
                     "will_restart": False,
                     "message": (
@@ -973,6 +1006,7 @@ class HostServerController:
                 "updated": False,
                 "in_progress": False,
                 "method": method,
+                "update_mode": update_mode,
                 "restart_required": False,
                 "will_restart": False,
                 "message": raw_msg,

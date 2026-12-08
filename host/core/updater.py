@@ -9,15 +9,20 @@ cuando el proyecto fue descargado como ZIP sin carpeta '.git', e implementa:
 5. Copia de seguridad previa de configuración antes de sobrescribir archivos.
 """
 
+import hashlib
+import hmac
 import json
 import logging
 import os
 import re
 import shutil
+import socket
 import ssl
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -65,6 +70,124 @@ class UpdateSecurityError(Exception):
 class UpdateExecutionError(Exception):
     """Excepción cuando falla la actualización tanto por Git como por ZIP HTTPS."""
     pass
+
+
+class UpdateDirtyTreeError(UpdateExecutionError):
+    """El repositorio Git local tiene cambios sin commitear que impiden un fast-forward seguro."""
+    pass
+
+
+class UpdateNetworkError(UpdateExecutionError):
+    """Error de red, DNS o timeout al conectar con GitHub."""
+    pass
+
+
+class UpdateRateLimitError(UpdateExecutionError):
+    """Límite de peticiones de la API de GitHub excedido temporalmente."""
+    pass
+
+
+class UpdatePermissionError(UpdateExecutionError):
+    """Permisos insuficientes o archivo bloqueado en disco durante la actualización."""
+    pass
+
+
+def _windows_no_window_flags() -> int:
+    """Evita parpadeos de consolas cmd/git/pip en segundo plano en Windows."""
+    if sys.platform == "win32":
+        return int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return 0
+
+
+def _git_subprocess_env() -> Dict[str, str]:
+    """Desactiva prompts interactivos de credenciales para impedir bloqueos en segundo plano."""
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GCM_INTERACTIVE"] = "never"
+    return env
+
+
+def _resolve_requirements_file(repo_root: Path) -> Optional[Path]:
+    """Localiza el archivo real de dependencias Python (`requirements.txt` en raíz o `host/`)."""
+    for candidate in (repo_root / "requirements.txt", repo_root / "host" / "requirements.txt"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def detect_update_mode(repo_root: Path) -> str:
+    """Determina el modo real de actualización del Host: 'exe', 'git' o 'archive'."""
+    if bool(getattr(sys, "frozen", False)):
+        return "exe"
+    resolved = repo_root.resolve()
+    if (resolved / ".git").exists() and _find_git_executable() is not None:
+        return "git"
+    return "archive"
+
+
+def build_host_restart_command(repo_root: Path, argv: Optional[List[str]] = None) -> List[str]:
+    """
+    Construye una lista segura de argumentos (sin `shell=True`) para relanzar el Host
+    conservando los flags CLI originales sin fallar con `ModuleNotFoundError: host`.
+    """
+    args = list(sys.argv[1:] if argv is None else argv)
+    if bool(getattr(sys, "frozen", False)):
+        return [sys.executable] + args
+    return [sys.executable, "-m", "host.main"] + args
+
+
+def _translate_git_error(stderr_text: str, action: str) -> UpdateExecutionError:
+    """Convierte errores crípticos de git en mensajes claros y accionables en español."""
+    raw = (stderr_text or "").strip()
+    low = raw.lower()
+    if any(tok in low for tok in ("could not resolve host", "unable to access", "failed to connect", "timed out", "connection reset")):
+        return UpdateNetworkError(
+            f"No se pudo conectar con GitHub al {action}. Comprueba tu conexión a Internet y vuelve a intentarlo."
+        )
+    if any(tok in low for tok in ("permission denied", "access is denied", "unable to unlink", "could not lock")):
+        return UpdatePermissionError(
+            f"Permisos insuficientes o archivo bloqueado al {action}. Cierra otros procesos que usen la carpeta o ejecuta como Administrador."
+        )
+    if "not possible to fast-forward" in low or "divergent branches" in low:
+        return UpdateDirtyTreeError(
+            "La rama local diverge de origin/main. Sincroniza o respalda tus commits locales antes de actualizar automáticamente."
+        )
+    if "rate limit" in low or "429" in low:
+        return UpdateRateLimitError(
+            "GitHub limitó temporalmente las peticiones desde tu IP. Espera unos minutos y reintenta."
+        )
+    detail = raw.splitlines()[0][:200] if raw else "Error desconocido de Git."
+    return UpdateExecutionError(f"Error al {action}: {detail}")
+
+
+def _translate_http_error(exc: Exception, context: str) -> UpdateExecutionError:
+    """Convierte errores HTTP/urllib/socket en mensajes claros y accionables."""
+    if isinstance(exc, UpdateSecurityError):
+        raise exc
+    if isinstance(exc, urllib.error.HTTPError):
+        headers = exc.headers or {}
+        remaining = str(headers.get("X-RateLimit-Remaining", "")).strip()
+        if exc.code == 429 or (exc.code == 403 and (remaining == "0" or "rate limit" in str(exc).lower())):
+            reset_raw = str(headers.get("X-RateLimit-Reset", "")).strip()
+            extra = ""
+            if reset_raw.isdigit():
+                mins = max(1, int((int(reset_raw) - time.time() + 59) // 60))
+                extra = f" Inténtalo de nuevo en ~{mins} min."
+            return UpdateRateLimitError(
+                f"Límite de peticiones de la API de GitHub alcanzado al {context}.{extra}"
+            )
+        if exc.code == 404:
+            return UpdateExecutionError(f"Recurso de actualización no encontrado en GitHub (HTTP 404) al {context}.")
+        return UpdateExecutionError(f"GitHub devolvió HTTP {exc.code} al {context}. Inténtalo más tarde.")
+    if isinstance(exc, (urllib.error.URLError, TimeoutError, socket.timeout, socket.gaierror)):
+        return UpdateNetworkError(
+            f"Sin conexión con GitHub al {context}. Verifica tu red o firewall y vuelve a intentarlo."
+        )
+    if isinstance(exc, PermissionError):
+        return UpdatePermissionError(
+            f"Permisos insuficientes o archivo bloqueado al {context}. Ejecuta SecureDeck como Administrador si está en una carpeta protegida."
+        )
+    return UpdateExecutionError(f"Fallo al {context}: {exc}")
 
 
 def validate_https_github_url(url: str) -> str:
@@ -148,7 +271,7 @@ def create_config_backup(repo_root: Path) -> Optional[Path]:
     try:
         backup_dir = repo_root / "logs" / "backup_pre_update"
         backup_dir.mkdir(parents=True, exist_ok=True)
-        for rel_file in ("Iniciar_SecureDeck.bat", "install_host.ps1", "host/requirements.txt"):
+        for rel_file in ("Iniciar_SecureDeck.bat", "install_host.ps1", "requirements.txt", "host/requirements.txt"):
             src = repo_root / rel_file
             if src.exists() and src.is_file():
                 dst = backup_dir / Path(rel_file).name
@@ -189,6 +312,8 @@ def repair_and_update_git_repo(
         progress_callback("Verificando estado del repositorio Git...")
 
     # Comprobar si ya es un repositorio Git válido
+    git_env = _git_subprocess_env()
+    win_flags = _windows_no_window_flags()
     is_valid_git = False
     if (repo_root / ".git").exists():
         chk = subprocess.run(
@@ -197,6 +322,8 @@ def repair_and_update_git_repo(
             capture_output=True,
             text=True,
             timeout=10,
+            env=git_env,
+            creationflags=win_flags,
         )
         is_valid_git = (chk.returncode == 0 and chk.stdout.strip().lower() == "true")
 
@@ -205,21 +332,26 @@ def repair_and_update_git_repo(
         if progress_callback:
             progress_callback("Reparando repositorio Git local (auto-init)...")
 
-        subprocess.run([git_bin, "init"], cwd=str(repo_root), check=True, capture_output=True, text=True, timeout=15)
-        subprocess.run([git_bin, "remote", "remove", "origin"], cwd=str(repo_root), capture_output=True, text=True, timeout=10)
-        subprocess.run([git_bin, "remote", "add", "origin", validated_url], cwd=str(repo_root), check=True, capture_output=True, text=True, timeout=10)
+        subprocess.run([git_bin, "init"], cwd=str(repo_root), check=True, capture_output=True, text=True, timeout=15, env=git_env, creationflags=win_flags)
+        subprocess.run([git_bin, "remote", "remove", "origin"], cwd=str(repo_root), capture_output=True, text=True, timeout=10, env=git_env, creationflags=win_flags)
+        subprocess.run([git_bin, "remote", "add", "origin", validated_url], cwd=str(repo_root), check=True, capture_output=True, text=True, timeout=10, env=git_env, creationflags=win_flags)
 
         if progress_callback:
             progress_callback("Descargando última versión desde GitHub...")
-        fetch_res = subprocess.run(
-            [git_bin, "fetch", "origin", branch, "--depth=1"],
-            cwd=str(repo_root),
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
+        try:
+            fetch_res = subprocess.run(
+                [git_bin, "fetch", "origin", branch, "--depth=1"],
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                timeout=60,
+                env=git_env,
+                creationflags=win_flags,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise UpdateNetworkError("Tiempo de espera agotado al descargar la actualización desde GitHub.") from exc
         if fetch_res.returncode != 0:
-            raise UpdateExecutionError(f"No se pudo conectar con GitHub via Git: {fetch_res.stderr.strip()}")
+            raise _translate_git_error(fetch_res.stderr, "descargar desde GitHub")
 
         # Sincronizar árbol de trabajo con origin/main sin borrar archivos no rastreados (vault/logs/.venv)
         reset_res = subprocess.run(
@@ -228,30 +360,71 @@ def repair_and_update_git_repo(
             capture_output=True,
             text=True,
             timeout=30,
+            env=git_env,
+            creationflags=win_flags,
         )
         if reset_res.returncode != 0:
-            raise UpdateExecutionError(f"Error al aplicar sincronización Git: {reset_res.stderr.strip()}")
+            raise _translate_git_error(reset_res.stderr, "aplicar sincronización Git")
 
-        subprocess.run([git_bin, "branch", "-M", branch], cwd=str(repo_root), capture_output=True, text=True, timeout=10)
+        subprocess.run([git_bin, "branch", "-M", branch], cwd=str(repo_root), capture_output=True, text=True, timeout=10, env=git_env, creationflags=win_flags)
         return {
             "method": "git_repaired",
+            "update_mode": "git",
             "updated": True,
             "message": "Repositorio Git reparado y actualizado a la última versión.",
         }
 
     # Caso normal: el repositorio ya tiene .git válido
-    if progress_callback:
-        progress_callback("Comprobando actualizaciones en GitHub...")
-
-    fetch_res = subprocess.run(
-        [git_bin, "fetch", "origin", branch],
+    # 1. Verificar que el árbol de trabajo esté limpio de cambios trackeados sin commitear
+    status_res = subprocess.run(
+        [git_bin, "status", "--porcelain", "--untracked-files=no"],
         cwd=str(repo_root),
         capture_output=True,
         text=True,
-        timeout=45,
+        timeout=10,
+        env=git_env,
+        creationflags=win_flags,
     )
+    dirty_lines = [line.strip() for line in (status_res.stdout or "").splitlines() if line.strip()]
+    if dirty_lines:
+        sample = ", ".join(dirty_lines[:3])
+        extra = f" (+{len(dirty_lines) - 3} más)" if len(dirty_lines) > 3 else ""
+        raise UpdateDirtyTreeError(
+            f"Hay cambios locales sin guardar en el repositorio ({sample}{extra}). "
+            "Haz commit o ejecuta 'git stash' antes de actualizar para no perder tus cambios."
+        )
+
+    # 2. Validar que el remoto origin sea HTTPS GitHub oficial
+    origin_url_res = subprocess.run(
+        [git_bin, "remote", "get-url", "origin"],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        timeout=10,
+        env=git_env,
+        creationflags=win_flags,
+    )
+    origin_url = (origin_url_res.stdout or "").strip()
+    if origin_url:
+        validate_https_github_url(origin_url)
+
+    if progress_callback:
+        progress_callback("Comprobando actualizaciones en GitHub...")
+
+    try:
+        fetch_res = subprocess.run(
+            [git_bin, "fetch", "origin", branch],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            timeout=45,
+            env=git_env,
+            creationflags=win_flags,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise UpdateNetworkError("Tiempo de espera agotado al consultar actualizaciones en GitHub.") from exc
     if fetch_res.returncode != 0:
-        raise UpdateExecutionError(f"Error al consultar origin/{branch}: {fetch_res.stderr.strip()}")
+        raise _translate_git_error(fetch_res.stderr, f"consultar origin/{branch}")
 
     local_hash = subprocess.run(
         [git_bin, "rev-parse", "HEAD"],
@@ -259,6 +432,8 @@ def repair_and_update_git_repo(
         capture_output=True,
         text=True,
         timeout=10,
+        env=git_env,
+        creationflags=win_flags,
     ).stdout.strip()
 
     remote_hash = subprocess.run(
@@ -267,41 +442,40 @@ def repair_and_update_git_repo(
         capture_output=True,
         text=True,
         timeout=10,
+        env=git_env,
+        creationflags=win_flags,
     ).stdout.strip()
 
     if local_hash and remote_hash and local_hash == remote_hash:
         return {
             "method": "git",
+            "update_mode": "git",
             "updated": False,
             "commit": local_hash[:7],
             "message": f"Ya tienes la última versión instalada ({local_hash[:7]}).",
         }
 
     if progress_callback:
-        progress_callback("Descargando cambios desde GitHub...")
+        progress_callback("Aplicando actualización rápida (git pull --ff-only)...")
 
-    pull_res = subprocess.run(
-        [git_bin, "pull", "--rebase", "--autostash", "origin", branch],
-        cwd=str(repo_root),
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    if pull_res.returncode != 0:
-        # Abortar rebase si quedó a medias y sincronizar con origin/branch
-        subprocess.run([git_bin, "rebase", "--abort"], cwd=str(repo_root), capture_output=True, timeout=10)
-        reset_res = subprocess.run(
-            [git_bin, "reset", "--hard", f"origin/{branch}"],
+    try:
+        pull_res = subprocess.run(
+            [git_bin, "pull", "--ff-only", "origin", branch],
             cwd=str(repo_root),
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=60,
+            env=git_env,
+            creationflags=win_flags,
         )
-        if reset_res.returncode != 0:
-            raise UpdateExecutionError(f"Error aplicando cambios Git: {pull_res.stderr.strip()}")
+    except subprocess.TimeoutExpired as exc:
+        raise UpdateNetworkError("Tiempo de espera agotado al descargar los cambios desde GitHub.") from exc
+    if pull_res.returncode != 0:
+        raise _translate_git_error(pull_res.stderr, "aplicar git pull --ff-only")
 
     return {
         "method": "git",
+        "update_mode": "git",
         "updated": True,
         "commit": remote_hash[:7] if remote_hash else "",
         "message": f"Servidor actualizado exitosamente a la versión {remote_hash[:7] if remote_hash else 'latest'}.",
@@ -377,7 +551,7 @@ def update_via_https_zip(
         except UpdateSecurityError:
             raise
         except Exception as e:
-            raise UpdateExecutionError(f"Fallo al descargar actualización HTTPS desde GitHub: {e}") from e
+            raise _translate_http_error(e, "descargar el paquete ZIP desde GitHub") from e
 
         if progress_callback:
             progress_callback("Verificando integridad anti-Zip-Slip y extrayendo archivos...")
@@ -392,30 +566,124 @@ def update_via_https_zip(
             progress_callback("Aplicando archivos actualizados conservando configuración...")
 
         files_copied = 0
-        for src_item in source_root.rglob("*"):
-            rel_path = src_item.relative_to(source_root)
-            if not rel_path.parts:
-                continue
-            if rel_path.parts[0] in PRESERVED_LOCAL_NAMES or src_item.name in PRESERVED_LOCAL_NAMES:
-                continue
+        try:
+            for src_item in source_root.rglob("*"):
+                rel_path = src_item.relative_to(source_root)
+                if not rel_path.parts:
+                    continue
+                if rel_path.parts[0] in PRESERVED_LOCAL_NAMES or src_item.name in PRESERVED_LOCAL_NAMES:
+                    continue
 
-            dest_item = (repo_root / rel_path).resolve()
-            # Validación adicional de confinamiento en repo_root
-            if os.path.normcase(os.path.commonpath([str(repo_root), str(dest_item)])) != os.path.normcase(str(repo_root)):
-                raise UpdateSecurityError(f"Intento de escritura fuera de raíz bloqueado: {rel_path}")
+                dest_item = (repo_root / rel_path).resolve()
+                # Validación adicional de confinamiento en repo_root
+                if os.path.normcase(os.path.commonpath([str(repo_root), str(dest_item)])) != os.path.normcase(str(repo_root)):
+                    raise UpdateSecurityError(f"Intento de escritura fuera de raíz bloqueado: {rel_path}")
 
-            if src_item.is_dir():
-                dest_item.mkdir(parents=True, exist_ok=True)
-            elif src_item.is_file():
-                dest_item.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src_item, dest_item)
-                files_copied += 1
+                if src_item.is_dir():
+                    dest_item.mkdir(parents=True, exist_ok=True)
+                elif src_item.is_file():
+                    dest_item.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src_item, dest_item)
+                    files_copied += 1
+        except PermissionError as perm_err:
+            raise UpdatePermissionError(
+                "No se pudieron sobrescribir los archivos por falta de permisos o bloqueo en Windows. "
+                "Ejecuta el Host como Administrador o cierra procesos bloqueando la carpeta."
+            ) from perm_err
 
     return {
         "method": "https_zip",
+        "update_mode": "archive",
         "updated": True,
         "files_updated": files_copied,
         "message": f"Actualización completada vía HTTPS ZIP ({files_copied} archivos sincronizados).",
+    }
+
+
+def apply_frozen_exe_update(
+    target_exe: Path,
+    download_url: str,
+    expected_sha256: str,
+    timeout_seconds: float = 60.0,
+) -> Dict[str, Any]:
+    """
+    Descarga y verifica un ejecutable `.exe` oficial mediante SHA-256 en tiempo constante
+    y realiza reemplazo atómico compatible con archivos en ejecución en Windows
+    (renombrando el binario en uso a `.old` y sustituyéndolo con `os.replace`).
+    """
+    validated_url = validate_https_github_url(download_url)
+    clean_hash = (expected_sha256 or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", clean_hash):
+        raise UpdateSecurityError("Huella SHA-256 esperada inválida para el ejecutable de actualización.")
+
+    target_exe = target_exe.resolve()
+    staged_exe = target_exe.with_name(f"{target_exe.name}.new")
+    backup_exe = target_exe.with_name(f"{target_exe.name}.old")
+    ssl_ctx = ssl.create_default_context()
+    req = urllib.request.Request(
+        validated_url,
+        headers={"User-Agent": "SecureDeck-ZeroTrust-Updater/2.0"},
+    )
+
+    hasher = hashlib.sha256()
+    max_bytes = 250 * 1024 * 1024
+    downloaded = 0
+    try:
+        with _open_validated_https_stream(req, ssl_ctx, timeout=timeout_seconds) as resp, open(staged_exe, "wb") as out_f:
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                downloaded += len(chunk)
+                if downloaded > max_bytes:
+                    raise UpdateSecurityError("El ejecutable descargado excede el tamaño máximo de seguridad.")
+                hasher.update(chunk)
+                out_f.write(chunk)
+    except UpdateSecurityError:
+        staged_exe.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        staged_exe.unlink(missing_ok=True)
+        raise _translate_http_error(exc, "descargar el ejecutable de actualización") from exc
+
+    actual_hash = hasher.hexdigest().lower()
+    if not hmac.compare_digest(actual_hash, clean_hash):
+        staged_exe.unlink(missing_ok=True)
+        raise UpdateSecurityError(
+            "Verificación SHA-256 fallida para el ejecutable descargado. Actualización abortada."
+        )
+
+    try:
+        if backup_exe.exists():
+            backup_exe.unlink(missing_ok=True)
+        if target_exe.exists():
+            os.replace(target_exe, backup_exe)
+        os.replace(staged_exe, target_exe)
+    except PermissionError as perm_err:
+        staged_exe.unlink(missing_ok=True)
+        if backup_exe.exists() and not target_exe.exists():
+            try:
+                os.replace(backup_exe, target_exe)
+            except OSError as rb_err:
+                logger.warning("No se pudo restaurar el ejecutable anterior tras fallo de permisos: %s", rb_err)
+        raise UpdatePermissionError(
+            "No se pudo reemplazar el ejecutable en Windows por falta de permisos o bloqueo del sistema."
+        ) from perm_err
+    except OSError as os_err:
+        staged_exe.unlink(missing_ok=True)
+        if backup_exe.exists() and not target_exe.exists():
+            try:
+                os.replace(backup_exe, target_exe)
+            except OSError as rb_err:
+                logger.warning("No se pudo restaurar el ejecutable anterior tras fallo de E/S: %s", rb_err)
+        raise UpdateExecutionError(f"Error reemplazando ejecutable en disco: {os_err}") from os_err
+
+    return {
+        "method": "exe_sha256",
+        "update_mode": "exe",
+        "updated": True,
+        "sha256": actual_hash,
+        "message": "Ejecutable verificado con SHA-256 y reemplazado atómicamente.",
     }
 
 
@@ -477,12 +745,42 @@ def _get_local_git_commit(repo_root: Path) -> Optional[str]:
             capture_output=True,
             text=True,
             timeout=10,
+            env=_git_subprocess_env(),
+            creationflags=_windows_no_window_flags(),
         )
         sha = (res.stdout or "").strip()
         if res.returncode == 0 and re.fullmatch(r"[0-9a-fA-F]{7,40}", sha):
             return sha.lower()
     except Exception as exc:
         logger.debug("No se pudo leer HEAD local de Git: %s", exc)
+    return None
+
+
+def _get_remote_git_commit_via_ls_remote(repo_root: Path, branch: str = "main") -> Optional[str]:
+    """
+    Consulta el SHA remoto de `origin/<branch>` usando `git ls-remote` sin consumir cuota
+    de la API REST de GitHub (útil cuando la API pública devuelve HTTP 403 rate limit).
+    """
+    git_bin = _find_git_executable()
+    if not git_bin or not (repo_root / ".git").exists():
+        return None
+    try:
+        res = subprocess.run(
+            [git_bin, "ls-remote", "--heads", "origin", branch],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            timeout=15,
+            env=_git_subprocess_env(),
+            creationflags=_windows_no_window_flags(),
+        )
+        if res.returncode == 0:
+            first_line = (res.stdout or "").strip().splitlines()[0] if (res.stdout or "").strip() else ""
+            sha = first_line.split()[0].strip().lower() if first_line else ""
+            if re.fullmatch(r"[0-9a-f]{7,40}", sha):
+                return sha
+    except Exception as exc:
+        logger.debug("Fallback git ls-remote no disponible: %s", exc)
     return None
 
 
@@ -497,10 +795,11 @@ def check_for_host_update(
 ) -> Dict[str, Any]:
     """
     Comprueba de forma segura (HTTPS + whitelist GitHub) si existe una nueva versión
-    del Host comparando el commit local de Git contra `origin/<branch>` en GitHub
-    y consultando las notas de la última Release/commit sin modificar el árbol local.
+    del Host, detectando `update_mode` (`git` / `archive` / `exe`), tolerando rate-limits
+    con fallback a `git ls-remote` y sin modificar archivos locales.
     """
     repo_root = repo_root.resolve()
+    update_mode = detect_update_mode(repo_root)
     local_sha = _get_local_git_commit(repo_root)
     local_short = local_sha[:7] if local_sha else None
     display_current = f"{current_version} ({local_short})" if local_short else str(current_version)
@@ -520,8 +819,8 @@ def check_for_host_update(
     except UpdateSecurityError:
         raise
     except Exception as exc:
-        commit_error = exc
-        logger.debug("No se pudo consultar último commit remoto en GitHub: %s", exc)
+        commit_error = _translate_http_error(exc, "consultar la última versión en GitHub")
+        logger.debug("No se pudo consultar último commit remoto en GitHub: %s", commit_error)
 
     release_tag: Optional[str] = None
     release_notes = ""
@@ -536,12 +835,18 @@ def check_for_host_update(
     except UpdateSecurityError:
         raise
     except Exception as exc:
-        release_error = exc
-        logger.debug("No se pudo consultar última Release en GitHub: %s", exc)
+        release_error = _translate_http_error(exc, "consultar la última Release en GitHub")
+        logger.debug("No se pudo consultar última Release en GitHub: %s", release_error)
+
+    # Si la API REST falló (ej. rate limit 403), intentar fallback ligero vía `git ls-remote`
+    if remote_sha is None and update_mode == "git":
+        remote_sha = _get_remote_git_commit_via_ls_remote(repo_root, branch=branch)
 
     if remote_sha is None and release_tag is None:
-        cause = commit_error or release_error or RuntimeError("Sin respuesta de GitHub")
-        raise UpdateExecutionError(f"No se pudo consultar GitHub para comprobar actualizaciones: {cause}")
+        cause = commit_error or release_error
+        if isinstance(cause, UpdateExecutionError):
+            raise cause
+        raise UpdateNetworkError("No se pudo consultar GitHub para comprobar actualizaciones. Verifica tu conexión.")
 
     remote_short = remote_sha[:7] if remote_sha else None
     update_available = False
@@ -567,14 +872,15 @@ def check_for_host_update(
 
     notes = commit_notes if (update_available and commit_notes and not release_notes) else (release_notes or commit_notes)
     if update_available:
-        message = f"Nueva actualización disponible ({latest_version})."
+        message = f"Nueva actualización disponible ({latest_version}) [modo {update_mode}]."
     else:
-        message = f"El Host ya está actualizado ({display_current})."
+        message = f"El Host ya está actualizado ({display_current}) [modo {update_mode}]."
 
     return {
         "current_version": display_current,
         "latest_version": latest_version,
         "update_available": bool(update_available),
+        "update_mode": update_mode,
         "release_notes": notes,
         "message": message,
         "local_commit": local_short,
@@ -592,21 +898,41 @@ def perform_resilient_update(
     """
     Orquesta el proceso completo de actualización resiliente:
     1. Crea copia de seguridad previa.
-    2. Intenta actualizar/reparar vía Git; si Git no está instalado o falla, usa fallback HTTPS ZIP.
-    3. Si hubo cambios y install_dependencies=True, actualiza dependencias pip.
+    2. Actualiza mediante Git (`git fetch` + árbol limpio + `git pull --ff-only`).
+       Solo recurre al fallback seguro HTTPS ZIP si Git no está instalado o el directorio no es un repo Git
+       (jamás sobrescribe silenciosamente un árbol sucio ni oculta errores de red/permisos/rate-limit).
+    3. Si hubo cambios y install_dependencies=True, instala dependencias desde el `requirements.txt` real.
     """
     repo_root = repo_root.resolve()
     create_config_backup(repo_root)
 
     result: Dict[str, Any]
+    has_git_dir = (repo_root / ".git").exists()
     try:
         result = repair_and_update_git_repo(
             repo_root=repo_root,
             repo_url=repo_url,
             progress_callback=progress_callback,
         )
-    except (FileNotFoundError, UpdateExecutionError) as git_err:
-        logger.warning("Actualización vía Git no disponible (%s). Activando fallback seguro HTTPS ZIP...", git_err)
+    except (
+        UpdateSecurityError,
+        UpdateDirtyTreeError,
+        UpdateNetworkError,
+        UpdateRateLimitError,
+        UpdatePermissionError,
+    ):
+        raise
+    except FileNotFoundError as git_missing:
+        logger.warning("Git no instalado (%s). Activando fallback seguro HTTPS ZIP...", git_missing)
+        result = update_via_https_zip(
+            repo_root=repo_root,
+            zip_url=zip_url,
+            progress_callback=progress_callback,
+        )
+    except UpdateExecutionError as git_err:
+        if has_git_dir:
+            raise
+        logger.warning("Auto-reparación Git no disponible sin '.git' (%s). Activando fallback seguro HTTPS ZIP...", git_err)
         result = update_via_https_zip(
             repo_root=repo_root,
             zip_url=zip_url,
@@ -614,18 +940,25 @@ def perform_resilient_update(
         )
 
     if install_dependencies and result.get("updated"):
-        req_file = repo_root / "host" / "requirements.txt"
-        if req_file.exists():
+        req_file = _resolve_requirements_file(repo_root)
+        if req_file is not None:
             if progress_callback:
                 progress_callback("Verificando dependencias de Python (pip)...")
             try:
-                subprocess.run(
+                pip_res = subprocess.run(
                     [sys.executable, "-m", "pip", "install", "-r", str(req_file), "--quiet"],
                     cwd=str(repo_root),
                     capture_output=True,
                     text=True,
-                    timeout=120,
+                    timeout=180,
+                    creationflags=_windows_no_window_flags(),
                 )
+                if pip_res.returncode != 0:
+                    logger.warning(
+                        "pip install terminó con código %s: %s",
+                        pip_res.returncode,
+                        (pip_res.stderr or "").strip()[:240],
+                    )
             except Exception as pip_err:
                 logger.warning("Advertencia al actualizar dependencias pip: %s", pip_err)
 

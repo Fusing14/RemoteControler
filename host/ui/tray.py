@@ -15,12 +15,16 @@ Orquesta:
 from __future__ import annotations
 
 import logging
+import subprocess
 import threading
+import time
 import webbrowser
+from pathlib import Path
 from typing import Callable, Optional
 
 from PIL import Image, ImageDraw
 
+from host.core.updater import build_host_restart_command
 from host.ui.web_panel import (
     DEFAULT_WEB_PANEL_PORT,
     HostServerController,
@@ -94,6 +98,9 @@ class HostTrayApplication:
         self._browser_opener = browser_opener
         self._stop_event = threading.Event()
         self._tray_icon: object | None = None
+        self._restart_requested = False
+        self._repo_root = Path(__file__).resolve().parent.parent.parent
+        self.controller.set_restart_handler(self.schedule_restart)
 
     @property
     def authenticated_panel_url(self) -> str:
@@ -132,6 +139,35 @@ class HostTrayApplication:
                 logger.debug("Error no crítico deteniendo icono de bandeja: %s", exc)
         self.panel_server.stop()
         self.controller.shutdown()
+
+    def schedule_restart(self, delay_seconds: float = 1.2) -> None:
+        """
+        Programa un reinicio ordenado del Host tras un breve margen para permitir
+        que la respuesta HTTP del Panel Web se entregue antes de cerrar puertos.
+        """
+        self._restart_requested = True
+
+        def _delayed_restart() -> None:
+            time.sleep(max(0.1, float(delay_seconds)))
+            self.request_exit()
+
+        threading.Thread(
+            target=_delayed_restart,
+            name="SecureDeck-Clean-Restart",
+            daemon=True,
+        ).start()
+
+    def _spawn_restarted_host(self) -> None:
+        """Relanza el Host una única vez después de haber liberado el Panel Web, `wss://` y `pystray`."""
+        if not self._restart_requested:
+            return
+        self._restart_requested = False
+        cmd = build_host_restart_command(self._repo_root)
+        try:
+            subprocess.Popen(cmd, cwd=str(self._repo_root))
+            logger.info("Nuevo proceso de SecureDeck Host lanzado tras cierre ordenado.")
+        except Exception as exc:
+            logger.error("No se pudo relanzar automáticamente SecureDeck Host: %s", exc)
 
     def _start_services(self) -> None:
         # 1. Arrancar primero el Panel Web Local en 127.0.0.1 para garantizar acceso siempre
@@ -188,6 +224,8 @@ class HostTrayApplication:
         finally:
             self.panel_server.stop()
             self.controller.shutdown()
+            if self._restart_requested:
+                self._spawn_restarted_host()
 
     def _wait_without_tray(self) -> None:
         print(f"[*] SecureDeck Panel Web Local activo en: {self.panel_server.base_url}")
@@ -200,6 +238,8 @@ class HostTrayApplication:
         finally:
             self.panel_server.stop()
             self.controller.shutdown()
+            if self._restart_requested:
+                self._spawn_restarted_host()
 
 
 def launch_web_tray(

@@ -63,7 +63,7 @@ from host.core.autostart import (
     create_desktop_shortcut,
 )
 from pathlib import Path
-from host.core.updater import perform_resilient_update
+from host.core.updater import build_host_restart_command, perform_resilient_update
 from host.transport.network_utils import (
     StartupDiagnostic,
     StartupErrorKind,
@@ -1958,7 +1958,7 @@ class HostDashboardApp:
                         parent=self.root,
                     )
                     self._stop_server()
-                    subprocess.Popen([sys.executable] + sys.argv, cwd=str(repo_root))
+                    subprocess.Popen(build_host_restart_command(repo_root), cwd=str(repo_root))
                     self.root.destroy()
 
                 self.root.after(0, restart)

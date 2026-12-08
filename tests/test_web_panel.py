@@ -24,7 +24,9 @@ from host.core.storage.device_store import TrustedDeviceStore
 from host.core.storage.host_config import HostConfig
 from host.core.storage.pairing import PairingManager
 from host.core.updater import (
+    UpdateDirtyTreeError,
     UpdateExecutionError,
+    UpdateRateLimitError,
     UpdateSecurityError,
     _sanitize_release_notes,
     check_for_host_update,
@@ -555,13 +557,14 @@ def test_host_update_check_apply_concurrency_and_zero_trust(isolated_panel_env, 
             branch_api_url="https://evil.example/commits/main",
         )
 
-    # 1. GET /api/update/check -> actualización disponible
+    # 1. GET /api/update/check -> actualización disponible (incluye update_mode)
     with patch(
         "host.ui.web_panel.check_for_host_update",
         return_value={
             "current_version": "2.0.0 (9c54ec5)",
             "latest_version": "v2.1.0 (abc1234)",
             "update_available": True,
+            "update_mode": "git",
             "release_notes": "Mejoras de seguridad y estabilidad.",
             "message": "Nueva actualización disponible (v2.1.0).",
         },
@@ -571,6 +574,7 @@ def test_host_update_check_apply_concurrency_and_zero_trust(isolated_panel_env, 
         body = chk_avail.json()
         assert body["ok"] is True
         assert body["update_available"] is True
+        assert body["update_mode"] == "git"
         assert body["current_version"] == "2.0.0 (9c54ec5)"
         assert body["latest_version"] == "v2.1.0 (abc1234)"
         assert body["release_notes"] == "Mejoras de seguridad y estabilidad."
@@ -591,22 +595,24 @@ def test_host_update_check_apply_concurrency_and_zero_trust(isolated_panel_env, 
         assert chk_same.json()["ok"] is True
         assert chk_same.json()["update_available"] is False
 
-    # 3. GET /api/update/check -> error controlado de red/seguridad
+    # 3. GET /api/update/check -> error controlado de red/rate-limit
     with patch(
         "host.ui.web_panel.check_for_host_update",
-        side_effect=UpdateExecutionError("Sin conexión a GitHub."),
+        side_effect=UpdateRateLimitError("Límite de peticiones de la API de GitHub alcanzado."),
     ):
         chk_err = client.get("/api/update/check")
         assert chk_err.status_code == 200
         assert chk_err.json()["ok"] is False
         assert chk_err.json()["update_available"] is False
+        assert chk_err.json()["update_mode"] in ("git", "archive", "exe")
         assert "GitHub" in chk_err.json()["message"]
 
-    # 4. POST /api/update/apply -> actualización aplicada con reinicio manual requerido
+    # 4. POST /api/update/apply -> sin restart_handler indica reinicio manual
     with patch(
         "host.ui.web_panel.perform_resilient_update",
         return_value={
             "method": "git",
+            "update_mode": "git",
             "updated": True,
             "commit": "abc1234",
             "message": "Servidor actualizado exitosamente a la versión abc1234.",
@@ -622,17 +628,42 @@ def test_host_update_check_apply_concurrency_and_zero_trust(isolated_panel_env, 
         assert "Reinicia" in body["message"]
         mock_apply.assert_called_once()
 
-    # 5. POST /api/update/apply -> error controlado registra HOST_UPDATE_FAILED
+    # 4b. POST /api/update/apply -> con restart_handler programa reinicio automático limpio
+    restart_calls: list[bool] = []
+    controller.set_restart_handler(lambda: restart_calls.append(True))
+    try:
+        with patch(
+            "host.ui.web_panel.perform_resilient_update",
+            return_value={
+                "method": "git",
+                "update_mode": "git",
+                "updated": True,
+                "commit": "def5678",
+                "message": "Servidor actualizado exitosamente a la versión def5678.",
+            },
+        ):
+            apply_auto = client.post("/api/update/apply")
+            assert apply_auto.status_code == 200
+            body = apply_auto.json()
+            assert body["ok"] is True
+            assert body["updated"] is True
+            assert body["will_restart"] is True
+            assert body["restart_required"] is False
+            assert len(restart_calls) == 1
+    finally:
+        controller.set_restart_handler(None)
+
+    # 5. POST /api/update/apply -> error controlado (árbol sucio / red) registra HOST_UPDATE_FAILED
     with patch(
         "host.ui.web_panel.perform_resilient_update",
-        side_effect=UpdateExecutionError("Fallo al descargar ZIP desde GitHub."),
+        side_effect=UpdateDirtyTreeError("Hay cambios locales sin guardar en el repositorio."),
     ):
         apply_err = client.post("/api/update/apply")
         assert apply_err.status_code == 200
         body = apply_err.json()
         assert body["ok"] is False
         assert body["updated"] is False
-        assert "ZIP" in body["message"]
+        assert "cambios locales" in body["message"].lower()
 
     # 6. Protección anti-concurrencia (_update_lock ocupado -> HTTP 409)
     assert controller._update_lock.acquire(blocking=False) is True
