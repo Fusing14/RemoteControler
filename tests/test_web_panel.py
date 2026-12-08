@@ -19,7 +19,9 @@ from host.core.crypto.signer import (
     compute_device_id,
     generate_ed25519_keypair,
     public_key_to_raw_bytes,
+    sign_canonical,
 )
+from host.core.security.anti_replay import AntiReplayValidator
 from host.core.storage.device_store import TrustedDeviceStore
 from host.core.storage.host_config import HostConfig
 from host.core.storage.pairing import PairingManager
@@ -31,8 +33,18 @@ from host.core.updater import (
     _sanitize_release_notes,
     check_for_host_update,
 )
-from host.engine.handlers.discord_rpc import DiscordRpcError
-from host.engine.handlers.spotify_controller import SpotifyControllerError
+from host.engine.contracts.commands import CommandCatalog
+from host.engine.contracts.envelope import SignedEnvelope
+from host.engine.dispatcher import CommandDispatcher, ExecutionStatus
+from host.engine.handlers.discord_rpc import (
+    DiscordRpcError,
+    _rpc_client,
+    set_discord_rpc_credentials,
+)
+from host.engine.handlers.spotify_controller import (
+    SpotifyControllerError,
+    set_spotify_credentials,
+)
 from host.ui.tray import HostTrayApplication, build_tray_icon_image
 from host.ui.web_panel import (
     HostServerController,
@@ -443,20 +455,45 @@ def test_discord_and_spotify_authorize_endpoints_zero_trust_and_flows(isolated_p
         assert "Discord" in body["message"]
         mock_dc_auth.assert_not_called()
 
-    # 3. Discord abierto y autorización exitosa (mock) -> cero secretos en respuesta/logs
+    # 3a. Si authorize_discord_rpc retorna sin persistir token en DPAPI -> debe responder ok: False
     with patch("host.ui.web_panel.is_discord_process_running", return_value=True), \
          patch(
              "host.ui.web_panel.authorize_discord_rpc",
              return_value={"status": "success", "authorized": True, "username": "MarcoDev"},
-         ) as mock_dc_auth:
+         ):
+        dc_unpersisted = client.post("/api/discord/authorize")
+        assert dc_unpersisted.status_code == 200
+        assert dc_unpersisted.json()["ok"] is False
+        assert dc_unpersisted.json()["oauth_authorized"] is False
+
+    # 3b. Discord abierto y autorización exitosa con persistencia real en DPAPI -> cero secretos en respuesta/logs
+    dc_access_tok = "dc_live_access_token_secret_9876"
+
+    def _fake_dc_auth(client_id, client_secret, redirect_uri, timeout_seconds=45.0):
+        set_discord_rpc_credentials(
+            client_id=client_id,
+            client_secret=client_secret,
+            access_token=dc_access_tok,
+            refresh_token="dc_live_refresh_token_secret_5432",
+            redirect_uri=redirect_uri,
+        )
+        return {"status": "success", "authorized": True, "username": "MarcoDev"}
+
+    with patch("host.ui.web_panel.is_discord_process_running", return_value=True), \
+         patch("host.ui.web_panel.authorize_discord_rpc", side_effect=_fake_dc_auth) as mock_dc_auth, \
+         patch("host.ui.web_panel.reload_discord_rpc_client", return_value=True) as mock_dc_reload:
         dc_ok = client.post("/api/discord/authorize")
         assert dc_ok.status_code == 200
         body = dc_ok.json()
         assert body["ok"] is True
         assert body["authorized"] is True
+        assert body["oauth_authorized"] is True
+        assert body["hot_reloaded"] is True
         assert body["username"] == "MarcoDev"
         assert dc_secret not in json.dumps(body)
+        assert dc_access_tok not in json.dumps(body)
         mock_dc_auth.assert_called_once()
+        mock_dc_reload.assert_called_once_with(prewarm=True)
         call_kwargs = mock_dc_auth.call_args.kwargs
         assert call_kwargs["client_id"] == "112233445566778899"
         assert call_kwargs["client_secret"] == dc_secret
@@ -474,18 +511,40 @@ def test_discord_and_spotify_authorize_endpoints_zero_trust_and_flows(isolated_p
         assert body["authorized"] is False
         assert "Discord" in body["message"]
 
-    # 5. Spotify autorización OAuth2 exitosa (mock con open_browser=True)
+    # 5a. Si authorize_spotify_oauth2 retorna sin persistir token en DPAPI -> debe responder ok: False
     with patch(
         "host.ui.web_panel.authorize_spotify_oauth2",
         return_value={"authorized": True, "display_name": "Marco Spotify"},
-    ) as mock_sp_auth:
+    ):
+        sp_unpersisted = client.post("/api/spotify/authorize")
+        assert sp_unpersisted.status_code == 200
+        assert sp_unpersisted.json()["ok"] is False
+        assert sp_unpersisted.json()["oauth_authorized"] is False
+
+    # 5b. Spotify autorización OAuth2 exitosa con persistencia real en DPAPI (open_browser=True)
+    sp_access_tok = "sp_live_access_token_secret_4321"
+
+    def _fake_sp_auth(client_id, client_secret, redirect_uri, timeout_seconds=90.0, open_browser=True):
+        set_spotify_credentials(
+            client_id=client_id,
+            client_secret=client_secret,
+            redirect_uri=redirect_uri,
+            access_token=sp_access_tok,
+            refresh_token="sp_live_refresh_token_secret_8765",
+        )
+        return {"authorized": True, "display_name": "Marco Spotify"}
+
+    with patch("host.ui.web_panel.authorize_spotify_oauth2", side_effect=_fake_sp_auth) as mock_sp_auth:
         sp_ok = client.post("/api/spotify/authorize")
         assert sp_ok.status_code == 200
         body = sp_ok.json()
         assert body["ok"] is True
         assert body["authorized"] is True
+        assert body["oauth_authorized"] is True
+        assert body["hot_reloaded"] is True
         assert body["display_name"] == "Marco Spotify"
         assert sp_secret not in json.dumps(body)
+        assert sp_access_tok not in json.dumps(body)
         mock_sp_auth.assert_called_once()
         call_kwargs = mock_sp_auth.call_args.kwargs
         assert call_kwargs["client_id"] == "spotify_id_123456"
@@ -507,6 +566,8 @@ def test_discord_and_spotify_authorize_endpoints_zero_trust_and_flows(isolated_p
     logs_text = json.dumps(client.get("/api/logs?limit=100").json())
     assert dc_secret not in logs_text
     assert sp_secret not in logs_text
+    assert dc_access_tok not in logs_text
+    assert sp_access_tok not in logs_text
     assert "DISCORD_OAUTH_AUTHORIZED" in logs_text
     assert "SPOTIFY_OAUTH_AUTHORIZED" in logs_text
 
@@ -683,3 +744,150 @@ def test_host_update_check_apply_concurrency_and_zero_trust(isolated_panel_env, 
     assert "HOST_UPDATE_STARTED" in logs_text
     assert "HOST_UPDATE_APPLIED" in logs_text
     assert "HOST_UPDATE_FAILED" in logs_text
+
+
+def test_oauth_hot_reload_end_to_end_mobile_commands_without_host_restart(isolated_panel_env):
+    """
+    Flujo completo de extremo a extremo sin reiniciar el Host:
+    1. Estado inicial no autorizado -> `/api/status` y `/api/config` en `oauth_authorized: False`.
+    2. Comandos del móvil (Discord y Spotify) a través de `CommandDispatcher` son rechazados
+       con error claro indicando qué integración falta autorizar.
+    3. Autorización vía `POST /api/discord/authorize` y `POST /api/spotify/authorize` persiste
+       tokens en DPAPI y recarga en caliente los controladores en memoria.
+    4. `/api/status` y `/api/config` pasan de inmediato a `oauth_authorized: True`.
+    5. SIN reiniciar el Host, los mismos comandos del móvil se ejecutan con éxito al instante.
+    """
+    import secrets as _secrets
+    import time as _time
+
+    client: TestClient = isolated_panel_env["client"]
+    token: str = isolated_panel_env["token"]
+    device_store: TrustedDeviceStore = isolated_panel_env["device_store"]
+    _authenticate_client(client, token)
+
+    # Registrar teléfono de confianza y crear el CommandDispatcher que usa el servidor WebSocket
+    priv_key, pub_key = generate_ed25519_keypair()
+    pub_raw = public_key_to_raw_bytes(pub_key)
+    device_id = compute_device_id(pub_raw)
+    device_store.register_device(device_id, pub_raw, label="Pixel Test")
+    dispatcher = CommandDispatcher(
+        device_store,
+        AntiReplayValidator(max_clock_skew_seconds=30, nonce_ttl_seconds=60),
+    )
+
+    def _dispatch_mobile_cmd(command_id: CommandCatalog, payload: dict):
+        env_data = {
+            "device_id": device_id,
+            "timestamp_utc": int(_time.time()),
+            "nonce": _secrets.token_hex(16),
+            "command_id": command_id.value,
+            "payload": payload,
+        }
+        sig = sign_canonical(priv_key, env_data)
+        envelope = SignedEnvelope(**env_data, signature=sig)
+        return dispatcher.dispatch_safe(envelope)
+
+    # Guardar credenciales base (sin tokens OAuth aún) + probar actualización parcial sin reenviar client_id
+    assert client.post(
+        "/api/config",
+        json={
+            "discord": {"client_id": "998877665544332211", "client_secret": "dc_secret_e2e"},
+            "spotify": {"client_id": "sp_client_e2e", "client_secret": "sp_secret_e2e"},
+        },
+    ).status_code == 200
+    assert client.post(
+        "/api/config",
+        json={"spotify": {"redirect_uri": "http://127.0.0.1:8888/callback"}},
+    ).status_code == 200
+
+    # 1. Estado inicial: configurado pero NO autorizado OAuth
+    st0 = client.get("/api/status").json()
+    cfg0 = client.get("/api/config").json()
+    assert st0["discord"]["oauth_authorized"] is False
+    assert st0["spotify"]["oauth_authorized"] is False
+    assert cfg0["discord"]["oauth_authorized"] is False
+    assert cfg0["spotify"]["oauth_authorized"] is False
+
+    # 2. Comandos móviles rechazados con mensaje claro antes de autorizar
+    with patch("host.engine.handlers.discord_rpc.is_discord_process_running", return_value=True):
+        dc_before = _dispatch_mobile_cmd(CommandCatalog.DISCORD_ACTION, {"action": "disconnect"})
+        assert dc_before.status == ExecutionStatus.ERROR
+        assert dc_before.error_code == "DISCORD_RPC_ERROR"
+        assert "Discord" in dc_before.message
+
+    sp_before = _dispatch_mobile_cmd(CommandCatalog.SPOTIFY_ACTION, {"action": "toggle_shuffle"})
+    assert sp_before.status == ExecutionStatus.ERROR
+    assert sp_before.error_code == "SPOTIFY_ERROR"
+    assert "Spotify" in sp_before.message
+
+    # 3. Autorizar Discord vía Panel Web (persistiendo token en DPAPI + hot-reload limpiando backoff)
+    def _complete_dc_oauth(client_id, client_secret, redirect_uri, timeout_seconds=45.0):
+        set_discord_rpc_credentials(
+            client_id=client_id,
+            client_secret=client_secret,
+            access_token="dc_e2e_access_token",
+            refresh_token="dc_e2e_refresh_token",
+            expires_at=_time.time() + 3600,
+            redirect_uri=redirect_uri,
+        )
+        return {"status": "success", "authorized": True, "username": "MarcoE2E"}
+
+    with patch("host.ui.web_panel.is_discord_process_running", return_value=True), \
+         patch("host.engine.handlers.discord_rpc.is_discord_process_running", return_value=True), \
+         patch("host.ui.web_panel.authorize_discord_rpc", side_effect=_complete_dc_oauth), \
+         patch.object(_rpc_client, "_ensure_connected_locked", return_value=True):
+        dc_auth_resp = client.post("/api/discord/authorize")
+        assert dc_auth_resp.status_code == 200
+        assert dc_auth_resp.json()["ok"] is True
+        assert dc_auth_resp.json()["oauth_authorized"] is True
+        assert dc_auth_resp.json()["hot_reloaded"] is True
+        assert _rpc_client._last_auth_fail_ts == 0.0
+
+    # 4. Autorizar Spotify vía Panel Web (persistiendo token en DPAPI + hot-reload limpiando cachés)
+    def _complete_sp_oauth(client_id, client_secret, redirect_uri, timeout_seconds=90.0, open_browser=True):
+        set_spotify_credentials(
+            client_id=client_id,
+            client_secret=client_secret,
+            redirect_uri=redirect_uri,
+            access_token="sp_e2e_access_token",
+            refresh_token="sp_e2e_refresh_token",
+            expires_at=_time.time() + 3600,
+        )
+        return {"authorized": True, "display_name": "Marco Spotify E2E"}
+
+    with patch("host.ui.web_panel.authorize_spotify_oauth2", side_effect=_complete_sp_oauth):
+        sp_auth_resp = client.post("/api/spotify/authorize")
+        assert sp_auth_resp.status_code == 200
+        assert sp_auth_resp.json()["ok"] is True
+        assert sp_auth_resp.json()["oauth_authorized"] is True
+        assert sp_auth_resp.json()["hot_reloaded"] is True
+
+    # 5. `/api/status` y `/api/config` reflejan inmediatamente `oauth_authorized: True`
+    st1 = client.get("/api/status").json()
+    cfg1 = client.get("/api/config").json()
+    assert st1["discord"]["oauth_authorized"] is True
+    assert st1["spotify"]["oauth_authorized"] is True
+    assert cfg1["discord"]["oauth_authorized"] is True
+    assert cfg1["spotify"]["oauth_authorized"] is True
+
+    # 6. SIN reiniciar el Host, los mismos comandos móviles ahora tienen éxito de inmediato
+    with patch("host.engine.handlers.discord_rpc.is_discord_process_running", return_value=True), \
+         patch("host.engine.handlers.discord_rpc._rpc_session_exchange", return_value=[{"evt": None, "data": {}}]):
+        dc_after = _dispatch_mobile_cmd(CommandCatalog.DISCORD_ACTION, {"action": "disconnect"})
+        assert dc_after.status == ExecutionStatus.SUCCESS
+        assert dc_after.data["mode"] == "rpc"
+        assert dc_after.data["disconnected"] is True
+
+    def _fake_spotify_api(method, endpoint_path, access_token, query=None, json_body=None, timeout_seconds=3.0):
+        assert access_token == "sp_e2e_access_token"
+        if endpoint_path == "/me/player":
+            return {"shuffle_state": False, "is_playing": True}
+        if endpoint_path == "/me/player/shuffle":
+            return None
+        return {}
+
+    with patch("host.engine.handlers.spotify_controller._spotify_api_request", side_effect=_fake_spotify_api):
+        sp_after = _dispatch_mobile_cmd(CommandCatalog.SPOTIFY_ACTION, {"action": "toggle_shuffle"})
+        assert sp_after.status == ExecutionStatus.SUCCESS
+        assert sp_after.data["mode"] == "spotify_api"
+        assert sp_after.data["shuffle_state"] is True

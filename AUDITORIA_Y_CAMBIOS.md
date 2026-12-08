@@ -874,3 +874,34 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 - **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
   - Re-ejecución íntegra idéntica: `py_compile` + auditoría AST (**77/77 OK, 0 violaciones**), `node --check host/ui/web/app.js` (**OK**) y `pytest tests -v` (**223/223 passed**).
   - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
+
+
+---
+
+## 30. Auditoría y Reparación del Flujo OAuth (Discord y Spotify) → DPAPI → WebSocket Móvil
+
+### 30.1 Causas Raíz Corregidas
+1. **Verificación real de persistencia DPAPI (`discord_rpc.py`, `spotify_controller.py`, `web_panel.py`):**
+   - Añadidos `has_discord_oauth_tokens()` y `has_spotify_oauth_tokens()` para comprobar que existe un `access_token` o `refresh_token` real y descifrable en DPAPI.
+   - Tanto `authorize_discord_rpc()` / `authorize_spotify_oauth2()` como `POST /api/discord/authorize` y `POST /api/spotify/authorize` verifican la lectura real en DPAPI antes de devolver `ok: true`; si el token no se persistió o falló el intercambio, devuelven `ok: false` con motivo accionable (parseando de forma segura `error`/`error_description` de Discord/Spotify sin exponer tokens ni secretos).
+2. **Recarga en caliente (*hot-reload*) inmediata para el servidor WebSocket sin reiniciar el Host:**
+   - **Discord (`reload_discord_rpc_client`):** limpia cualquier backoff de fallo previo (`_last_auth_fail_ts = 0.0`, `_last_error = None`), cierra cualquier handle obsoleto y precalienta la sesión IPC autenticada en `_rpc_client`.
+   - **Spotify (`reload_spotify_controller`):** limpia atómicamente `_liked_cache`, `_last_known_queue`, `_last_known_playback` y `_lyrics_cache` en `set_spotify_credentials()` y tras completar `POST /api/spotify/authorize`.
+3. **Callback Spotify dual IPv4 + IPv6 (`localhost` vs `127.0.0.1`) y auto-guardado en Panel Web:**
+   - `authorize_spotify_oauth2()` usa `allow_reuse_address = True` y, cuando la `redirect_uri` usa `localhost`, abre un listener auxiliar en `::1` además de `127.0.0.1` para evitar rechazos de conexión cuando Windows resuelve `localhost` por IPv6.
+   - `update_config()` conserva el `client_id` ya almacenado en DPAPI al actualizar parcialmente `client_secret` o `redirect_uri`, y `app.js` guarda automáticamente credenciales tecleadas en los campos antes de lanzar `/api/discord/authorize` o `/api/spotify/authorize`.
+4. **Sincronización de estado y errores claros para el móvil:**
+   - `GET /api/status`, `GET /api/config` y `DISCORD_STATUS` exponen de forma sincronizada `oauth_authorized`.
+   - Cuando falta autorización OAuth, las acciones móviles de Discord y Spotify devuelven un mensaje claro nombrando exactamente la integración pendiente en el Panel Web del Host.
+
+### 30.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
+- **Tests añadidos/ampliados:**
+  - [test_web_panel.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_web_panel.py): cobertura de verificación de persistencia DPAPI (rechazo `ok: false` si el token no se guarda) y nueva suite de integración `test_oauth_hot_reload_end_to_end_mobile_commands_without_host_restart` (estado inicial no autorizado → comandos móviles Discord/Spotify rechazados en `CommandDispatcher` → autorización en Panel Web con hot-reload → `/api/status` y `/api/config` en `oauth_authorized: true` → ejecución móvil exitosa al instante sin reiniciar el Host).
+- **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
+  - `py_compile` + auditoría AST Zero-Trust + HTML sin estilos inline: **77/77 Python OK, 0 violaciones**.
+  - `node --check host/ui/web/app.js`: **OK**.
+  - `pytest tests -v`: **224/224 passed**.
+  - Modificaciones realizadas durante la Vuelta 1: **0 líneas**.
+- **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
+  - Re-ejecución íntegra idéntica: `py_compile` + auditoría AST (**77/77 OK, 0 violaciones**), `node --check host/ui/web/app.js` (**OK**) y `pytest tests -v` (**224/224 passed**).
+  - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.

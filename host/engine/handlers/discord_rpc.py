@@ -421,6 +421,32 @@ def has_discord_rpc_credentials() -> bool:
     return get_discord_rpc_credentials() is not None
 
 
+def has_discord_oauth_tokens() -> bool:
+    """Indica si existen tokens OAuth2 reales de Discord persistidos y legibles en DPAPI."""
+    creds = get_discord_rpc_credentials()
+    return bool(creds and (creds.get("access_token") or creds.get("refresh_token")))
+
+
+def reload_discord_rpc_client(prewarm: bool = True) -> bool:
+    """
+    Recarga en caliente la instancia singleton `_rpc_client` usada por el servidor WebSocket
+    limpiando cualquier backoff de error previo y, si Discord está abierto con tokens válidos,
+    pre-estableciendo la sesión IPC autenticada sin reiniciar el Host.
+    """
+    _rpc_client.reset_session()
+    creds = get_discord_rpc_credentials()
+    if not creds or not (creds.get("access_token") or creds.get("refresh_token")):
+        return False
+    if prewarm and is_discord_process_running():
+        try:
+            with _rpc_client._lock:
+                return _rpc_client._ensure_connected_locked(creds, timeout_seconds=1.5)
+        except Exception as exc:
+            logger.debug("Precalentamiento best-effort de Discord RPC omitido: %s", exc)
+            return False
+    return True
+
+
 def disconnect_discord_rpc() -> None:
     """Cierra limpiamente cualquier conexión IPC persistente activa con Discord."""
     _rpc_client.reset_session()
@@ -804,7 +830,22 @@ def _oauth2_token_request(form_fields: Dict[str, str], timeout_seconds: float = 
                 raise DiscordRpcError("Discord OAuth2 no devolvió un access_token válido.")
             return data
     except urllib.error.HTTPError as e:
-        raise DiscordRpcError(f"Discord OAuth2 rechazó la solicitud (HTTP {e.code}). Verifica Client ID, Client Secret y Redirect URI.") from e
+        err_hint = ""
+        try:
+            err_raw = e.read().decode("utf-8", errors="replace")
+            err_json = json.loads(err_raw)
+            if isinstance(err_json, dict):
+                code_str = str(err_json.get("error") or "").strip()
+                desc_str = str(err_json.get("error_description") or "").strip()
+                parts = [p for p in (code_str, desc_str) if p]
+                if parts:
+                    err_hint = f" ({': '.join(parts)[:160]})"
+        except Exception as parse_exc:
+            logger.debug("No se pudo parsear cuerpo de error OAuth2 Discord: %s", type(parse_exc).__name__)
+        raise DiscordRpcError(
+            f"Discord OAuth2 rechazó la solicitud (HTTP {e.code}){err_hint}. "
+            "Verifica Client ID, Client Secret y Redirect URI en Discord Developer Portal."
+        ) from e
     except urllib.error.URLError as e:
         raise DiscordRpcError(f"No se pudo conectar con Discord OAuth2: {e.reason}") from e
     except DiscordRpcError:
@@ -1459,6 +1500,13 @@ def authorize_discord_rpc(
             redirect_uri=clean_redirect,
         )
 
+        # Verificación real de persistencia en DPAPI antes de declarar éxito
+        persisted = get_discord_rpc_credentials()
+        if not persisted or not persisted.get("access_token"):
+            raise DiscordRpcError(
+                "El intercambio OAuth2 completó, pero no se pudo verificar la persistencia cifrada del token en DPAPI."
+            )
+
         user_info = ((verify_resp.get("data") or {}).get("user") or {}) if isinstance(verify_resp.get("data"), dict) else {}
         username = user_info.get("global_name") or user_info.get("username") or "Usuario"
         return {
@@ -1912,6 +1960,7 @@ def get_discord_status() -> Dict[str, Any]:
     discord_running = is_discord_process_running()
     creds = get_discord_rpc_credentials()
     rpc_configured = bool(creds and creds.get("client_id"))
+    oauth_authorized = bool(creds and (creds.get("access_token") or creds.get("refresh_token")))
     stream_config = get_discord_stream_config()
     try:
         stream_windows = list_streamable_windows()
@@ -1932,6 +1981,7 @@ def get_discord_status() -> Dict[str, Any]:
             "discord_running": False,
             "rpc_connected": False,
             "rpc_configured": rpc_configured,
+            "oauth_authorized": oauth_authorized,
             "mute": False,
             "deaf": False,
             "noise_suppression": True,
@@ -1987,6 +2037,7 @@ def get_discord_status() -> Dict[str, Any]:
                     "discord_running": True,
                     "rpc_connected": True,
                     "rpc_configured": True,
+                    "oauth_authorized": True,
                     "mute": bool(vs_data.get("mute", False)),
                     "deaf": bool(vs_data.get("deaf", False)),
                     "noise_suppression": bool(vs_data.get("noise_suppression", True)),
@@ -2002,23 +2053,29 @@ def get_discord_status() -> Dict[str, Any]:
                 }
 
     # Fallback limpio: Discord está abierto pero sin enlace RPC activo todavía
-    if rpc_configured:
+    if rpc_configured and not oauth_authorized:
+        hint = (
+            "Falta autorizar Discord RPC. Abre el Panel Web del Host (Configuración → Discord) "
+            "y pulsa 'Autorizar / Conectar Discord'."
+        )
+    elif rpc_configured:
         last_err = _rpc_client.last_error
         hint = (
             f"Modo básico activo (atajos). {last_err}"
             if last_err
-            else "Modo básico activo (atajos). Pulsa 'Configurar Discord RPC' en el Host para autorizar el enlace en vivo."
+            else "Modo básico activo (atajos). Pulsa 'Autorizar / Conectar Discord' en el Panel Web del Host para reconectar el enlace en vivo."
         )
     else:
         hint = (
             "Modo básico activo (atajos Ctrl+Shift+M / Ctrl+Shift+D). "
-            "Para ver participantes, estado real y colgar llamadas, configura Discord RPC en el panel del Host."
+            "Para ver participantes, estado real y colgar llamadas, configura y autoriza Discord RPC en el Panel Web del Host."
         )
 
     return {
         "discord_running": True,
         "rpc_connected": False,
         "rpc_configured": rpc_configured,
+        "oauth_authorized": oauth_authorized,
         "mute": fb_mute,
         "deaf": fb_deaf,
         "noise_suppression": True,
@@ -2306,6 +2363,12 @@ def execute_discord_action(
             "message": "Modo básico (atajo Ctrl+Shift+D). Enlaza Discord RPC en el Host para sincronización total.",
         }
 
+    if not (creds and (creds.get("access_token") or creds.get("refresh_token"))):
+        raise DiscordRpcError(
+            f"Falta autorizar Discord RPC para ejecutar '{clean_action}'. "
+            "Abre el Panel Web del Host (Configuración → Discord) y pulsa 'Autorizar / Conectar Discord'."
+        )
     raise DiscordRpcError(
-        f"La acción '{clean_action}' requiere enlace RPC de Discord configurado y autorizado en el Host."
+        f"La acción '{clean_action}' requiere una sesión IPC activa de Discord RPC. "
+        "Verifica que Discord esté abierto o vuelve a autorizar Discord en el Panel Web del Host."
     )

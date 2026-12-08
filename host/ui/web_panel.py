@@ -72,8 +72,10 @@ from host.engine.handlers.discord_rpc import (
     clear_discord_rpc_credentials,
     get_discord_rpc_credentials,
     get_discord_stream_config,
+    has_discord_oauth_tokens,
     has_discord_rpc_credentials,
     is_discord_process_running,
+    reload_discord_rpc_client,
     set_discord_rpc_credentials,
     set_discord_stream_config,
 )
@@ -84,7 +86,9 @@ from host.engine.handlers.spotify_controller import (
     clear_spotify_credentials,
     get_spotify_credentials,
     has_spotify_credentials,
+    has_spotify_oauth_tokens,
     is_spotify_process_running,
+    reload_spotify_controller,
     set_spotify_credentials,
 )
 from host.engine.handlers.unlock import (
@@ -459,13 +463,11 @@ class HostServerController:
             status_label = "Servidor Detenido"
 
         stream_cfg = get_discord_stream_config()
-        discord_creds = get_discord_rpc_credentials()
         discord_configured = has_discord_rpc_credentials()
-        discord_oauth = bool(discord_creds and discord_creds.get("access_token"))
+        discord_oauth = has_discord_oauth_tokens()
         discord_running = is_discord_process_running()
-        spotify_creds = get_spotify_credentials()
         spotify_configured = has_spotify_credentials()
-        spotify_oauth = bool(spotify_creds and spotify_creds.get("access_token"))
+        spotify_oauth = has_spotify_oauth_tokens()
         spotify_running = is_spotify_process_running()
 
         return {
@@ -602,7 +604,8 @@ class HostServerController:
             "discord": {
                 "configured": bool(discord_creds and discord_creds.get("client_id")),
                 "has_client_secret": bool(discord_creds and discord_creds.get("client_secret")),
-                "has_oauth_tokens": bool(discord_creds and discord_creds.get("access_token")),
+                "has_oauth_tokens": bool(discord_creds and (discord_creds.get("access_token") or discord_creds.get("refresh_token"))),
+                "oauth_authorized": bool(discord_creds and (discord_creds.get("access_token") or discord_creds.get("refresh_token"))),
                 "redirect_uri": (
                     (discord_creds or {}).get("redirect_uri") or DISCORD_DEFAULT_REDIRECT_URI
                 ),
@@ -614,7 +617,8 @@ class HostServerController:
             "spotify": {
                 "configured": bool(spotify_creds and spotify_creds.get("client_id")),
                 "has_client_secret": bool(spotify_creds and spotify_creds.get("client_secret")),
-                "has_oauth_tokens": bool(spotify_creds and spotify_creds.get("access_token")),
+                "has_oauth_tokens": bool(spotify_creds and (spotify_creds.get("access_token") or spotify_creds.get("refresh_token"))),
+                "oauth_authorized": bool(spotify_creds and (spotify_creds.get("access_token") or spotify_creds.get("refresh_token"))),
                 "redirect_uri": (
                     (spotify_creds or {}).get("redirect_uri") or SPOTIFY_DEFAULT_REDIRECT_URI
                 ),
@@ -656,13 +660,21 @@ class HostServerController:
             if dc.clear_credentials:
                 clear_discord_rpc_credentials()
                 changed_sections.append("discord.credentials_cleared")
-            elif dc.client_id is not None and dc.client_id.strip():
-                set_discord_rpc_credentials(
-                    client_id=dc.client_id.strip(),
-                    client_secret=dc.client_secret.strip() if dc.client_secret else None,
-                    redirect_uri=dc.redirect_uri.strip() if dc.redirect_uri else None,
+            else:
+                existing_dc = get_discord_rpc_credentials() or {}
+                eff_dc_id = (dc.client_id or "").strip() or str(existing_dc.get("client_id") or "").strip()
+                has_dc_cred_update = bool(
+                    (dc.client_id and dc.client_id.strip())
+                    or (dc.client_secret and dc.client_secret.strip())
+                    or (dc.redirect_uri and dc.redirect_uri.strip())
                 )
-                changed_sections.append("discord.credentials")
+                if has_dc_cred_update and eff_dc_id:
+                    set_discord_rpc_credentials(
+                        client_id=eff_dc_id,
+                        client_secret=dc.client_secret.strip() if (dc.client_secret and dc.client_secret.strip()) else None,
+                        redirect_uri=dc.redirect_uri.strip() if (dc.redirect_uri and dc.redirect_uri.strip()) else None,
+                    )
+                    changed_sections.append("discord.credentials")
 
             if any(
                 v is not None
@@ -681,13 +693,21 @@ class HostServerController:
             if sp.clear_credentials:
                 clear_spotify_credentials()
                 changed_sections.append("spotify.credentials_cleared")
-            elif sp.client_id is not None and sp.client_id.strip():
-                set_spotify_credentials(
-                    client_id=sp.client_id.strip(),
-                    client_secret=sp.client_secret.strip() if sp.client_secret else None,
-                    redirect_uri=sp.redirect_uri.strip() if sp.redirect_uri else None,
+            else:
+                existing_sp = get_spotify_credentials() or {}
+                eff_sp_id = (sp.client_id or "").strip() or str(existing_sp.get("client_id") or "").strip()
+                has_sp_cred_update = bool(
+                    (sp.client_id and sp.client_id.strip())
+                    or (sp.client_secret and sp.client_secret.strip())
+                    or (sp.redirect_uri and sp.redirect_uri.strip())
                 )
-                changed_sections.append("spotify.credentials")
+                if has_sp_cred_update and eff_sp_id:
+                    set_spotify_credentials(
+                        client_id=eff_sp_id,
+                        client_secret=sp.client_secret.strip() if (sp.client_secret and sp.client_secret.strip()) else None,
+                        redirect_uri=sp.redirect_uri.strip() if (sp.redirect_uri and sp.redirect_uri.strip()) else None,
+                    )
+                    changed_sections.append("spotify.credentials")
 
         if patch.security is not None:
             sec = patch.security
@@ -757,20 +777,42 @@ class HostServerController:
                 redirect_uri=redirect_uri,
                 timeout_seconds=45.0,
             )
+            # Verificación real de persistencia en DPAPI antes de devolver ok: true
+            if not has_discord_oauth_tokens():
+                self.audit_logger.log_event(
+                    event_type="DISCORD_OAUTH_AUTHORIZED",
+                    result_status="FAILED",
+                    details={"source": "local_web_panel", "reason": "token_not_persisted"},
+                )
+                return {
+                    "ok": False,
+                    "authorized": False,
+                    "oauth_authorized": False,
+                    "discord_running": is_discord_process_running(),
+                    "message": (
+                        "La autorización de Discord finalizó, pero el token OAuth2 no se persistió en DPAPI. "
+                        "Revisa tus credenciales y vuelve a pulsar 'Autorizar / Conectar Discord'."
+                    ),
+                }
+
+            # Recarga en caliente del cliente IPC usado por el servidor WebSocket (sin reiniciar Host)
+            reloaded = reload_discord_rpc_client(prewarm=True)
             username = str((res or {}).get("username") or "Usuario")
             self.audit_logger.log_event(
                 event_type="DISCORD_OAUTH_AUTHORIZED",
                 result_status="AUTHORIZED",
-                details={"source": "local_web_panel"},
+                details={"source": "local_web_panel", "hot_reloaded": bool(reloaded)},
             )
             return {
                 "ok": True,
                 "authorized": True,
+                "oauth_authorized": True,
+                "hot_reloaded": bool(reloaded),
                 "discord_running": True,
                 "username": username,
                 "message": (
                     f"Discord autorizado y conectado como {username}. "
-                    "Permiso aceptado en la ventana de Discord y tokens cifrados en DPAPI."
+                    "Tokens verificados en DPAPI y controlador recargado en vivo para el móvil."
                 ),
             }
         except (DiscordRpcError, ValueError) as exc:
@@ -836,19 +878,40 @@ class HostServerController:
                 timeout_seconds=90.0,
                 open_browser=True,
             )
+            # Verificación real de persistencia en DPAPI antes de devolver ok: true
+            if not has_spotify_oauth_tokens():
+                self.audit_logger.log_event(
+                    event_type="SPOTIFY_OAUTH_AUTHORIZED",
+                    result_status="FAILED",
+                    details={"source": "local_web_panel", "reason": "token_not_persisted"},
+                )
+                return {
+                    "ok": False,
+                    "authorized": False,
+                    "oauth_authorized": False,
+                    "message": (
+                        "La autorización de Spotify finalizó, pero el token OAuth2 no se persistió en DPAPI. "
+                        "Revisa tus credenciales y vuelve a pulsar 'Autorizar / Conectar Spotify'."
+                    ),
+                }
+
+            # Recarga en caliente del controlador usado por el servidor WebSocket (sin reiniciar Host)
+            reloaded = reload_spotify_controller()
             display_name = str((res or {}).get("display_name") or "Usuario Spotify")
             self.audit_logger.log_event(
                 event_type="SPOTIFY_OAUTH_AUTHORIZED",
                 result_status="AUTHORIZED",
-                details={"source": "local_web_panel"},
+                details={"source": "local_web_panel", "hot_reloaded": bool(reloaded)},
             )
             return {
                 "ok": True,
                 "authorized": True,
+                "oauth_authorized": True,
+                "hot_reloaded": bool(reloaded),
                 "display_name": display_name,
                 "message": (
                     f"Spotify autorizado y conectado como {display_name}. "
-                    "Tokens OAuth2 cifrados localmente en Windows DPAPI."
+                    "Tokens verificados en DPAPI y controlador recargado en vivo para el móvil."
                 ),
             }
         except (SpotifyControllerError, ValueError) as exc:

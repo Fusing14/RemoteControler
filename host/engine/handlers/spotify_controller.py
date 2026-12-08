@@ -26,6 +26,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -188,6 +189,8 @@ def set_spotify_credentials(
     tmp_path.write_bytes(encrypted)
     tmp_path.replace(cfg_path)
     enforce_restrictive_acls(cfg_path)
+    # Invalidar cachés en memoria para adoptar las credenciales/tokens recién guardados al instante
+    reload_spotify_controller()
     return True
 
 
@@ -221,6 +224,32 @@ def get_spotify_credentials() -> Optional[Dict[str, Any]]:
 def has_spotify_credentials() -> bool:
     """Indica si existen credenciales de Spotify almacenadas en DPAPI."""
     return get_spotify_credentials() is not None
+
+
+def has_spotify_oauth_tokens() -> bool:
+    """Indica si existen tokens OAuth2 reales de Spotify persistidos y legibles en DPAPI."""
+    creds = get_spotify_credentials()
+    return bool(creds and (creds.get("access_token") or creds.get("refresh_token")))
+
+
+def reload_spotify_controller() -> bool:
+    """
+    Recarga en caliente el controlador de Spotify limpiando cachés de favoritos,
+    cola, letras y estado previo de reproducción para que el servidor WebSocket
+    use los nuevos tokens DPAPI inmediatamente sin reiniciar el Host.
+    """
+    with _spotify_lock:
+        _lyrics_cache.clear()
+        _liked_cache.clear()
+        _last_known_queue["track_id"] = None
+        _last_known_queue["items"] = []
+        _last_known_queue["fetched_at"] = 0.0
+        _last_known_playback["track_id"] = None
+        _last_known_playback["is_playing"] = False
+        _last_known_playback["shuffle_state"] = False
+        _last_known_playback["repeat_state"] = "off"
+        _last_known_playback["volume_percent"] = 50
+    return has_spotify_oauth_tokens()
 
 
 def clear_spotify_credentials() -> None:
@@ -330,8 +359,21 @@ def _spotify_token_request(
                 raise SpotifyControllerError("Spotify OAuth2 no devolvió un access_token válido.")
             return data
     except urllib.error.HTTPError as exc:
+        err_hint = ""
+        try:
+            err_raw = exc.read().decode("utf-8", errors="replace")
+            err_json = json.loads(err_raw)
+            if isinstance(err_json, dict):
+                code_str = str(err_json.get("error") or "").strip()
+                desc_str = str(err_json.get("error_description") or "").strip()
+                parts = [p for p in (code_str, desc_str) if p]
+                if parts:
+                    err_hint = f" ({': '.join(parts)[:160]})"
+        except Exception as parse_exc:
+            logger.debug("No se pudo parsear cuerpo de error OAuth2 Spotify: %s", type(parse_exc).__name__)
         raise SpotifyControllerError(
-            f"Spotify OAuth2 rechazó la solicitud (HTTP {exc.code}). Verifica Client ID, Client Secret y Redirect URI."
+            f"Spotify OAuth2 rechazó la solicitud (HTTP {exc.code}){err_hint}. "
+            "Verifica Client ID, Client Secret y Redirect URI en Spotify Developer Dashboard."
         ) from exc
     except urllib.error.URLError as exc:
         raise SpotifyControllerError(f"No se pudo conectar con Spotify OAuth2: {exc.reason}") from exc
@@ -508,40 +550,65 @@ def authorize_spotify_oauth2(
             self.wfile.write(body)
             callback_event.set()
 
+    class _LoopbackHTTPServer(HTTPServer):
+        allow_reuse_address = True
+
+    class _LoopbackHTTPServerV6(HTTPServer):
+        address_family = socket.AF_INET6
+        allow_reuse_address = True
+
+    servers: List[HTTPServer] = []
     try:
-        httpd = HTTPServer((bind_host, bind_port), _SpotifyCallbackHandler)
+        httpd_v4 = _LoopbackHTTPServer((bind_host, bind_port), _SpotifyCallbackHandler)
+        httpd_v4.timeout = 0.5
+        servers.append(httpd_v4)
     except OSError as exc:
         raise SpotifyControllerError(
-            f"No se pudo abrir el puerto local {bind_port} en 127.0.0.1 para recibir el callback OAuth2: {exc}"
+            f"No se pudo abrir el puerto local {bind_port} en 127.0.0.1 para recibir el callback OAuth2: {exc}. "
+            "Comprueba que no haya otro proceso usando ese puerto."
         ) from exc
 
-    httpd.timeout = 0.5
+    # Si la Redirect URI usa 'localhost', escuchar también en IPv6 ::1 (en Windows 'localhost' suele resolver a ::1)
+    parsed_redirect = urllib.parse.urlparse(clean_redirect)
+    if (parsed_redirect.hostname or "").lower() == "localhost" and socket.has_ipv6:
+        try:
+            httpd_v6 = _LoopbackHTTPServerV6(("::1", bind_port), _SpotifyCallbackHandler)
+            httpd_v6.timeout = 0.5
+            servers.append(httpd_v6)
+        except OSError as v6_exc:
+            logger.debug("Listener auxiliar IPv6 ::1:%s para callback Spotify omitido: %s", bind_port, v6_exc)
 
-    def _serve_until_done() -> None:
+    def _serve_until_done(srv: HTTPServer) -> None:
         deadline = time.monotonic() + max(5.0, timeout_seconds)
         while not callback_event.is_set() and time.monotonic() < deadline:
             try:
-                httpd.handle_request()
+                srv.handle_request()
             except OSError:
                 break
 
-    server_thread = threading.Thread(target=_serve_until_done, daemon=True)
-    server_thread.start()
+    server_threads = [
+        threading.Thread(target=_serve_until_done, args=(srv,), daemon=True)
+        for srv in servers
+    ]
+    for st in server_threads:
+        st.start()
     try:
         if open_browser:
             webbrowser.open(auth_url)
 
         if not callback_event.wait(timeout=max(5.0, timeout_seconds)):
             raise SpotifyControllerError(
-                "Tiempo agotado esperando la autorización de Spotify en el navegador."
+                f"Tiempo agotado esperando el callback OAuth2 de Spotify en {clean_redirect}. "
+                "Asegúrate de haber configurado exactamente esa Redirect URI en Spotify Developer Dashboard."
             )
     finally:
-        try:
-            httpd.server_close()
-        except Exception as _exc:
-
-            logger.debug("Excepción controlada en spotify_controller: %s", type(_exc).__name__)
-        server_thread.join(timeout=1.5)
+        for srv in servers:
+            try:
+                srv.server_close()
+            except Exception as _exc:
+                logger.debug("Excepción controlada en spotify_controller: %s", type(_exc).__name__)
+        for st in server_threads:
+            st.join(timeout=1.5)
 
     if callback_result["error"]:
         raise SpotifyControllerError(callback_result["error"])
@@ -565,6 +632,13 @@ def authorize_spotify_oauth2(
         refresh_token=tokens["refresh_token"],
         expires_at=tokens["expires_at"],
     )
+
+    # Verificación real de persistencia DPAPI antes de declarar éxito
+    persisted = get_spotify_credentials()
+    if not persisted or not (persisted.get("access_token") or persisted.get("refresh_token")):
+        raise SpotifyControllerError(
+            "El intercambio OAuth2 de Spotify completó, pero no se pudo verificar la persistencia cifrada en DPAPI."
+        )
 
     display_name = "Usuario Spotify"
     try:
@@ -1120,10 +1194,11 @@ def get_spotify_status() -> Dict[str, Any]:
 
     if not creds or not (creds.get("access_token") or creds.get("refresh_token")):
         hint = (
-            "Modo básico activo (teclas multimedia). Para ver carátula, progreso, letra y cola, "
-            "abre 'Configurar Spotify' en RemoteControler Host y autoriza tu cuenta."
+            "Modo básico activo (teclas multimedia). Falta configurar y autorizar Spotify en el Panel Web del Host "
+            "(Configuración → Spotify → 'Autorizar / Conectar Spotify')."
             if not configured
-            else "Credenciales guardadas en DPAPI. Pulsa 'Autorizar con Spotify' en RemoteControler Host para completar el enlace."
+            else "Credenciales de Spotify guardadas en DPAPI, pero falta completar OAuth2. "
+                 "Pulsa 'Autorizar / Conectar Spotify' en el Panel Web del Host."
         )
         return parse_spotify_player_payload(
             raw_player=None,
@@ -1352,7 +1427,8 @@ def _execute_basic_media_fallback(action: str) -> Dict[str, Any]:
         return {"status": "success", "action": action, "mode": "basic_fallback"}
 
     raise SpotifyControllerError(
-        "Esta acción requiere enlazar Spotify API en RemoteControler Host ('Configurar Spotify')."
+        "Falta autorizar Spotify OAuth2 para ejecutar esta acción. "
+        "Abre el Panel Web del Host (Configuración → Spotify) y pulsa 'Autorizar / Conectar Spotify'."
     )
 
 

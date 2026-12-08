@@ -694,10 +694,27 @@
       btn.classList.add("btn-loading");
       btn.textContent = "Autorizando Discord...";
     }
-    if (state.discordReadyForAuth) {
-      showToast("Solicitando permiso RPC en Discord Desktop. Acepta la ventana emergente en Discord.");
-    }
     try {
+      // Si el usuario escribió credenciales nuevas sin pulsar 'Guardar Discord', persistirlas antes en DPAPI
+      const pendingId = $("cfgDiscordClientId").value.trim();
+      const pendingSecret = $("cfgDiscordClientSecret").value.trim();
+      const pendingRedirect = $("cfgDiscordRedirectUri").value.trim();
+      if (pendingId || pendingSecret) {
+        const prePatch = {};
+        if (pendingId) prePatch.client_id = pendingId;
+        if (pendingSecret) prePatch.client_secret = pendingSecret;
+        if (pendingRedirect) prePatch.redirect_uri = pendingRedirect;
+        await apiRequest("/api/config", {
+          method: "POST",
+          body: JSON.stringify({ discord: prePatch }),
+        });
+        state.discordReadyForAuth = true;
+      }
+
+      if (state.discordReadyForAuth) {
+        showToast("Solicitando permiso RPC en Discord Desktop. Acepta la ventana emergente en Discord.");
+      }
+
       const data = await apiRequest("/api/discord/authorize", { method: "POST" });
       showToast(
         data.message || (data.ok ? "Discord autorizado correctamente." : "No se pudo autorizar Discord."),
@@ -727,10 +744,27 @@
       btn.classList.add("btn-loading");
       btn.textContent = "Esperando Spotify...";
     }
-    if (state.spotifyReadyForAuth) {
-      showToast("Abriendo Spotify en tu navegador. Completa la autorización para finalizar.");
-    }
     try {
+      // Si el usuario escribió credenciales nuevas sin pulsar 'Guardar Spotify', persistirlas antes en DPAPI
+      const pendingId = $("cfgSpotifyClientId").value.trim();
+      const pendingSecret = $("cfgSpotifyClientSecret").value.trim();
+      const pendingRedirect = $("cfgSpotifyRedirectUri").value.trim();
+      if (pendingId || pendingSecret) {
+        const prePatch = {};
+        if (pendingId) prePatch.client_id = pendingId;
+        if (pendingSecret) prePatch.client_secret = pendingSecret;
+        if (pendingRedirect) prePatch.redirect_uri = pendingRedirect;
+        await apiRequest("/api/config", {
+          method: "POST",
+          body: JSON.stringify({ spotify: prePatch }),
+        });
+        state.spotifyReadyForAuth = true;
+      }
+
+      if (state.spotifyReadyForAuth) {
+        showToast("Abriendo Spotify en tu navegador. Completa la autorización para finalizar.");
+      }
+
       const data = await apiRequest("/api/spotify/authorize", { method: "POST" });
       showToast(
         data.message || (data.ok ? "Spotify autorizado correctamente." : "No se pudo autorizar Spotify."),
@@ -903,11 +937,9 @@
       const clientId = $("cfgDiscordClientId").value.trim();
       const clientSecret = $("cfgDiscordClientSecret").value.trim();
       const redirectUri = $("cfgDiscordRedirectUri").value.trim();
-      if (clientId) {
-        discordPatch.client_id = clientId;
-        if (clientSecret) discordPatch.client_secret = clientSecret;
-        if (redirectUri) discordPatch.redirect_uri = redirectUri;
-      }
+      if (clientId) discordPatch.client_id = clientId;
+      if (clientSecret) discordPatch.client_secret = clientSecret;
+      if (redirectUri) discordPatch.redirect_uri = redirectUri;
       await saveConfigPatch({ discord: discordPatch }, "Configuración de Discord guardada.");
     });
 
@@ -924,13 +956,14 @@
     $("formSpotify").addEventListener("submit", async (evt) => {
       evt.preventDefault();
       const clientId = $("cfgSpotifyClientId").value.trim();
-      if (!clientId) {
-        showToast("Introduce un Client ID de Spotify para guardar credenciales.", "danger");
-        return;
-      }
-      const spotifyPatch = { client_id: clientId };
       const clientSecret = $("cfgSpotifyClientSecret").value.trim();
       const redirectUri = $("cfgSpotifyRedirectUri").value.trim();
+      if (!clientId && !clientSecret && !redirectUri) {
+        showToast("Introduce Client ID, Client Secret o Redirect URI para guardar.", "danger");
+        return;
+      }
+      const spotifyPatch = {};
+      if (clientId) spotifyPatch.client_id = clientId;
       if (clientSecret) spotifyPatch.client_secret = clientSecret;
       if (redirectUri) spotifyPatch.redirect_uri = redirectUri;
       await saveConfigPatch({ spotify: spotifyPatch }, "Credenciales de Spotify guardadas.");
