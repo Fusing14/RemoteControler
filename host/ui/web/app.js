@@ -15,6 +15,11 @@
     spotifyAuthInFlight: false,
     discordReadyForAuth: false,
     spotifyReadyForAuth: false,
+    updateCheckInFlight: false,
+    updateApplyInFlight: false,
+    updateAvailable: false,
+    confirmHostUpdate: false,
+    updateCurrentLabelPinned: false,
     lastLogsSignature: null,
   };
 
@@ -128,6 +133,9 @@
 
     setText($("hostVersionLabel"), `v${data.host_version || "2.0.0"}`);
     setText($("valHostVersion"), `v${data.host_version || "2.0.0"}`);
+    if (!state.updateCurrentLabelPinned) {
+      setText($("valUpdateCurrentVersion"), `v${data.host_version || "2.0.0"}`);
+    }
     setText($("navDevicesCount"), String(data.devices_count || 0));
     setText($("valDevicesCount"), String(data.devices_count || 0));
 
@@ -278,6 +286,139 @@
       btns.forEach((b) => {
         if (b) b.disabled = false;
       });
+    }
+  }
+
+  // ==========================================
+  // Actualización del Host (/api/update/*)
+  // ==========================================
+  function syncHostUpdateButtons() {
+    const btnCheck = $("btnCheckHostUpdate");
+    const btnApply = $("btnApplyHostUpdate");
+    const btnCancel = $("btnCancelHostUpdate");
+    if (!btnCheck || !btnApply || !btnCancel) return;
+
+    btnCheck.disabled = state.updateCheckInFlight || state.updateApplyInFlight;
+    btnCheck.classList.toggle("btn-loading", state.updateCheckInFlight);
+    setText(btnCheck, state.updateCheckInFlight ? "Comprobando..." : "Comprobar actualización");
+
+    if (!state.updateAvailable && !state.updateApplyInFlight) {
+      btnApply.classList.add("hidden");
+      btnCancel.classList.add("hidden");
+      btnApply.classList.remove("btn-loading");
+      btnApply.disabled = false;
+      return;
+    }
+
+    btnApply.classList.remove("hidden");
+    if (state.updateApplyInFlight) {
+      btnApply.disabled = true;
+      btnCancel.classList.add("hidden");
+      setClass(btnApply, "btn btn-primary btn-loading");
+      setText(btnApply, "Actualizando Host...");
+    } else if (state.confirmHostUpdate) {
+      btnApply.disabled = false;
+      btnCancel.classList.remove("hidden");
+      setClass(btnApply, "btn btn-warn");
+      setText(btnApply, "Confirmar actualización");
+    } else {
+      btnApply.disabled = false;
+      btnCancel.classList.add("hidden");
+      setClass(btnApply, "btn btn-primary");
+      setText(btnApply, "Actualizar Host ahora");
+    }
+  }
+
+  async function checkHostUpdate() {
+    if (state.updateCheckInFlight || state.updateApplyInFlight) return;
+    state.updateCheckInFlight = true;
+    state.confirmHostUpdate = false;
+    syncHostUpdateButtons();
+
+    try {
+      const data = await apiRequest("/api/update/check");
+      if (data.current_version) {
+        state.updateCurrentLabelPinned = true;
+        setText($("valUpdateCurrentVersion"), data.current_version);
+      }
+      setText($("valUpdateLatestVersion"), data.latest_version || "—");
+      setText($("valUpdateMessage"), data.message || "Comprobación completada.");
+
+      const notesEl = $("valUpdateNotes");
+      if (data.release_notes) {
+        setText(notesEl, data.release_notes);
+        notesEl.classList.remove("hidden");
+      } else {
+        setText(notesEl, "");
+        notesEl.classList.add("hidden");
+      }
+
+      if (!data.ok) {
+        state.updateAvailable = false;
+        setPill($("pillHostUpdate"), "Error al comprobar", "danger");
+        showToast(data.message || "No se pudo comprobar actualizaciones.", "danger");
+      } else if (data.update_available) {
+        state.updateAvailable = true;
+        setPill($("pillHostUpdate"), "Actualización disponible", "warn");
+        showToast(data.message || "Hay una nueva actualización del Host disponible.");
+      } else {
+        state.updateAvailable = false;
+        setPill($("pillHostUpdate"), "Actualizado", "ok");
+        showToast(data.message || "El Host ya está en la última versión.");
+      }
+    } catch (err) {
+      state.updateAvailable = false;
+      setPill($("pillHostUpdate"), "Error al comprobar", "danger");
+      setText($("valUpdateMessage"), err.message);
+      showToast(err.message, "danger");
+    } finally {
+      state.updateCheckInFlight = false;
+      syncHostUpdateButtons();
+    }
+  }
+
+  async function applyHostUpdate() {
+    if (state.updateApplyInFlight || state.updateCheckInFlight || !state.updateAvailable) return;
+
+    if (!state.confirmHostUpdate) {
+      state.confirmHostUpdate = true;
+      syncHostUpdateButtons();
+      return;
+    }
+
+    state.confirmHostUpdate = false;
+    state.updateApplyInFlight = true;
+    setPill($("pillHostUpdate"), "Actualizando...", "info");
+    setText($("valUpdateMessage"), "Descargando y aplicando actualización verificada desde GitHub...");
+    syncHostUpdateButtons();
+
+    try {
+      const data = await apiRequest("/api/update/apply", { method: "POST" });
+      setText($("valUpdateMessage"), data.message || "Proceso de actualización finalizado.");
+      if (data.ok && data.updated) {
+        state.updateAvailable = false;
+        setPill(
+          $("pillHostUpdate"),
+          data.restart_required ? "Reinicio requerido" : "Actualizado",
+          data.restart_required ? "warn" : "ok"
+        );
+        showToast(data.message || "Host actualizado correctamente.");
+      } else if (data.ok) {
+        state.updateAvailable = false;
+        setPill($("pillHostUpdate"), "Actualizado", "ok");
+        showToast(data.message || "El Host ya está actualizado.");
+      } else {
+        setPill($("pillHostUpdate"), "Error al actualizar", "danger");
+        showToast(data.message || "No se pudo actualizar el Host.", "danger");
+      }
+    } catch (err) {
+      setPill($("pillHostUpdate"), "Error al actualizar", "danger");
+      setText($("valUpdateMessage"), err.message);
+      showToast(err.message, "danger");
+    } finally {
+      state.updateApplyInFlight = false;
+      syncHostUpdateButtons();
+      await refreshStatus();
     }
   }
 
@@ -700,6 +841,12 @@
 
     $("btnRetryHeader").addEventListener("click", retryServerStart);
     $("btnRetryBanner").addEventListener("click", retryServerStart);
+    $("btnCheckHostUpdate").addEventListener("click", checkHostUpdate);
+    $("btnApplyHostUpdate").addEventListener("click", applyHostUpdate);
+    $("btnCancelHostUpdate").addEventListener("click", () => {
+      state.confirmHostUpdate = false;
+      syncHostUpdateButtons();
+    });
 
     $("btnOpenQr").addEventListener("click", openQrModal);
     $("btnOpenQrDevices").addEventListener("click", openQrModal);

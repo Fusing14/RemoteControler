@@ -55,6 +55,12 @@ from host.core.security.tls_pinning import cleanup_uvicorn_ssl_key, collect_host
 from host.core.storage.device_store import TrustedDeviceStore
 from host.core.storage.host_config import HostConfig
 from host.core.storage.pairing import PairingManager
+from host.core.updater import (
+    UpdateExecutionError,
+    UpdateSecurityError,
+    check_for_host_update,
+    perform_resilient_update,
+)
 from host.engine.dispatcher import CommandDispatcher
 from host.engine.handlers.audio_stream import release_audio_stream
 from host.engine.handlers.discord_rpc import (
@@ -238,6 +244,8 @@ class HostServerController:
         self._lock = threading.RLock()
         self._discord_auth_lock = threading.Lock()
         self._spotify_auth_lock = threading.Lock()
+        self._update_lock = threading.Lock()
+        self._repo_root = Path(__file__).resolve().parent.parent.parent
         self._uvicorn_server: Optional[uvicorn.Server] = None
         self._server_thread: Optional[threading.Thread] = None
         self._tls_key_path: Optional[Path] = None
@@ -869,6 +877,141 @@ class HostServerController:
         finally:
             self._spotify_auth_lock.release()
 
+    def check_host_update(self) -> Dict[str, Any]:
+        """
+        Comprueba si existe una nueva versión del Host en GitHub sin bloquear el event loop
+        ni modificar archivos locales.
+        """
+        try:
+            info = check_for_host_update(
+                repo_root=self._repo_root,
+                current_version=HOST_VERSION,
+            )
+            return {
+                "ok": True,
+                "current_version": str(info.get("current_version") or HOST_VERSION),
+                "latest_version": str(info.get("latest_version") or HOST_VERSION),
+                "update_available": bool(info.get("update_available", False)),
+                "release_notes": str(info.get("release_notes") or ""),
+                "message": redact_sensitive_text(str(info.get("message") or "Comprobación completada.")),
+            }
+        except (UpdateSecurityError, UpdateExecutionError) as exc:
+            safe_msg = redact_sensitive_text(str(exc))
+            logger.warning("Error comprobando actualizaciones del Host: %s", safe_msg)
+            return {
+                "ok": False,
+                "current_version": HOST_VERSION,
+                "latest_version": None,
+                "update_available": False,
+                "release_notes": "",
+                "message": safe_msg,
+            }
+        except Exception as exc:
+            safe_msg = redact_sensitive_text(str(exc))
+            logger.error("Error inesperado comprobando actualizaciones del Host: %s", safe_msg)
+            return {
+                "ok": False,
+                "current_version": HOST_VERSION,
+                "latest_version": None,
+                "update_available": False,
+                "release_notes": "",
+                "message": "No se pudo comprobar si hay actualizaciones disponibles en GitHub.",
+            }
+
+    def apply_host_update(self) -> Dict[str, Any]:
+        """
+        Aplica la actualización resiliente del Host protegida por `_update_lock` anti-concurrencia
+        y auditoría HMAC-SHA256. No termina abruptamente el proceso del panel web; indica
+        claramente si requiere reinicio manual para cargar la nueva versión.
+        """
+        if not self._update_lock.acquire(blocking=False):
+            return {
+                "ok": False,
+                "updated": False,
+                "in_progress": True,
+                "restart_required": False,
+                "will_restart": False,
+                "detail": "Ya hay una actualización del Host en curso.",
+                "message": "Ya hay una actualización del Host en curso. Espera a que finalice.",
+            }
+        try:
+            self.audit_logger.log_event(
+                event_type="HOST_UPDATE_STARTED",
+                result_status="STARTED",
+                details={"source": "local_web_panel"},
+            )
+            res = perform_resilient_update(
+                repo_root=self._repo_root,
+                install_dependencies=True,
+            )
+            updated = bool((res or {}).get("updated", False))
+            method = str((res or {}).get("method") or "unknown")
+            raw_msg = redact_sensitive_text(
+                str((res or {}).get("message") or ("Host actualizado correctamente." if updated else "El Host ya está en la última versión."))
+            )
+
+            self.audit_logger.log_event(
+                event_type="HOST_UPDATE_APPLIED",
+                result_status="APPLIED" if updated else "UP_TO_DATE",
+                details={"source": "local_web_panel", "method": method, "updated": updated},
+            )
+            if updated:
+                return {
+                    "ok": True,
+                    "updated": True,
+                    "in_progress": False,
+                    "method": method,
+                    "restart_required": True,
+                    "will_restart": False,
+                    "message": (
+                        f"{raw_msg} Reinicia SecureDeck Host manualmente desde la bandeja del sistema "
+                        "para aplicar la nueva versión."
+                    ),
+                }
+            return {
+                "ok": True,
+                "updated": False,
+                "in_progress": False,
+                "method": method,
+                "restart_required": False,
+                "will_restart": False,
+                "message": raw_msg,
+            }
+        except (UpdateSecurityError, UpdateExecutionError) as exc:
+            safe_msg = redact_sensitive_text(str(exc))
+            logger.error("Error aplicando actualización del Host: %s", safe_msg)
+            self.audit_logger.log_event(
+                event_type="HOST_UPDATE_FAILED",
+                result_status="FAILED",
+                details={"source": "local_web_panel", "reason": type(exc).__name__},
+            )
+            return {
+                "ok": False,
+                "updated": False,
+                "in_progress": False,
+                "restart_required": False,
+                "will_restart": False,
+                "message": f"Error al actualizar el Host: {safe_msg}",
+            }
+        except Exception as exc:
+            safe_msg = redact_sensitive_text(str(exc))
+            logger.error("Error inesperado aplicando actualización del Host: %s", safe_msg)
+            self.audit_logger.log_event(
+                event_type="HOST_UPDATE_FAILED",
+                result_status="FAILED",
+                details={"source": "local_web_panel", "reason": type(exc).__name__},
+            )
+            return {
+                "ok": False,
+                "updated": False,
+                "in_progress": False,
+                "restart_required": False,
+                "will_restart": False,
+                "message": "No se pudo completar la actualización del Host. Revisa los logs de auditoría.",
+            }
+        finally:
+            self._update_lock.release()
+
     def get_audit_logs(self, limit: int = 100) -> Dict[str, Any]:
         """Devuelve las últimas `limit` líneas redactadas del archivo de auditoría."""
         capped = max(1, min(200, int(limit)))
@@ -1155,6 +1298,17 @@ def create_web_panel_app(
     @app.post("/api/spotify/authorize")
     async def api_spotify_authorize(_auth: None = Depends(_require_authenticated_session)):
         return await asyncio.to_thread(controller.authorize_spotify)
+
+    @app.get("/api/update/check")
+    async def api_update_check(_auth: None = Depends(_require_authenticated_session)):
+        return await asyncio.to_thread(controller.check_host_update)
+
+    @app.post("/api/update/apply")
+    async def api_update_apply(_auth: None = Depends(_require_authenticated_session)):
+        result = await asyncio.to_thread(controller.apply_host_update)
+        if result.get("in_progress"):
+            return JSONResponse(status_code=status.HTTP_409_CONFLICT, content=result)
+        return result
 
     @app.get("/api/logs")
     async def api_logs(

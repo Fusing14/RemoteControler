@@ -23,6 +23,12 @@ from host.core.crypto.signer import (
 from host.core.storage.device_store import TrustedDeviceStore
 from host.core.storage.host_config import HostConfig
 from host.core.storage.pairing import PairingManager
+from host.core.updater import (
+    UpdateExecutionError,
+    UpdateSecurityError,
+    _sanitize_release_notes,
+    check_for_host_update,
+)
 from host.engine.handlers.discord_rpc import DiscordRpcError
 from host.engine.handlers.spotify_controller import SpotifyControllerError
 from host.ui.tray import HostTrayApplication, build_tray_icon_image
@@ -116,6 +122,8 @@ def test_unauthenticated_requests_rejected_401(isolated_panel_env):
     assert client.post("/api/server/retry").status_code == 401
     assert client.post("/api/discord/authorize").status_code == 401
     assert client.post("/api/spotify/authorize").status_code == 401
+    assert client.get("/api/update/check").status_code == 401
+    assert client.post("/api/update/apply").status_code == 401
     assert client.get("/api/logs").status_code == 401
 
     # Token inválido en query param debe devolver 403 y no establecer cookie
@@ -499,3 +507,148 @@ def test_discord_and_spotify_authorize_endpoints_zero_trust_and_flows(isolated_p
     assert sp_secret not in logs_text
     assert "DISCORD_OAUTH_AUTHORIZED" in logs_text
     assert "SPOTIFY_OAUTH_AUTHORIZED" in logs_text
+
+
+def test_host_update_check_apply_concurrency_and_zero_trust(isolated_panel_env, tmp_path: Path):
+    """
+    Verifica seguridad Zero-Trust (401/403 cross-site/Origin/Referer/Host), comprobación
+    con/sin actualización, aplicación controlada con auditoría HMAC, protección anti-concurrencia
+    (`_update_lock` -> 409) y sanitización de notas de release.
+    """
+    client: TestClient = isolated_panel_env["client"]
+    token: str = isolated_panel_env["token"]
+    controller: HostServerController = isolated_panel_env["controller"]
+
+    # Sin sesión -> 401
+    assert client.get("/api/update/check").status_code == 401
+    assert client.post("/api/update/apply").status_code == 401
+
+    _authenticate_client(client, token)
+
+    # UI contiene la tarjeta y botones de actualización sin estilos inline
+    html = client.get("/").text
+    assert "cardHostUpdate" in html
+    assert "btnCheckHostUpdate" in html
+    assert "btnApplyHostUpdate" in html
+    assert "Comprobar actualización" in html
+    assert "Actualizar Host ahora" in html
+    assert "style=" not in html
+
+    # Protección Zero-Trust (DNS Rebinding / CSRF / cross-site)
+    assert client.get("/api/update/check", headers={"Host": "evil.example:8765"}).status_code == 403
+    assert client.post("/api/update/apply", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert client.post("/api/update/apply", headers={"Origin": "https://evil.example"}).status_code == 403
+    assert client.post("/api/update/apply", headers={"Referer": "https://evil.example/csrf"}).status_code == 403
+    assert client.post("/api/update/apply", headers={"Host": "evil.example:8765"}).status_code == 403
+
+    # Sanitización de release notes y whitelist estricta en updater.py
+    cleaned = _sanitize_release_notes("<b>Release 2.1</b>\x00\n<script>alert(1)</script>Mejora TLS")
+    assert "<b>" not in cleaned
+    assert "<script>" not in cleaned
+    assert "\x00" not in cleaned
+    assert "Release 2.1" in cleaned
+
+    with pytest.raises(UpdateSecurityError):
+        check_for_host_update(
+            repo_root=tmp_path,
+            current_version="2.0.0",
+            branch_api_url="https://evil.example/commits/main",
+        )
+
+    # 1. GET /api/update/check -> actualización disponible
+    with patch(
+        "host.ui.web_panel.check_for_host_update",
+        return_value={
+            "current_version": "2.0.0 (9c54ec5)",
+            "latest_version": "v2.1.0 (abc1234)",
+            "update_available": True,
+            "release_notes": "Mejoras de seguridad y estabilidad.",
+            "message": "Nueva actualización disponible (v2.1.0).",
+        },
+    ):
+        chk_avail = client.get("/api/update/check")
+        assert chk_avail.status_code == 200
+        body = chk_avail.json()
+        assert body["ok"] is True
+        assert body["update_available"] is True
+        assert body["current_version"] == "2.0.0 (9c54ec5)"
+        assert body["latest_version"] == "v2.1.0 (abc1234)"
+        assert body["release_notes"] == "Mejoras de seguridad y estabilidad."
+
+    # 2. GET /api/update/check -> ya actualizado
+    with patch(
+        "host.ui.web_panel.check_for_host_update",
+        return_value={
+            "current_version": "2.0.0 (9c54ec5)",
+            "latest_version": "2.0.0 (9c54ec5)",
+            "update_available": False,
+            "release_notes": "",
+            "message": "El Host ya está actualizado.",
+        },
+    ):
+        chk_same = client.get("/api/update/check")
+        assert chk_same.status_code == 200
+        assert chk_same.json()["ok"] is True
+        assert chk_same.json()["update_available"] is False
+
+    # 3. GET /api/update/check -> error controlado de red/seguridad
+    with patch(
+        "host.ui.web_panel.check_for_host_update",
+        side_effect=UpdateExecutionError("Sin conexión a GitHub."),
+    ):
+        chk_err = client.get("/api/update/check")
+        assert chk_err.status_code == 200
+        assert chk_err.json()["ok"] is False
+        assert chk_err.json()["update_available"] is False
+        assert "GitHub" in chk_err.json()["message"]
+
+    # 4. POST /api/update/apply -> actualización aplicada con reinicio manual requerido
+    with patch(
+        "host.ui.web_panel.perform_resilient_update",
+        return_value={
+            "method": "git",
+            "updated": True,
+            "commit": "abc1234",
+            "message": "Servidor actualizado exitosamente a la versión abc1234.",
+        },
+    ) as mock_apply:
+        apply_ok = client.post("/api/update/apply")
+        assert apply_ok.status_code == 200
+        body = apply_ok.json()
+        assert body["ok"] is True
+        assert body["updated"] is True
+        assert body["restart_required"] is True
+        assert body["will_restart"] is False
+        assert "Reinicia" in body["message"]
+        mock_apply.assert_called_once()
+
+    # 5. POST /api/update/apply -> error controlado registra HOST_UPDATE_FAILED
+    with patch(
+        "host.ui.web_panel.perform_resilient_update",
+        side_effect=UpdateExecutionError("Fallo al descargar ZIP desde GitHub."),
+    ):
+        apply_err = client.post("/api/update/apply")
+        assert apply_err.status_code == 200
+        body = apply_err.json()
+        assert body["ok"] is False
+        assert body["updated"] is False
+        assert "ZIP" in body["message"]
+
+    # 6. Protección anti-concurrencia (_update_lock ocupado -> HTTP 409)
+    assert controller._update_lock.acquire(blocking=False) is True
+    try:
+        with patch("host.ui.web_panel.perform_resilient_update") as mock_blocked:
+            busy_resp = client.post("/api/update/apply")
+            assert busy_resp.status_code == 409
+            busy_body = busy_resp.json()
+            assert busy_body["ok"] is False
+            assert busy_body["in_progress"] is True
+            mock_blocked.assert_not_called()
+    finally:
+        controller._update_lock.release()
+
+    # Verificar eventos de auditoría registrados
+    logs_text = json.dumps(client.get("/api/logs?limit=100").json())
+    assert "HOST_UPDATE_STARTED" in logs_text
+    assert "HOST_UPDATE_APPLIED" in logs_text
+    assert "HOST_UPDATE_FAILED" in logs_text

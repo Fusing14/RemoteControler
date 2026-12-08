@@ -9,8 +9,10 @@ cuando el proyecto fue descargado como ZIP sin carpeta '.git', e implementa:
 5. Copia de seguridad previa de configuración antes de sobrescribir archivos.
 """
 
+import json
 import logging
 import os
+import re
 import shutil
 import ssl
 import subprocess
@@ -28,6 +30,11 @@ logger = logging.getLogger("RemoteControler.Updater")
 
 DEFAULT_REPO_URL = "https://github.com/Fusing14/RemoteControler.git"
 DEFAULT_ZIP_URL = "https://github.com/Fusing14/RemoteControler/archive/refs/heads/main.zip"
+DEFAULT_RELEASES_API_URL = "https://api.github.com/repos/Fusing14/RemoteControler/releases/latest"
+DEFAULT_BRANCH_API_URL = "https://api.github.com/repos/Fusing14/RemoteControler/commits/main"
+MAX_METADATA_RESPONSE_BYTES = 512 * 1024
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 ALLOWED_UPDATE_HOSTS = frozenset({
     "github.com",
     "codeload.github.com",
@@ -409,6 +416,169 @@ def update_via_https_zip(
         "updated": True,
         "files_updated": files_copied,
         "message": f"Actualización completada vía HTTPS ZIP ({files_copied} archivos sincronizados).",
+    }
+
+
+def _sanitize_release_notes(raw_notes: Any, max_len: int = 600) -> str:
+    """Convierte notas de release/commit a texto plano seguro sin etiquetas HTML ni caracteres de control."""
+    if not raw_notes:
+        return ""
+    text = str(raw_notes)
+    text = _HTML_TAG_RE.sub("", text)
+    text = _CTRL_CHARS_RE.sub("", text)
+    lines = [line.strip() for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+    cleaned = "\n".join(line for line in lines if line).strip()
+    if len(cleaned) > max_len:
+        cleaned = cleaned[: max_len - 3].rstrip() + "..."
+    return cleaned
+
+
+def _parse_version_tuple(raw: str) -> Optional[tuple[int, ...]]:
+    """Extrae tupla numérica comparable de versiones tipo 'v2.1.0' o '1.0.55'."""
+    match = re.search(r"(\d+(?:\.\d+)+)", str(raw or ""))
+    if not match:
+        return None
+    try:
+        return tuple(int(part) for part in match.group(1).split("."))
+    except ValueError:
+        return None
+
+
+def _fetch_github_json(url: str, timeout_seconds: float = 10.0) -> Dict[str, Any]:
+    """Consulta un endpoint JSON oficial de GitHub validando TLS y cada redirección contra ALLOWED_UPDATE_HOSTS."""
+    validated_url = validate_https_github_url(url)
+    ssl_ctx = ssl.create_default_context()
+    req = urllib.request.Request(
+        validated_url,
+        headers={
+            "User-Agent": "SecureDeck-ZeroTrust-Updater/2.0",
+            "Accept": "application/vnd.github+json",
+        },
+    )
+    with _open_validated_https_stream(req, ssl_ctx, timeout=timeout_seconds) as resp:
+        raw_bytes = resp.read(MAX_METADATA_RESPONSE_BYTES + 1)
+        if len(raw_bytes) > MAX_METADATA_RESPONSE_BYTES:
+            raise UpdateSecurityError("La respuesta de metadatos de GitHub excede el tamaño máximo permitido.")
+    parsed = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+    if not isinstance(parsed, dict):
+        raise UpdateExecutionError("Respuesta inesperada al consultar metadatos en GitHub.")
+    return parsed
+
+
+def _get_local_git_commit(repo_root: Path) -> Optional[str]:
+    """Obtiene el SHA completo de HEAD local si el directorio es un repositorio Git válido."""
+    git_bin = _find_git_executable()
+    if not git_bin or not (repo_root / ".git").exists():
+        return None
+    try:
+        res = subprocess.run(
+            [git_bin, "rev-parse", "HEAD"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        sha = (res.stdout or "").strip()
+        if res.returncode == 0 and re.fullmatch(r"[0-9a-fA-F]{7,40}", sha):
+            return sha.lower()
+    except Exception as exc:
+        logger.debug("No se pudo leer HEAD local de Git: %s", exc)
+    return None
+
+
+def check_for_host_update(
+    repo_root: Path,
+    current_version: str = "2.0.0",
+    *,
+    branch: str = "main",
+    releases_api_url: str = DEFAULT_RELEASES_API_URL,
+    branch_api_url: Optional[str] = None,
+    timeout_seconds: float = 10.0,
+) -> Dict[str, Any]:
+    """
+    Comprueba de forma segura (HTTPS + whitelist GitHub) si existe una nueva versión
+    del Host comparando el commit local de Git contra `origin/<branch>` en GitHub
+    y consultando las notas de la última Release/commit sin modificar el árbol local.
+    """
+    repo_root = repo_root.resolve()
+    local_sha = _get_local_git_commit(repo_root)
+    local_short = local_sha[:7] if local_sha else None
+    display_current = f"{current_version} ({local_short})" if local_short else str(current_version)
+
+    commit_url = branch_api_url or f"https://api.github.com/repos/Fusing14/RemoteControler/commits/{branch}"
+    remote_sha: Optional[str] = None
+    commit_notes = ""
+    commit_error: Optional[Exception] = None
+
+    try:
+        commit_data = _fetch_github_json(commit_url, timeout_seconds=timeout_seconds)
+        raw_sha = str(commit_data.get("sha") or "").strip().lower()
+        if re.fullmatch(r"[0-9a-f]{7,40}", raw_sha):
+            remote_sha = raw_sha
+        commit_obj = commit_data.get("commit") if isinstance(commit_data.get("commit"), dict) else {}
+        commit_notes = _sanitize_release_notes(commit_obj.get("message") or "")
+    except UpdateSecurityError:
+        raise
+    except Exception as exc:
+        commit_error = exc
+        logger.debug("No se pudo consultar último commit remoto en GitHub: %s", exc)
+
+    release_tag: Optional[str] = None
+    release_notes = ""
+    release_error: Optional[Exception] = None
+
+    try:
+        rel_data = _fetch_github_json(releases_api_url, timeout_seconds=timeout_seconds)
+        raw_tag = str(rel_data.get("tag_name") or "").strip()
+        if raw_tag:
+            release_tag = raw_tag
+        release_notes = _sanitize_release_notes(rel_data.get("body") or rel_data.get("name") or "")
+    except UpdateSecurityError:
+        raise
+    except Exception as exc:
+        release_error = exc
+        logger.debug("No se pudo consultar última Release en GitHub: %s", exc)
+
+    if remote_sha is None and release_tag is None:
+        cause = commit_error or release_error or RuntimeError("Sin respuesta de GitHub")
+        raise UpdateExecutionError(f"No se pudo consultar GitHub para comprobar actualizaciones: {cause}")
+
+    remote_short = remote_sha[:7] if remote_sha else None
+    update_available = False
+
+    if local_sha and remote_sha:
+        update_available = local_sha != remote_sha
+    elif release_tag:
+        cur_tuple = _parse_version_tuple(current_version)
+        rel_tuple = _parse_version_tuple(release_tag)
+        if cur_tuple is not None and rel_tuple is not None:
+            update_available = rel_tuple > cur_tuple
+        else:
+            update_available = True
+    elif remote_sha and not local_sha:
+        update_available = True
+
+    if release_tag and remote_short:
+        latest_version = f"{release_tag} ({remote_short})"
+    elif remote_short:
+        latest_version = f"{branch}@{remote_short}"
+    else:
+        latest_version = release_tag or display_current
+
+    notes = commit_notes if (update_available and commit_notes and not release_notes) else (release_notes or commit_notes)
+    if update_available:
+        message = f"Nueva actualización disponible ({latest_version})."
+    else:
+        message = f"El Host ya está actualizado ({display_current})."
+
+    return {
+        "current_version": display_current,
+        "latest_version": latest_version,
+        "update_available": bool(update_available),
+        "release_notes": notes,
+        "message": message,
+        "local_commit": local_short,
+        "remote_commit": remote_short,
     }
 
 

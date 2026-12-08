@@ -182,6 +182,30 @@
               </div>
             </div>
           </article>
+
+          <article class="card card-wide" id="cardHostUpdate">
+            <div class="card-head">
+              <h3>Actualización del Host (PC)</h3>
+              <span class="pill pill-muted" id="pillHostUpdate">Sin comprobar</span>
+            </div>
+            <div class="update-panel-row">
+              <div class="update-info">
+                <div class="update-meta-strip">
+                  <span class="small muted">Actual: <strong class="mono" id="valUpdateCurrentVersion">v2.0.0</strong></span>
+                  <span class="small muted">Remota: <strong class="mono" id="valUpdateLatestVersion">—</strong></span>
+                </div>
+                <p class="update-message" id="valUpdateMessage">
+                  Comprueba si hay una nueva versión oficial en GitHub (HTTPS Zero-Trust).
+                </p>
+                <div class="update-notes hidden" id="valUpdateNotes"></div>
+              </div>
+              <div class="header-actions">
+                <button class="btn btn-secondary" id="btnCheckHostUpdate" type="button">Comprobar actualización</button>
+                <button class="btn btn-secondary hidden" id="btnCancelHostUpdate" type="button">Cancelar</button>
+                <button class="btn btn-primary hidden" id="btnApplyHostUpdate" type="button">Actualizar Host ahora</button>
+              </div>
+            </div>
+          </article>
         </div>
       </section>
 

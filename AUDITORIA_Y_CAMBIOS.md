@@ -813,3 +813,32 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 - **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
   - Re-ejecución íntegra idéntica: `py_compile` + auditoría AST (**76/76 OK, 0 violaciones**), `node --check host/ui/web/app.js` (**OK**) y `pytest tests -v` (**217/217 passed**).
   - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
+
+
+---
+
+## 28. Controles de Actualización del Host (PC) en el Panel Web Local
+
+### 28.1 Cambios Implementados
+1. **Comprobación Segura de Actualizaciones (`host/core/updater.py`):**
+   - Añadido `check_for_host_update()` reutilizando `validate_https_github_url`, `_open_validated_https_stream` (`_ZeroTrustGitHubRedirectHandler` + `ALLOWED_UPDATE_HOSTS`), límite de metadatos (`512 KB`) y `_find_git_executable()`.
+   - Sanitización estricta de notas de versión (`_sanitize_release_notes`: elimina etiquetas HTML y caracteres de control, acotado a texto plano de máximo `600` caracteres).
+2. **Endpoints Zero-Trust de Actualización (`host/ui/web_panel.py`):**
+   - Añadido `GET /api/update/check` (`HostServerController.check_host_update` vía `asyncio.to_thread`): devuelve `current_version`, `latest_version`, `update_available`, `release_notes` sanitizado y `message` sin bloquear FastAPI.
+   - Añadido `POST /api/update/apply` (`HostServerController.apply_host_update` vía `asyncio.to_thread`): protegido con candado anti-concurrencia `_update_lock` (responde `409 Conflict` con `in_progress: true` si ya hay una actualización en curso), ejecuta `perform_resilient_update()`, registra eventos de auditoría HMAC (`HOST_UPDATE_STARTED`, `HOST_UPDATE_APPLIED`, `HOST_UPDATE_FAILED`) y devuelve estado claro (`restart_required`, `will_restart`, `message`).
+   - Ambos endpoints protegidos por el middleware loopback Zero-Trust (`127.0.0.1`, cookie `HttpOnly; SameSite=Strict`, `Host`, `Origin`/`Referer`, `Sec-Fetch-Site: cross-site`).
+3. **Tarjeta de Actualización del Host en la UI (`host/ui/web/index.html`, `host/ui/web/app.js`, `host/ui/web/styles.css`):**
+   - Añadida tarjeta **Actualización del Host (PC)** (`#cardHostUpdate`) en la pestaña **Estado y Conexión** con versión local/remota, notas en texto plano (`textContent`), botón **"Comprobar actualización"** (spinner `.btn-loading` + toast) y botón destacado **"Actualizar Host ahora"** con confirmación en dos pasos (*"Actualizar Host ahora"* → *"Confirmar actualización"* / *"Cancelar"*).
+   - Mantiene **0** atributos `style=` inline en HTML cumpliendo al 100% la CSP (`style-src 'self'`).
+
+### 28.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
+- **Tests añadidos:**
+  - [test_web_panel.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_web_panel.py) (**+1 suite integral** `test_host_update_check_apply_concurrency_and_zero_trust` y cobertura en `test_unauthenticated_requests_rejected_401`): verifica rechazo `401` sin sesión, bloqueo `403` ante `Sec-Fetch-Site: cross-site`/`Origin`/`Referer`/`Host` externos, sanitización de `release_notes`, rechazo `UpdateSecurityError` ante host no autorizado, comprobación con/sin actualización y error controlado, aplicación mockeada con eventos `HOST_UPDATE_STARTED`/`HOST_UPDATE_APPLIED`/`HOST_UPDATE_FAILED` y bloqueo anti-concurrencia `409 Conflict`.
+- **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
+  - `py_compile` + auditoría AST Zero-Trust + HTML sin estilos inline: **76/76 Python OK, 0 violaciones**.
+  - `node --check host/ui/web/app.js`: **OK**.
+  - `pytest tests -v`: **218/218 passed**.
+  - Modificaciones realizadas durante la Vuelta 1: **0 líneas**.
+- **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
+  - Re-ejecución íntegra idéntica: `py_compile` + auditoría AST (**76/76 OK, 0 violaciones**), `node --check host/ui/web/app.js` (**OK**) y `pytest tests -v` (**218/218 passed**).
+  - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
