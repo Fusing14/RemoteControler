@@ -1,0 +1,328 @@
+"""
+Pruebas integrales de seguridad Zero-Trust y funcionalidad para el Panel Web Local
+(`127.0.0.1`), la protección anti-DNS-Rebinding / CSRF, el aislamiento de secretos
+y el icono de bandeja del sistema (`host/ui/tray.py`).
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from starlette.testclient import TestClient
+
+from host.core.audit.logger import AuditLogger
+from host.core.crypto.signer import (
+    compute_device_id,
+    generate_ed25519_keypair,
+    public_key_to_raw_bytes,
+)
+from host.core.storage.device_store import TrustedDeviceStore
+from host.core.storage.host_config import HostConfig
+from host.core.storage.pairing import PairingManager
+from host.ui.tray import HostTrayApplication, build_tray_icon_image
+from host.ui.web_panel import (
+    HostServerController,
+    SESSION_COOKIE_NAME,
+    create_web_panel_app,
+    pick_available_loopback_port,
+)
+
+
+@pytest.fixture
+def isolated_panel_env(tmp_path: Path, monkeypatch):
+    """Entorno completamente aislado en directorio temporal para probar el Panel Web."""
+    vault_dir = tmp_path / "vault"
+    audit_dir = tmp_path / "audit"
+    cfg_path = tmp_path / "host_config.json"
+
+    discord_cfg_path = tmp_path / "discord_rpc.dat"
+    discord_stream_path = tmp_path / "discord_stream.json"
+    spotify_cfg_path = tmp_path / "spotify_creds.dat"
+    pin_path = tmp_path / "unlock_pin.dat"
+
+    monkeypatch.setattr("host.engine.handlers.discord_rpc.get_discord_config_path", lambda: discord_cfg_path)
+    monkeypatch.setattr("host.engine.handlers.discord_rpc.get_discord_stream_config_path", lambda: discord_stream_path)
+    monkeypatch.setattr("host.engine.handlers.spotify_controller.get_spotify_config_path", lambda: spotify_cfg_path)
+    monkeypatch.setattr("host.engine.handlers.unlock.get_pin_file_path", lambda: pin_path)
+
+    config = HostConfig(config_file=cfg_path)
+    config.set("dev_mode", True)
+    config.set("port", 8443)
+
+    device_store = TrustedDeviceStore(vault_dir=vault_dir)
+    pairing_mgr = PairingManager(device_store)
+    audit_logger = AuditLogger(audit_dir=audit_dir)
+
+    controller = HostServerController(
+        config=config,
+        device_store=device_store,
+        pairing_manager=pairing_mgr,
+        audit_logger=audit_logger,
+        dev_mode=True,
+        auto_start_wss=False,
+    )
+
+    bound_port = 8765
+    token = "test_ephemeral_bootstrap_token_32bytes_ok"
+    app = create_web_panel_app(
+        controller,
+        bound_port=bound_port,
+        session_token=token,
+    )
+    client = TestClient(app, base_url=f"http://127.0.0.1:{bound_port}")
+
+    yield {
+        "app": app,
+        "client": client,
+        "controller": controller,
+        "device_store": device_store,
+        "audit_logger": audit_logger,
+        "token": token,
+        "bound_port": bound_port,
+    }
+
+    controller.shutdown()
+
+
+def _authenticate_client(client: TestClient, token: str) -> None:
+    """Ejecuta el handshake de token efímero -> redirección limpia + cookie HttpOnly; SameSite=Strict."""
+    resp = client.get(f"/?token={token}", follow_redirects=False)
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/"
+
+    set_cookie = resp.headers.get("set-cookie", "")
+    assert f"{SESSION_COOKIE_NAME}=" in set_cookie
+    assert "httponly" in set_cookie.lower()
+    assert "samesite=strict" in set_cookie.lower()
+
+
+def test_unauthenticated_requests_rejected_401(isolated_panel_env):
+    """Todas las rutas /api/*, estáticos y raíz sin sesión válida deben devolver 401."""
+    client: TestClient = isolated_panel_env["client"]
+
+    assert client.get("/").status_code == 401
+    assert client.get("/static/app.js").status_code == 401
+    assert client.get("/api/status").status_code == 401
+    assert client.get("/api/config").status_code == 401
+    assert client.post("/api/config", json={}).status_code == 401
+    assert client.get("/api/devices").status_code == 401
+    assert client.post("/api/pairing/qr", json={}).status_code == 401
+    assert client.post("/api/server/retry").status_code == 401
+    assert client.get("/api/logs").status_code == 401
+
+    # Token inválido en query param debe devolver 403 y no establecer cookie
+    bad_resp = client.get("/?token=invalid_attacker_token", follow_redirects=False)
+    assert bad_resp.status_code == 403
+    assert SESSION_COOKIE_NAME not in bad_resp.headers.get("set-cookie", "")
+
+
+def test_dns_rebinding_external_host_and_csrf_origin_rejected(isolated_panel_env):
+    """Rechaza con 403 cualquier cabecera Host externa (DNS Rebinding) y Origin malicioso (CSRF)."""
+    client: TestClient = isolated_panel_env["client"]
+    token: str = isolated_panel_env["token"]
+    _authenticate_client(client, token)
+
+    for evil_host in ("evil.example.com:8765", "100.64.0.10:8765", "192.168.1.20:8765", "127.0.0.1:9999"):
+        resp = client.get("/api/status", headers={"host": evil_host})
+        assert resp.status_code == 403
+        assert resp.json()["error"] == "Forbidden Host"
+
+    # localhost:<port> sí está autorizado
+    ok_local = client.get("/api/status", headers={"host": "localhost:8765"})
+    assert ok_local.status_code == 200
+
+    # Petición mutadora con Origin externo debe bloquearse (anti-CSRF)
+    csrf_resp = client.post(
+        "/api/server/retry",
+        headers={"origin": "https://attacker.invalid"},
+    )
+    assert csrf_resp.status_code == 403
+    assert csrf_resp.json()["error"] == "Forbidden Origin"
+
+
+def test_ephemeral_token_sets_secure_cookie_and_serves_offline_assets(isolated_panel_env):
+    """El token efímero emite cookie HttpOnly; SameSite=Strict, limpia URL y sirve la UI offline."""
+    client: TestClient = isolated_panel_env["client"]
+    token: str = isolated_panel_env["token"]
+
+    _authenticate_client(client, token)
+
+    index_resp = client.get("/")
+    assert index_resp.status_code == 200
+    assert "SecureDeck" in index_resp.text
+    assert "default-src 'self'" in index_resp.headers.get("content-security-policy", "")
+    assert index_resp.headers.get("x-frame-options") == "DENY"
+    assert index_resp.headers.get("cache-control") == "no-store"
+
+    assert client.get("/static/styles.css").status_code == 200
+    assert client.get("/static/app.js").status_code == 200
+    # Path traversal o archivo no whitelisted bloqueado
+    assert client.get("/static/index.html").status_code == 404
+    assert client.get("/static/..%2Fweb_panel.py").status_code == 404
+
+
+def test_config_api_never_leaks_plaintext_secrets_and_persists_settings(isolated_panel_env):
+    """
+    `/api/config` jamás filtra tokens, client_secret ni PINs en texto plano;
+    solo devuelve indicadores booleanos `configured: true/false`.
+    """
+    client: TestClient = isolated_panel_env["client"]
+    token: str = isolated_panel_env["token"]
+    audit_logger: AuditLogger = isolated_panel_env["audit_logger"]
+    _authenticate_client(client, token)
+
+    discord_secret = "DISCORD_SUPER_SECRET_VALUE_9911"
+    spotify_secret = "SPOTIFY_SUPER_SECRET_VALUE_8822"
+    unlock_pin = "847291"
+
+    with patch("host.ui.web_panel.enable_autostart", return_value=True), \
+         patch("host.ui.web_panel.disable_autostart", return_value=True), \
+         patch("host.ui.web_panel.is_autostart_enabled", return_value=True):
+        post_resp = client.post(
+            "/api/config",
+            json={
+                "network": {"dev_mode": True, "port": 8443, "auto_start": True},
+                "discord": {
+                    "client_id": "123456789012345678",
+                    "client_secret": discord_secret,
+                    "stream_hotkey": "Ctrl+Shift+F10",
+                    "preferred_quality": "1080p",
+                    "preferred_fps": 60,
+                    "stream_audio": True,
+                },
+                "spotify": {
+                    "client_id": "spotify_client_id_test",
+                    "client_secret": spotify_secret,
+                },
+                "security": {
+                    "unlock_pin": unlock_pin,
+                },
+            },
+        )
+        assert post_resp.status_code == 200
+        post_text = json.dumps(post_resp.json())
+        assert discord_secret not in post_text
+        assert spotify_secret not in post_text
+        assert unlock_pin not in post_text
+
+        get_resp = client.get("/api/config")
+        assert get_resp.status_code == 200
+        cfg = get_resp.json()
+        raw_cfg = json.dumps(cfg)
+
+        # Cero secretos filtrados
+        assert discord_secret not in raw_cfg
+        assert spotify_secret not in raw_cfg
+        assert unlock_pin not in raw_cfg
+        assert "123456789012345678" not in raw_cfg
+        assert "spotify_client_id_test" not in raw_cfg
+
+        # Solo flags booleanos y ajustes no secretos
+        assert cfg["discord"]["configured"] is True
+        assert cfg["discord"]["has_client_secret"] is True
+        assert cfg["discord"]["stream_hotkey"] == "ctrl+shift+f10"
+        assert cfg["spotify"]["configured"] is True
+        assert cfg["spotify"]["has_client_secret"] is True
+        assert cfg["security"]["unlock_pin_configured"] is True
+
+    # Verificar extra="forbid" en POST /api/config
+    extra_resp = client.post("/api/config", json={"unknown_section": {"foo": "bar"}})
+    assert extra_resp.status_code == 422
+
+    # Verificar que los logs de auditoría tampoco contienen secretos
+    logs_resp = client.get("/api/logs?limit=100")
+    assert logs_resp.status_code == 200
+    logs_text = json.dumps(logs_resp.json())
+    assert discord_secret not in logs_text
+    assert spotify_secret not in logs_text
+    assert unlock_pin not in logs_text
+    assert audit_logger.log_path.exists()
+
+
+def test_pairing_qr_and_devices_list_and_revoke(isolated_panel_env):
+    """Genera QR PNG válido en base64, lista móviles vinculados y permite revocarlos."""
+    client: TestClient = isolated_panel_env["client"]
+    token: str = isolated_panel_env["token"]
+    store: TrustedDeviceStore = isolated_panel_env["device_store"]
+    _authenticate_client(client, token)
+
+    # 1. Generar QR de emparejamiento
+    qr_resp = client.post("/api/pairing/qr", json={"ttl_seconds": 180})
+    assert qr_resp.status_code == 200
+    qr_data = qr_resp.json()
+    assert qr_data["endpoint"] == "127.0.0.1:8443"
+    assert qr_data["ttl_seconds"] == 180
+    assert qr_data["expires_at"] > 0
+    png_bytes = base64.b64decode(qr_data["qr_png_base64"])
+    assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+
+    # 2. Registrar dispositivo móvil y verificar listado
+    _, pub = generate_ed25519_keypair()
+    pub_bytes = public_key_to_raw_bytes(pub)
+    dev_id = compute_device_id(pub_bytes)
+    store.register_device(dev_id, pub_bytes, label="Pixel 9 Pro")
+
+    list_resp = client.get("/api/devices")
+    assert list_resp.status_code == 200
+    assert list_resp.json()["count"] == 1
+    assert list_resp.json()["devices"][0]["device_id"] == dev_id
+    assert list_resp.json()["devices"][0]["label"] == "Pixel 9 Pro"
+
+    # 3. Revocar dispositivo y confirmar eliminación
+    del_resp = client.delete(f"/api/devices/{dev_id}")
+    assert del_resp.status_code == 200
+    assert del_resp.json()["status"] == "REVOKED"
+    assert not store.is_device_trusted(dev_id)
+
+    # Revocación repetida -> 404; ID malformado -> 400
+    assert client.delete(f"/api/devices/{dev_id}").status_code == 404
+    assert client.delete("/api/devices/not-a-sha256").status_code == 400
+
+
+def test_tray_icon_and_loopback_port_and_graceful_degradation(isolated_panel_env):
+    """El icono de bandeja se renderiza con Pillow, el panel enlaza solo a 127.0.0.1 y degrada sin pystray."""
+    img = build_tray_icon_image(64)
+    assert img.size == (64, 64)
+    assert img.mode == "RGBA"
+
+    free_port = pick_available_loopback_port(0)
+    assert 1024 <= free_port <= 65535
+
+    controller: HostServerController = isolated_panel_env["controller"]
+    opened_urls: list[str] = []
+    tray_app = HostTrayApplication(
+        controller=controller,
+        web_port=free_port,
+        open_browser_on_start=False,
+        browser_opener=lambda url: opened_urls.append(url) or True,
+    )
+    assert tray_app.panel_server.host == "127.0.0.1"
+    assert tray_app.authenticated_panel_url.startswith(f"http://127.0.0.1:{tray_app.panel_server.port}/?token=")
+    assert tray_app.open_web_panel() is True
+    assert len(opened_urls) == 1
+    tray_app.request_exit()
+
+
+def test_server_retry_reports_tailscale_waiting_without_crashing_panel(isolated_panel_env):
+    """Aunque falle Tailscale, el Panel Web sigue respondiendo y `/api/server/retry` reporta el diagnóstico."""
+    client: TestClient = isolated_panel_env["client"]
+    token: str = isolated_panel_env["token"]
+    controller: HostServerController = isolated_panel_env["controller"]
+    _authenticate_client(client, token)
+
+    controller.dev_mode = False
+    with patch("host.transport.network_utils.get_tailscale_ip", return_value=None), \
+         patch("host.ui.web_panel.get_tailscale_ip", return_value=None):
+        retry_resp = client.post("/api/server/retry")
+        assert retry_resp.status_code == 200
+        body = retry_resp.json()
+        assert body["server"]["state"] == "waiting_tailscale"
+        assert body["server"]["waiting_for_tailscale"] is True
+        assert body["server"]["error_kind"] == "TAILSCALE_DISCONNECTED"
+        assert body["tailscale"]["connected"] is False
+
+    controller.stop_server()

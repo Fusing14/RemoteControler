@@ -690,3 +690,31 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 - **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
   - Re-ejecución íntegra idéntica: `py_compile` + auditoría AST/Flutter 3.19 (**73 py / 52 dart OK, 0 violaciones**), `pytest tests -v` (**206/206 passed**), `dart format --output=none lib test` (**0 errores**), `dart analyze` (**No issues found!**) y **13 suites en `mobile/test/`** (**88/88 passed**).
   - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
+
+
+---
+
+## 24. Panel Web Local Zero-Trust (`127.0.0.1`) y Bandeja del Sistema (Host)
+
+### 24.1 Cambios Implementados
+1. **Backend del Panel Web Local Zero-Trust (`host/ui/web_panel.py`):**
+   - **Aislamiento total del plano de control:** `LocalWebPanelServer` enlaza estrictamente a `127.0.0.1` (`DEFAULT_WEB_PANEL_PORT = 8765` con fallback automático a puerto loopback libre), completamente independiente del servidor `wss://` de Tailscale (`HostServerController`), garantizando diagnóstico y recuperación con **Reintentar inicio** aunque Tailscale esté desconectado o falle el arranque TLS.
+   - **Autenticación efímera + anti-DNS-Rebinding / anti-CSRF:** Genera un token CSPRNG (`secrets.token_urlsafe(32)`) en cada arranque. `GET /?token=...` valida en tiempo constante (`hmac.compare_digest`), emite cookie `HttpOnly; SameSite=Strict` (`sd_panel_session`) y redirige `302` a `/` limpiando el token de la URL. Middleware estricto valida IP loopback, cabecera `Host` exacta (`127.0.0.1:<puerto>` o `localhost:<puerto>`), `Origin` en métodos mutadores y cabeceras CSP (`default-src 'self'`), `X-Frame-Options: DENY` y `Cache-Control: no-store`.
+   - **Endpoints protegidos:** `GET /api/status`, `POST /api/server/retry`, `POST /api/pairing/qr` (PNG base64 + expiración + huella TLS), `GET /api/devices`, `DELETE /api/devices/{device_id}` (con hot-revocation), `GET /api/config`, `POST /api/config` (`extra="forbid"`, almacenamiento cifrado DPAPI, **cero secretos en texto plano**: solo `configured: true/false`) y `GET /api/logs` (últimas 100 líneas redactadas).
+2. **Interfaz Web Dark-Tech 100% Offline (`host/ui/web/index.html`, `styles.css`, `app.js`):**
+   - Sin frameworks ni CDNs externos (cumple CSP `script-src 'self'` y `style-src 'self'`, renderizado seguro vía `textContent`).
+   - 4 secciones claras: **Estado y Conexión** (con refresco automático cada `3s`, banner de diagnóstico TLS + botón *Reintentar inicio* y modal QR con cuenta regresiva), **Dispositivos** (listado y revocación con confirmación en línea), **Configuración** (Red/Auto-arranque, Discord RPC + Go Live, Spotify API y PIN de desbloqueo con toasts de confirmación) y **Actividad / Logs** (consola solo lectura con auto-refresco opcional de `5s`).
+3. **Bandeja del Sistema de Windows e Integración CLI (`host/ui/tray.py`, `host/main.py`, `requirements.txt`):**
+   - `HostTrayApplication` genera el icono SecureDeck con Pillow y expone el menú contextual `pystray` (**Abrir Panel Web**, **Reintentar servidor TLS**, **Salir**), abriendo automáticamente la URL autenticada al iniciar y degradando limpiamente si `pystray` no está disponible.
+   - `host/main.py` lanza el **Panel Web Local + System Tray** por defecto, conservando `--legacy-gui` para abrir la interfaz Tkinter clásica bajo demanda. Añadido `pystray>=0.19.5` en `requirements.txt`.
+
+### 24.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
+- **Tests añadidos:**
+  - [test_web_panel.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_web_panel.py) (**7 tests**): rechazo `401/403` sin sesión válida, bloqueo anti-DNS-Rebinding (`Host` externo) y anti-CSRF (`Origin` externo), flujo token efímero -> cookie `HttpOnly; SameSite=Strict` + CSP/estáticos offline, confirmación de cero fuga de secretos en `GET/POST /api/config` y logs, generación de QR PNG base64 y listado/revocación de dispositivos, icono Pillow/degradación de bandeja, y resiliencia de `/api/server/retry` con Tailscale desconectado.
+- **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
+  - `py_compile` + auditoría AST Zero-Trust: **76/76 Python OK, 0 violaciones** (`0` `shell=True`, `0` `os.system()`, `0` `eval()`, `0` `exec()`, `0` `except: pass` en módulos nuevos, `0` `TODO`), `node --check host/ui/web/app.js`: **OK**.
+  - `pytest tests -v`: **213/213 passed**.
+  - Modificaciones realizadas durante la Vuelta 1: **0 líneas**.
+- **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
+  - Re-ejecución íntegra idéntica: `py_compile` + auditoría AST (**76/76 OK, 0 violaciones**), `node --check` (**OK**) y `pytest tests -v` (**213/213 passed**).
+  - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.

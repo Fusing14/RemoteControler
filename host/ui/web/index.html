@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SecureDeck Host — Panel de Control Local</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">SD</div>
+        <div class="brand-text">
+          <h1>SecureDeck</h1>
+          <span class="brand-sub">Host Zero-Trust</span>
+        </div>
+      </div>
+
+      <div class="sidebar-status" id="sidebarStatusBox">
+        <span class="status-dot dot-warn" id="sidebarStatusDot"></span>
+        <div class="sidebar-status-info">
+          <div class="sidebar-status-label" id="sidebarStatusLabel">Conectando...</div>
+          <div class="sidebar-status-sub" id="sidebarEndpoint">127.0.0.1</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" aria-label="Secciones del panel">
+        <button class="nav-btn active" data-tab="status" type="button">
+          <span class="nav-icon" aria-hidden="true">&#9678;</span>
+          <span>Estado y Conexión</span>
+        </button>
+        <button class="nav-btn" data-tab="devices" type="button">
+          <span class="nav-icon" aria-hidden="true">&#128241;</span>
+          <span>Dispositivos</span>
+          <span class="nav-badge" id="navDevicesCount">0</span>
+        </button>
+        <button class="nav-btn" data-tab="config" type="button">
+          <span class="nav-icon" aria-hidden="true">&#9881;</span>
+          <span>Configuración</span>
+        </button>
+        <button class="nav-btn" data-tab="logs" type="button">
+          <span class="nav-icon" aria-hidden="true">&#9776;</span>
+          <span>Actividad / Logs</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="footer-meta">Panel local 127.0.0.1</div>
+        <div class="footer-version" id="hostVersionLabel">v2.0.0</div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <!-- TAB 1: ESTADO Y CONEXIÓN -->
+      <section class="tab-panel active" id="tab-status">
+        <header class="page-header">
+          <div>
+            <h2>Estado y Conexión</h2>
+            <p class="muted">Diagnóstico en tiempo real del túnel cifrado wss://, integraciones y seguridad local.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-secondary" id="btnRetryHeader" type="button">Reintentar inicio</button>
+            <button class="btn btn-primary" id="btnOpenQr" type="button">Vincular nuevo teléfono (QR)</button>
+          </div>
+        </header>
+
+        <div class="alert-banner hidden" id="tlsErrorBanner">
+          <div class="alert-copy">
+            <strong id="tlsErrorTitle">Error TLS al iniciar</strong>
+            <span id="tlsErrorDetail">Revisa el diagnóstico y vuelve a intentarlo.</span>
+          </div>
+          <button class="btn btn-warn" id="btnRetryBanner" type="button">Reintentar inicio</button>
+        </div>
+
+        <div class="cards-grid">
+          <article class="card">
+            <div class="card-head">
+              <h3>Servidor TLS (wss://)</h3>
+              <span class="pill pill-warn" id="pillTlsState">Iniciando</span>
+            </div>
+            <dl class="kv-list">
+              <div class="kv-row">
+                <dt>Endpoint</dt>
+                <dd class="mono" id="valEndpoint">—</dd>
+              </div>
+              <div class="kv-row">
+                <dt>Huella SHA-256</dt>
+                <dd class="mono" id="valFingerprint">—</dd>
+              </div>
+              <div class="kv-row">
+                <dt>Modo de red</dt>
+                <dd id="valNetworkMode">—</dd>
+              </div>
+            </dl>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <h3>Red Tailscale</h3>
+              <span class="pill pill-muted" id="pillTailscale">Comprobando</span>
+            </div>
+            <dl class="kv-list">
+              <div class="kv-row">
+                <dt>IP Tailscale</dt>
+                <dd class="mono" id="valTailscaleIp">—</dd>
+              </div>
+              <div class="kv-row">
+                <dt>Puerto configurado</dt>
+                <dd class="mono" id="valServerPort">8443</dd>
+              </div>
+              <div class="kv-row">
+                <dt>Móviles vinculados</dt>
+                <dd id="valDevicesCount">0</dd>
+              </div>
+            </dl>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <h3>Discord RPC &amp; Go Live</h3>
+              <span class="pill pill-muted" id="pillDiscord">Comprobando</span>
+            </div>
+            <dl class="kv-list">
+              <div class="kv-row">
+                <dt>Proceso Discord</dt>
+                <dd id="valDiscordRunning">—</dd>
+              </div>
+              <div class="kv-row">
+                <dt>Credenciales RPC</dt>
+                <dd id="valDiscordCreds">—</dd>
+              </div>
+              <div class="kv-row">
+                <dt>Atajo Go Live</dt>
+                <dd class="mono" id="valDiscordHotkey">—</dd>
+              </div>
+            </dl>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <h3>Spotify API</h3>
+              <span class="pill pill-muted" id="pillSpotify">Comprobando</span>
+            </div>
+            <dl class="kv-list">
+              <div class="kv-row">
+                <dt>Proceso Spotify</dt>
+                <dd id="valSpotifyRunning">—</dd>
+              </div>
+              <div class="kv-row">
+                <dt>Credenciales API</dt>
+                <dd id="valSpotifyCreds">—</dd>
+              </div>
+              <div class="kv-row">
+                <dt>Estado de integración</dt>
+                <dd id="valSpotifyMode">—</dd>
+              </div>
+            </dl>
+          </article>
+
+          <article class="card card-wide">
+            <div class="card-head">
+              <h3>Permisos de Windows y Seguridad</h3>
+              <span class="pill pill-muted" id="pillAdmin">Usuario estándar</span>
+            </div>
+            <div class="stats-strip">
+              <div class="stat-box">
+                <span class="stat-label">Elevación Windows</span>
+                <strong id="valAdminState">—</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Auto-arranque</span>
+                <strong id="valAutostartState">—</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">PIN de desbloqueo (DPAPI)</span>
+                <strong id="valPinState">—</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Versión Host</span>
+                <strong class="mono" id="valHostVersion">—</strong>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- TAB 2: DISPOSITIVOS -->
+      <section class="tab-panel" id="tab-devices">
+        <header class="page-header">
+          <div>
+            <h2>Dispositivos Vinculados</h2>
+            <p class="muted">Teléfonos autorizados por clave pública Ed25519. Revocar cierra la sesión WebSocket al instante.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-secondary" id="btnRefreshDevices" type="button">Actualizar</button>
+            <button class="btn btn-primary" id="btnOpenQrDevices" type="button">Vincular nuevo teléfono (QR)</button>
+          </div>
+        </header>
+
+        <div class="card">
+          <div id="devicesList" class="devices-list"></div>
+          <div id="devicesEmpty" class="empty-state hidden">
+            <h3>No hay teléfonos vinculados</h3>
+            <p class="muted">Escanea un código QR desde la app móvil de SecureDeck para emparejar tu dispositivo.</p>
+            <button class="btn btn-primary" id="btnEmptyQr" type="button">Generar código QR</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: CONFIGURACIÓN -->
+      <section class="tab-panel" id="tab-config">
+        <header class="page-header">
+          <div>
+            <h2>Configuración del Host</h2>
+            <p class="muted">Todos los secretos se cifran con Windows DPAPI y nunca se muestran en texto plano.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-secondary" id="btnReloadConfig" type="button">Recargar</button>
+          </div>
+        </header>
+
+        <div class="config-grid">
+          <form class="card config-form" id="formNetwork">
+            <div class="card-head">
+              <h3>Red y Arranque</h3>
+              <span class="pill pill-info">wss://</span>
+            </div>
+            <label class="field">
+              <span>Modo de red</span>
+              <select id="cfgNetworkMode">
+                <option value="tailscale">Tailscale Zero-Trust (100.x.x.x)</option>
+                <option value="dev">Desarrollo Local (127.0.0.1)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Puerto del servidor TLS</span>
+              <input type="number" id="cfgPort" min="1024" max="65535" value="8443" required>
+            </label>
+            <label class="checkbox-field">
+              <input type="checkbox" id="cfgAutoStart">
+              <span>Iniciar automáticamente con Windows</span>
+            </label>
+            <div class="form-actions">
+              <button class="btn btn-primary" type="submit">Guardar red</button>
+            </div>
+          </form>
+
+          <form class="card config-form" id="formDiscord">
+            <div class="card-head">
+              <h3>Discord RPC &amp; Go Live</h3>
+              <span class="pill pill-muted" id="cfgDiscordBadge">Sin configurar</span>
+            </div>
+            <label class="field">
+              <span>Client ID de Discord (opcional para actualizar)</span>
+              <input type="text" id="cfgDiscordClientId" autocomplete="off" placeholder="Introduce Client ID si deseas actualizarlo">
+            </label>
+            <label class="field">
+              <span>Client Secret de Discord</span>
+              <input type="password" id="cfgDiscordClientSecret" autocomplete="new-password" placeholder="Guardado cifrado (dejar vacío para conservar)">
+            </label>
+            <label class="field">
+              <span>Redirect URI</span>
+              <input type="text" id="cfgDiscordRedirectUri" autocomplete="off" placeholder="http://127.0.0.1:8769/callback">
+            </label>
+            <div class="divider"></div>
+            <label class="field">
+              <span>Atajo Go Live (Compartir pantalla)</span>
+              <input type="text" id="cfgDiscordHotkey" autocomplete="off" placeholder="Ctrl+Shift+F9">
+            </label>
+            <div class="field-row">
+              <label class="field">
+                <span>Calidad preferida</span>
+                <select id="cfgDiscordQuality">
+                  <option value="720p">720p</option>
+                  <option value="1080p">1080p</option>
+                  <option value="source">Original (source)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>FPS</span>
+                <select id="cfgDiscordFps">
+                  <option value="15">15 FPS</option>
+                  <option value="30">30 FPS</option>
+                  <option value="60">60 FPS</option>
+                </select>
+              </label>
+            </div>
+            <label class="checkbox-field">
+              <input type="checkbox" id="cfgDiscordStreamAudio">
+              <span>Compartir audio en Go Live</span>
+            </label>
+            <div class="form-actions">
+              <button class="btn btn-primary" type="submit">Guardar Discord</button>
+              <button class="btn btn-danger-ghost" id="btnClearDiscord" type="button">Limpiar credenciales</button>
+            </div>
+          </form>
+
+          <form class="card config-form" id="formSpotify">
+            <div class="card-head">
+              <h3>Spotify Web API</h3>
+              <span class="pill pill-muted" id="cfgSpotifyBadge">Sin configurar</span>
+            </div>
+            <label class="field">
+              <span>Client ID de Spotify</span>
+              <input type="text" id="cfgSpotifyClientId" autocomplete="off" placeholder="Introduce Client ID si deseas actualizarlo">
+            </label>
+            <label class="field">
+              <span>Client Secret de Spotify</span>
+              <input type="password" id="cfgSpotifyClientSecret" autocomplete="new-password" placeholder="Guardado cifrado (dejar vacío para conservar)">
+            </label>
+            <label class="field">
+              <span>Redirect URI</span>
+              <input type="text" id="cfgSpotifyRedirectUri" autocomplete="off" placeholder="http://127.0.0.1:8765/callback">
+            </label>
+            <div class="form-actions">
+              <button class="btn btn-primary" type="submit">Guardar Spotify</button>
+              <button class="btn btn-danger-ghost" id="btnClearSpotify" type="button">Limpiar credenciales</button>
+            </div>
+          </form>
+
+          <form class="card config-form" id="formSecurity">
+            <div class="card-head">
+              <h3>Seguridad y Desbloqueo PC</h3>
+              <span class="pill pill-muted" id="cfgPinBadge">Sin PIN</span>
+            </div>
+            <p class="muted small">
+              El PIN de Windows Hello se almacena cifrado con DPAPI local para permitir el desbloqueo remoto autenticado desde tu teléfono.
+            </p>
+            <label class="field">
+              <span>Nuevo PIN de Windows Hello (4–64 caracteres)</span>
+              <input type="password" id="cfgUnlockPin" autocomplete="new-password" minlength="4" maxlength="64" placeholder="Introduce nuevo PIN para guardar">
+            </label>
+            <div class="form-actions">
+              <button class="btn btn-primary" type="submit">Guardar PIN</button>
+              <button class="btn btn-danger-ghost" id="btnClearPin" type="button">Eliminar PIN</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- TAB 4: ACTIVIDAD / LOGS -->
+      <section class="tab-panel" id="tab-logs">
+        <header class="page-header">
+          <div>
+            <h2>Actividad y Logs de Auditoría</h2>
+            <p class="muted">Últimas 100 entradas del registro HMAC-SHA256 (solo lectura, con redacción automática de secretos).</p>
+          </div>
+          <div class="header-actions">
+            <label class="checkbox-inline">
+              <input type="checkbox" id="chkAutoRefreshLogs" checked>
+              <span>Auto-refresco (5s)</span>
+            </label>
+            <button class="btn btn-secondary" id="btnRefreshLogs" type="button">Actualizar logs</button>
+          </div>
+        </header>
+
+        <div class="card logs-card">
+          <div class="logs-toolbar">
+            <span class="mono small muted" id="logsMeta">Cargando registro...</span>
+          </div>
+          <div class="logs-console" id="logsConsole" role="log" aria-live="polite"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL DE VINCULACIÓN QR -->
+  <div class="modal-backdrop hidden" id="qrModal" role="dialog" aria-modal="true" aria-labelledby="qrModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="qrModalTitle">Vincular nuevo teléfono</h3>
+        <button class="icon-close" id="btnCloseQr" type="button" aria-label="Cerrar">&times;</button>
+      </div>
+      <p class="muted small">
+        Abre la app móvil de <strong>SecureDeck</strong> y escanea este código efímero de un solo uso.
+      </p>
+      <div class="qr-frame" id="qrFrame">
+        <div class="qr-loading" id="qrLoading">Generando desafío firmado...</div>
+        <img class="qr-image hidden" id="qrImage" alt="Código QR de vinculación SecureDeck">
+      </div>
+      <dl class="kv-list compact">
+        <div class="kv-row">
+          <dt>Endpoint</dt>
+          <dd class="mono" id="qrEndpoint">—</dd>
+        </div>
+        <div class="kv-row">
+          <dt>Huella TLS</dt>
+          <dd class="mono" id="qrFingerprint">—</dd>
+        </div>
+        <div class="kv-row">
+          <dt>Expira en</dt>
+          <dd class="mono" id="qrCountdown">—</dd>
+        </div>
+      </dl>
+      <div class="modal-actions">
+        <button class="btn btn-secondary" id="btnRegenerateQr" type="button">Regenerar QR</button>
+        <button class="btn btn-primary" id="btnDoneQr" type="button">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
