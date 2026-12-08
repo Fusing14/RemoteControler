@@ -769,3 +769,20 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 4. **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
    - Re-ejecución íntegra idéntica: `py_compile` + auditoría AST/Flutter 3.19/XML/Workflow/Web (**76 py / 65 dart OK, 0 violaciones**), `node --check` (**OK**), `pytest tests -v` (**216/216 passed**), `dart format --output=none lib test` (**0 errores**), `dart analyze` (**No issues found!**) y **13 suites en `mobile/test/`** (**88/88 passed**).
    - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
+
+
+---
+
+## 26. Rotación del Certificado de Firma Android Release (`v2`) y Blindaje de `.gitignore`
+
+- **Fecha de rotación:** `2026-12-08`
+- **Motivo:** Remediación preventiva tras detección de un keystore histórico (`v1`) y contraseña de prueba en commits anteriores a `f93677e` (ya eliminados del árbol activo). Se decidió mantener el historial sin reescritura (`git push --force`) y neutralizar el riesgo mediante rotación completa de la identidad de firma Release y blindaje de exclusiones.
+- **Certificado de firma Release activo (`v2`):**
+  - **Formato / Algoritmo:** `PKCS12` — `RSA 4096 bits` / `SHA256withRSA` (validez `10 000` días).
+  - **Alias:** `securedeck`
+  - **Sujeto (DN):** `CN=SecureDeck, OU=Mobile, O=SecureDeck, C=ES`
+  - **Huella pública SHA-256 del certificado:** `BD:0A:29:2C:15:51:2B:3C:3C:85:16:6C:3D:84:98:BD:E9:49:57:DC:1D:74:D2:94:01:D1:CB:8A:F7:18:33:F4`
+- **Controles aplicados:**
+  - Blindaje adicional de exclusiones Git en `mobile/.gitignore` (`*.jks`, `*.keystore`, `*.p12`, `*.pfx`, `key.properties`, `android/key.properties`) reforzando `.gitignore` raíz (commit `725079d`).
+  - Almacenamiento del keystore `v2` exclusivamente fuera del repositorio con ACLs NTFS restringidas al usuario propietario, eliminación de la copia local obsoleta `v1` y gestión de credenciales únicamente vía GitHub Actions Secrets (cero secretos en el repositorio).
+  - **Nota de migración Android:** Los dispositivos con una APK firmada con el certificado `v1` requieren una única desinstalación limpia antes de instalar la primera Release firmada con `v2`; las actualizaciones OTA posteriores con `v2` continúan siendo transparentes.
