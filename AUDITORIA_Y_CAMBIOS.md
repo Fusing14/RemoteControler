@@ -905,3 +905,37 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 - **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
   - Re-ejecución íntegra idéntica: `py_compile` + auditoría AST (**77/77 OK, 0 violaciones**), `node --check host/ui/web/app.js` (**OK**) y `pytest tests -v` (**224/224 passed**).
   - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
+
+
+---
+
+## 31. Arranque 100% Automático y Resiliente ante Conflictos del Puerto `8443` (Host + Tailscale + Fallback Móvil)
+
+### 31.1 Auditoría de Causa Raíz y Reparaciones en el Host
+1. **Recuperación automática en 4 capas (`host/transport/network_utils.py`, `host/ui/web_panel.py`, `host/main.py`):**
+   - **Capa 1 — Auto-recuperación de instancia propia:** `is_verified_securedeck_process()` verifica estrictamente PID, ejecutable (`python`/`SecureDeck`) y `cmdline` (`host.main`/`host\main.py`) con revalidación viva en `terminate_verified_securedeck_process()`, vetando terminantemente PID actual, PID `<= 4`, `tailscaled.exe`, procesos del sistema o de terceros. Cierra ordenadamente solo instancias previas de SecureDeck y sondea el puerto `8443` hasta `5s`.
+   - **Capa 2 — Resolución de choque con Tailscale sin matar `tailscaled`:** `get_tailscale_ip()` prioriza interfaces activas (`net_if_stats().isup == True`) y `is_tailscale_process()` protege estrictamente `tailscaled.exe`/`tailscale.exe`, saltando limpiamente al puerto de respaldo si `tailscaled` ocupa `8443`.
+   - **Capa 3 — Reintentos en arranque frío de Windows:** reintentos controlados (`cold_boot_retries`) antes de cambiar de puerto si `8443` está liberándose durante el arranque del SO.
+   - **Capa 4 — Fallback automático de puertos (`8443` → `8444..8447`):** si un proceso externo/sistema o `tailscaled` ocupa `8443`, el Host arranca automáticamente en el primer puerto libre de `8444..8447`, actualiza QR, `/api/status` (`port`, `configured_port`, `fallback_active`, `port_conflict`) y Panel Web, y registra `OWN_INSTANCE_RECOVERED` / `PORT_FALLBACK_ACTIVATED` (con PID y nombre del proceso conflictivo) en `AuditLogger`.
+2. **Eliminación de colisión de arranque y cierre ordenado pre-apagado (`host/core/autostart.py`, `host/engine/handlers/power.py`, `host/ui/tray.py`, `install_host.ps1`):**
+   - `enable_autostart()` elimina la entrada duplicada `HKCU\...\Run\SecureDeckHost` cuando se registra la tarea elevada `ONLOGON`, conservando `SecureDeckHostBootStart` (`--minimized`) para encendido remoto sin sesión iniciada.
+   - `power.py` añade registro thread-safe de hooks `register_pre_shutdown_hook` / `run_pre_shutdown_hooks` ejecutados antes de `InitiateSystemShutdownExW` para cerrar ordenadamente `pystray`, Panel Web, `wss://` y claves TLS temporales antes de apagar o reiniciar Windows.
+   - `install_host.ps1` actualiza la regla de Firewall TCP a `8443,8444,8445,8446,8447,8000`.
+
+### 31.2 Auto-Descubrimiento Transparente de Puerto en la App Móvil (`mobile/lib/transport/control_client.dart`)
+- `RemoteControlClient` añade `buildCandidateEndpoints()` y sondeo automático en el rango de respaldo `8444..8447` sobre el mismo host Zero-Trust cuando el puerto principal falla por `SocketException` (`Connection refused`) o `TimeoutException`, conservando intactos el **TLS Pinning SHA-256** (un `HandshakeException` o `TlsException` detiene inmediatamente el sondeo sin saltar puertos) y la firma **Ed25519**.
+- Actualiza `activeEndpoint` transparentemente para reconexiones posteriores sin obligar a re-escanear el QR.
+
+### 31.3 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
+- **Tests añadidos:**
+  - [test_port_recovery.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_port_recovery.py) (**7 tests**): clasificación estricta Zero-Trust de procesos, Capa 1 (instancia propia recuperada en `8443`), Capa 2 (conflicto `tailscaled.exe` sin matar proceso → fallback `8444`), Capa 3 (reintento en arranque frío), Capa 4 (proceso externo jamás terminado → primer puerto libre `8445`), integración `HostServerController` (status + QR + `PORT_FALLBACK_ACTIVATED`) y orden exacto pre-shutdown hooks antes de `InitiateSystemShutdownExW`.
+  - [port_fallback_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/port_fallback_test.dart) (**3 tests**): generación de candidatos `8443..8447`, salto transparente a `8445` tras `SocketException`/`TimeoutException` manteniendo TLS pinning, y veto de fallback ante `HandshakeException`.
+- **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
+  - `py_compile` + auditoría AST Zero-Trust + HTML sin estilos inline + Flutter 3.19: **78/78 Python OK, 66/66 Dart OK, 0 violaciones**.
+  - `node --check host/ui/web/app.js`: **OK**.
+  - `dart format --output=none --set-exit-if-changed` + `dart analyze` + `dart run test/port_fallback_test.dart`: **0 issues, +3 passed**.
+  - `pytest tests -v`: **231/231 passed**.
+  - Modificaciones realizadas durante la Vuelta 1: **0 líneas**.
+- **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
+  - Re-ejecución íntegra idéntica: `py_compile` + AST/HTML/Flutter (**78 py / 66 dart OK, 0 violaciones**), `node --check` (**OK**), `dart format`/`analyze`/`run` (**0 issues, +3 passed**) y `pytest tests -v` (**231/231 passed**).
+  - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.

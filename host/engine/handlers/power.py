@@ -9,11 +9,56 @@ APIs utilizadas:
 - advapi32.dll!InitiateSystemShutdownExW
 """
 
+import logging
 import sys
 import ctypes
 from ctypes import wintypes
+import threading
+from typing import Callable, List
 
 from host.engine.contracts.commands import PowerAction, PowerPayload
+
+logger = logging.getLogger("RemoteControler.Power")
+
+_pre_shutdown_hooks_lock = threading.Lock()
+_pre_shutdown_hooks: List[Callable[[], None]] = []
+
+
+def register_pre_shutdown_hook(hook: Callable[[], None]) -> None:
+    """Registra un callback de cierre ordenado (WebSocket, Panel Web, bandeja) antes de apagar/reiniciar Windows."""
+    with _pre_shutdown_hooks_lock:
+        if hook not in _pre_shutdown_hooks:
+            _pre_shutdown_hooks.append(hook)
+
+
+def unregister_pre_shutdown_hook(hook: Callable[[], None]) -> None:
+    """Elimina un callback previamente registrado de pre-apagado."""
+    with _pre_shutdown_hooks_lock:
+        if hook in _pre_shutdown_hooks:
+            _pre_shutdown_hooks.remove(hook)
+
+
+def clear_pre_shutdown_hooks() -> None:
+    """Limpia todos los callbacks de pre-apagado registrados."""
+    with _pre_shutdown_hooks_lock:
+        _pre_shutdown_hooks.clear()
+
+
+def run_pre_shutdown_hooks() -> int:
+    """
+    Ejecuta en orden inverso (LIFO) los callbacks de cierre ordenado antes de apagar/reiniciar
+    Windows para liberar limpiamente el puerto 8443/8765, WebSockets, claves TLS y `pystray`.
+    """
+    with _pre_shutdown_hooks_lock:
+        hooks = list(reversed(_pre_shutdown_hooks))
+    executed = 0
+    for hook in hooks:
+        try:
+            hook()
+            executed += 1
+        except Exception as exc:
+            logger.debug("Error no crítico en hook pre-apagado: %s", exc)
+    return executed
 
 
 class PowerExecutionError(Exception):
@@ -157,6 +202,9 @@ def execute_power_command(payload: PowerPayload) -> None:
     if action in (PowerAction.REBOOT, PowerAction.SHUTDOWN):
         # Requiere adquirir SeShutdownPrivilege antes de invocar InitiateSystemShutdownExW
         _acquire_shutdown_privilege()
+
+        # Cerrar ordenadamente servidor WebSocket, Panel Web y bandeja antes de apagar Windows
+        run_pre_shutdown_hooks()
 
         advapi32 = ctypes.windll.advapi32
         advapi32.InitiateSystemShutdownExW.argtypes = [

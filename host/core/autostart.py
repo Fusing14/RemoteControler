@@ -207,11 +207,29 @@ def enable_autostart(minimized: bool = True) -> bool:
             if res_logon.returncode == 0:
                 logger.info("Tarea programada SecureDeckHostAutoStart (ONLOGON /RL HIGHEST) registrada.")
                 success = True
+                # Evitar lanzamiento duplicado al iniciar sesión (ONLOGON + HKCU\Run compitiendo por 8443)
+                try:
+                    import winreg
+                    key = winreg.OpenKey(
+                        winreg.HKEY_CURRENT_USER,
+                        r"Software\Microsoft\Windows\CurrentVersion\Run",
+                        0,
+                        winreg.KEY_SET_VALUE,
+                    )
+                    try:
+                        winreg.DeleteValue(key, "SecureDeckHost")
+                        logger.info("Entrada duplicada HKCU\\...\\Run eliminada al usar tarea elevada ONLOGON.")
+                    except FileNotFoundError:
+                        logger.debug("Sin entrada duplicada en HKCU\\...\\Run.")
+                    finally:
+                        winreg.CloseKey(key)
+                except Exception as dup_exc:
+                    logger.debug("No se pudo limpiar entrada duplicada HKCU\\...\\Run: %s", dup_exc)
             else:
                 logger.warning("Fallo al registrar SecureDeckHostAutoStart: %s", res_logon.stderr)
 
-            # 2b. Tarea ONSTART (pre-login al arrancar Windows) en modo headless
-            boot_action = f'{quoted_cmd} /c "cd /d ""{project_root}"" && ""{sys.executable}"" -m host.main"'
+            # 2b. Tarea ONSTART (pre-login al arrancar Windows remotamente sin sesión iniciada)
+            boot_action = f'{quoted_cmd} /c "cd /d ""{project_root}"" && ""{sys.executable}"" -m host.main --minimized"'
             res_boot = subprocess.run(
                 [
                     schtasks_bin,

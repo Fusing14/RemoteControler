@@ -36,6 +36,7 @@ from host.transport.network_utils import (
     SecurityConfigurationError,
     check_port_available,
     classify_startup_error,
+    resolve_startup_port_with_recovery,
 )
 from host.transport.server import create_app
 from host.ui.gui import launch_gui
@@ -134,19 +135,46 @@ def cmd_run(args):
     else:
         logger.info("Verificación de integridad de auditoría: OK (%s)", audit_msg)
 
-    port_free, port_err = check_port_available(validated_ip, args.port)
-    if not port_free and port_err is not None:
+    try:
+        recovery = resolve_startup_port_with_recovery(validated_ip, preferred_port=args.port)
+    except OSError as port_err:
         diag = classify_startup_error(port_err, port=args.port)
         logger.critical("Fallo de arranque (%s): %s", diag.kind.value, diag.detail)
         print(f"[-] ERROR: {diag.detail}")
         sys.exit(1)
+
+    active_port = recovery.port
+    if recovery.terminated_own_pids:
+        audit_logger.log_event(
+            event_type="OWN_INSTANCE_RECOVERED",
+            result_status="RECOVERED",
+            details={
+                "port": active_port,
+                "terminated_pids": list(recovery.terminated_own_pids),
+                "strategy": recovery.strategy,
+            },
+        )
+    if recovery.fallback_active:
+        logger.warning(recovery.message)
+        audit_logger.log_event(
+            event_type="PORT_FALLBACK_ACTIVATED",
+            result_status="FALLBACK",
+            details={
+                "requested_port": recovery.preferred_port,
+                "active_port": active_port,
+                "strategy": recovery.strategy,
+                "conflict_pid": recovery.conflict_owner.pid if recovery.conflict_owner else None,
+                "conflict_process": recovery.conflict_owner.name if recovery.conflict_owner else "unknown",
+                "is_tailscale_conflict": bool(recovery.conflict_owner and recovery.conflict_owner.is_tailscale),
+            },
+        )
 
     try:
         cert_path, key_path, tls_fp = device_store.prepare_tls_server_files(
             san_ips=collect_host_san_ips([validated_ip])
         )
     except Exception as tls_err:
-        diag = classify_startup_error(tls_err, port=args.port)
+        diag = classify_startup_error(tls_err, port=active_port)
         logger.critical("Fallo de inicialización TLS (%s): %s", diag.kind.value, diag.detail)
         print(f"[-] ERROR: {diag.detail}")
         sys.exit(1)
@@ -156,7 +184,9 @@ def cmd_run(args):
         result_status="INITIALIZED",
         details={
             "bind_ip": validated_ip,
-            "port": args.port,
+            "port": active_port,
+            "configured_port": args.port,
+            "fallback_active": recovery.fallback_active,
             "dev_mode": args.dev,
             "tls_enabled": True,
             "tls_fingerprint_prefix": tls_fp[:16],
@@ -175,14 +205,14 @@ def cmd_run(args):
     logger.info(
         "Iniciando RemoteControler Host con TLS (https/wss) en %s:%d (SHA-256: %s...)",
         validated_ip,
-        args.port,
+        active_port,
         tls_fp[:16],
     )
     try:
         uvicorn.run(
             app,
             host=validated_ip,
-            port=args.port,
+            port=active_port,
             ssl_certfile=str(cert_path),
             ssl_keyfile=str(key_path),
             log_level="info",

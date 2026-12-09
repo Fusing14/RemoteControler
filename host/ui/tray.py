@@ -25,6 +25,10 @@ from typing import Callable, Optional
 from PIL import Image, ImageDraw
 
 from host.core.updater import build_host_restart_command
+from host.engine.handlers.power import (
+    register_pre_shutdown_hook,
+    unregister_pre_shutdown_hook,
+)
 from host.ui.web_panel import (
     DEFAULT_WEB_PANEL_PORT,
     HostServerController,
@@ -101,6 +105,7 @@ class HostTrayApplication:
         self._restart_requested = False
         self._repo_root = Path(__file__).resolve().parent.parent.parent
         self.controller.set_restart_handler(self.schedule_restart)
+        register_pre_shutdown_hook(self.request_exit)
 
     @property
     def authenticated_panel_url(self) -> str:
@@ -130,6 +135,7 @@ class HostTrayApplication:
 
     def request_exit(self, icon: object | None = None, *_args) -> None:
         """Detiene ordenadamente el icono de bandeja, el Panel Web Local y el servidor `wss://`."""
+        unregister_pre_shutdown_hook(self.request_exit)
         self._stop_event.set()
         target_icon = icon or self._tray_icon
         if target_icon is not None and hasattr(target_icon, "stop"):

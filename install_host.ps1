@@ -61,11 +61,11 @@ try {
             New-NetFirewallRule -DisplayName "SecureDeck Host Server" `
                 -Direction Inbound `
                 -Protocol TCP `
-                -LocalPort 8443, 8000 `
+                -LocalPort 8443,8444,8445,8446,8447,8000 `
                 -Action Allow `
-                -Description "Permite la conexion entrante del cliente movil SecureDeck" `
+                -Description "Permite la conexion entrante del cliente movil SecureDeck (puerto principal y respaldo)" `
                 -ErrorAction SilentlyContinue | Out-Null
-            Write-Host "  -> Regla de Firewall TCP (8443, 8000) configurada." -ForegroundColor Green
+            Write-Host "  -> Regla de Firewall TCP (8443-8447, 8000) configurada." -ForegroundColor Green
         }
     }
 } catch {

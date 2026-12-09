@@ -8,9 +8,12 @@ from enum import Enum
 import errno
 import ipaddress
 import logging
+import os
+from pathlib import Path
 import socket
 import ssl
-from typing import Optional, Tuple
+import time
+from typing import Optional, Sequence, Tuple
 
 import psutil
 
@@ -21,6 +24,44 @@ logger = logging.getLogger("RemoteControler.Network")
 
 # Rango oficial Carrier-Grade NAT (CGNAT) utilizado por Tailscale (RFC 6598)
 TAILSCALE_CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+
+DEFAULT_WSS_PORT = 8443
+FALLBACK_WSS_PORTS: Tuple[int, ...] = (8444, 8445, 8446, 8447)
+
+# Procesos críticos del sistema o de terceros que JAMÁS deben terminarse
+_TAILSCALE_PROCESS_NAMES = frozenset({
+    "tailscaled",
+    "tailscaled.exe",
+    "tailscale",
+    "tailscale.exe",
+    "tailscale-ipn",
+    "tailscale-ipn.exe",
+})
+_PROTECTED_SYSTEM_PROCESS_NAMES = frozenset({
+    "system",
+    "idle",
+    "registry",
+    "smss.exe",
+    "csrss.exe",
+    "wininit.exe",
+    "winlogon.exe",
+    "services.exe",
+    "lsass.exe",
+    "svchost.exe",
+    "explorer.exe",
+    "spoolsv.exe",
+    "dwm.exe",
+    "conhost.exe",
+}) | _TAILSCALE_PROCESS_NAMES
+
+_SECUREDECK_CMDLINE_MARKERS = (
+    "host.main",
+    "host\\main.py",
+    "host/main.py",
+    "iniciar_securedeck.bat",
+    "securedeckhost.exe",
+    "securedeck_host.exe",
+)
 
 _WINERROR_ADDR_IN_USE = 10048
 _WINERROR_ADDR_NOT_AVAIL = 10049
@@ -64,6 +105,34 @@ class StartupDiagnostic:
     detail: str
 
 
+@dataclass(frozen=True)
+class PortOwnerInfo:
+    """Metadatos no secretos del proceso que actualmente ocupa un puerto TCP."""
+
+    pid: Optional[int]
+    name: str
+    exe: str
+    cmdline: Tuple[str, ...]
+    local_ip: str
+    local_port: int
+    is_own_securedeck: bool
+    is_tailscale: bool
+
+
+@dataclass(frozen=True)
+class PortRecoveryResult:
+    """Resultado de la secuencia de recuperación automática en 4 capas al arrancar el Host."""
+
+    port: int
+    preferred_port: int
+    bind_ip: str
+    strategy: str
+    terminated_own_pids: Tuple[int, ...]
+    conflict_owner: Optional[PortOwnerInfo]
+    fallback_active: bool
+    message: str
+
+
 def is_tailscale_ip(ip_str: str) -> bool:
     """Verifica si una dirección IP pertenece al rango CGNAT de Tailscale (100.64.0.0/10)."""
     try:
@@ -97,17 +166,33 @@ def is_allowed_source_ip(ip_str: str, allow_loopback: bool = True) -> bool:
 def get_tailscale_ip() -> Optional[str]:
     """
     Escanea las interfaces de red locales para detectar la IP asignada por Tailscale.
-    Retorna la primera dirección IPv4 en el rango 100.64.0.0/10, o None si no se encuentra.
+    Prioriza interfaces activas (`isup == True`) en 100.64.0.0/10 para evitar seleccionar
+    adaptadores virtuales caídos o en transición durante un arranque frío de Windows.
     """
     try:
         adapters = psutil.net_if_addrs()
+        try:
+            stats = psutil.net_if_stats()
+        except Exception as stats_exc:
+            logger.debug("No se pudo consultar net_if_stats: %s", stats_exc)
+            stats = {}
+
+        fallback_addr: Optional[str] = None
         for iface_name, snics in adapters.items():
+            iface_stat = stats.get(iface_name)
+            iface_is_up = True if iface_stat is None else bool(getattr(iface_stat, "isup", True))
             for snic in snics:
                 if snic.family == socket.AF_INET:
                     addr = snic.address
                     if is_tailscale_ip(addr):
-                        logger.info("Interfaz Tailscale detectada: %s con IP %s", iface_name, addr)
-                        return addr
+                        if iface_is_up:
+                            logger.info("Interfaz Tailscale activa detectada: %s con IP %s", iface_name, addr)
+                            return addr
+                        if fallback_addr is None:
+                            fallback_addr = addr
+        if fallback_addr is not None:
+            logger.debug("Interfaz Tailscale detectada aún en transición: %s", fallback_addr)
+            return fallback_addr
     except Exception as e:
         logger.error("Error al enumerar interfaces de red: %s", e)
 
@@ -192,6 +277,357 @@ def check_port_available(bind_ip: str, port: int) -> Tuple[bool, Optional[OSErro
             sock.close()
         except OSError as close_err:
             logger.debug("Error cerrando socket de verificación de puerto: %s", close_err)
+
+
+def is_tailscale_process(
+    name: str = "",
+    exe: str = "",
+    cmdline: Sequence[str] = (),
+) -> bool:
+    """Identifica procesos de Tailscale (`tailscaled.exe`, `tailscale.exe`, etc.), estrictamente protegidos."""
+    clean_name = (name or "").strip().lower()
+    exe_base = Path(exe).name.lower() if exe else ""
+    if clean_name in _TAILSCALE_PROCESS_NAMES or exe_base in _TAILSCALE_PROCESS_NAMES:
+        return True
+    if cmdline:
+        first_base = Path(str(cmdline[0])).name.lower()
+        if first_base in _TAILSCALE_PROCESS_NAMES:
+            return True
+    return False
+
+
+def is_verified_securedeck_process(
+    pid: Optional[int],
+    name: str = "",
+    exe: str = "",
+    cmdline: Sequence[str] = (),
+) -> bool:
+    """
+    Verificación estricta Zero-Trust para confirmar si un PID pertenece a OTRA instancia
+    de nuestro propio Host SecureDeck.
+    - Jamás retorna True para el proceso actual, PID <= 4, `tailscaled` ni procesos del sistema/terceros.
+    - Exige coincidencia estricta de ejecutable Python/SecureDeck Y línea de comandos del Host.
+    """
+    if pid is None or pid <= 4 or pid == os.getpid():
+        return False
+    if is_tailscale_process(name=name, exe=exe, cmdline=cmdline):
+        return False
+
+    clean_name = (name or "").strip().lower()
+    exe_base = Path(exe).name.lower() if exe else ""
+    if clean_name in _PROTECTED_SYSTEM_PROCESS_NAMES or exe_base in _PROTECTED_SYSTEM_PROCESS_NAMES:
+        return False
+
+    if clean_name in ("securedeckhost.exe", "securedeck_host.exe", "securedeck.exe") or exe_base in (
+        "securedeckhost.exe",
+        "securedeck_host.exe",
+        "securedeck.exe",
+    ):
+        return True
+
+    is_python_runtime = (
+        clean_name in ("python", "python.exe", "pythonw", "pythonw.exe", "python3", "python3.exe")
+        or clean_name.startswith(("python3.", "pythonw3."))
+        or exe_base in ("python", "python.exe", "pythonw", "pythonw.exe", "python3", "python3.exe")
+        or exe_base.startswith(("python3.", "pythonw3."))
+    )
+    if not is_python_runtime:
+        return False
+
+    joined_cmd = " ".join(str(arg or "") for arg in cmdline).lower()
+    return any(marker in joined_cmd for marker in _SECUREDECK_CMDLINE_MARKERS)
+
+
+def inspect_port_owner(bind_ip: str, port: int) -> Optional[PortOwnerInfo]:
+    """
+    Inspecciona de forma segura qué proceso está escuchando en `(bind_ip, port)` (o comodín `0.0.0.0`/`::`).
+    Nunca lanza excepciones ante procesos protegidos (`AccessDenied`) ni modifica nada.
+    """
+    target_port = int(port)
+    clean_ip = (bind_ip or "").strip()
+    matching_ips = {clean_ip, "0.0.0.0", "::", ""}
+
+    try:
+        conns = psutil.net_connections(kind="inet")
+    except Exception as exc:
+        logger.debug("No se pudieron enumerar conexiones TCP locales para puerto %s: %s", target_port, exc)
+        return None
+
+    for conn in conns:
+        laddr = getattr(conn, "laddr", None)
+        if not laddr:
+            continue
+        conn_ip = str(getattr(laddr, "ip", laddr[0]) or "").strip()
+        conn_port = int(getattr(laddr, "port", laddr[1]))
+        conn_status = str(getattr(conn, "status", "") or "").upper()
+        if conn_port != target_port:
+            continue
+        if conn_status not in ("LISTEN", "NONE", ""):
+            continue
+        if conn_ip not in matching_ips:
+            continue
+
+        pid = getattr(conn, "pid", None)
+        proc_name = "desconocido"
+        proc_exe = ""
+        proc_cmdline: Tuple[str, ...] = ()
+        if pid is not None and pid > 0:
+            try:
+                proc = psutil.Process(pid)
+                proc_name = str(proc.name() or "desconocido")
+                try:
+                    proc_exe = str(proc.exe() or "")
+                except (psutil.AccessDenied, psutil.NoSuchProcess, psutil.ZombieProcess, OSError):
+                    proc_exe = ""
+                try:
+                    proc_cmdline = tuple(str(x) for x in (proc.cmdline() or ()))
+                except (psutil.AccessDenied, psutil.NoSuchProcess, psutil.ZombieProcess, OSError):
+                    proc_cmdline = ()
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+                proc_name = f"PID-{pid}"
+
+        is_ts = is_tailscale_process(name=proc_name, exe=proc_exe, cmdline=proc_cmdline)
+        is_own = is_verified_securedeck_process(pid=pid, name=proc_name, exe=proc_exe, cmdline=proc_cmdline)
+        return PortOwnerInfo(
+            pid=pid,
+            name=proc_name,
+            exe=proc_exe,
+            cmdline=proc_cmdline,
+            local_ip=conn_ip,
+            local_port=conn_port,
+            is_own_securedeck=is_own,
+            is_tailscale=is_ts,
+        )
+
+    return None
+
+
+def terminate_verified_securedeck_process(
+    owner: PortOwnerInfo,
+    graceful_timeout: float = 2.5,
+) -> bool:
+    """
+    Termina ordenadamente ÚNICAMENTE una instancia previa verificada de SecureDeck Host.
+    Revalida estrictamente PID/ejecutable/cmdline antes de actuar; jamás toca procesos ajenos ni `tailscaled`.
+    """
+    if owner.is_tailscale or not owner.is_own_securedeck:
+        logger.warning(
+            "Veto Zero-Trust: se rechazó terminar proceso no perteneciente a SecureDeck (pid=%s, name=%s).",
+            owner.pid,
+            owner.name,
+        )
+        return False
+
+    if not is_verified_securedeck_process(
+        pid=owner.pid,
+        name=owner.name,
+        exe=owner.exe,
+        cmdline=owner.cmdline,
+    ):
+        return False
+
+    assert owner.pid is not None
+    try:
+        proc = psutil.Process(owner.pid)
+        # Re-verificar identidad viva justo antes de terminar (defensa anti-reutilización de PID)
+        live_name = str(proc.name() or "")
+        try:
+            live_exe = str(proc.exe() or "")
+        except (psutil.AccessDenied, psutil.NoSuchProcess, psutil.ZombieProcess, OSError):
+            live_exe = owner.exe
+        try:
+            live_cmd = tuple(str(x) for x in (proc.cmdline() or ()))
+        except (psutil.AccessDenied, psutil.NoSuchProcess, psutil.ZombieProcess, OSError):
+            live_cmd = owner.cmdline
+
+        if not is_verified_securedeck_process(owner.pid, live_name, live_exe, live_cmd):
+            logger.warning("Identidad viva del PID %s no coincide con SecureDeck; abortando terminación.", owner.pid)
+            return False
+
+        logger.info("Cerrando instancia previa verificada de SecureDeck (PID %s) que ocupaba el puerto %s.", owner.pid, owner.local_port)
+        proc.terminate()
+        try:
+            proc.wait(timeout=max(0.2, float(graceful_timeout)))
+            return True
+        except psutil.TimeoutExpired:
+            logger.info("Instancia previa de SecureDeck (PID %s) no respondió a terminate(); aplicando kill().", owner.pid)
+            proc.kill()
+            try:
+                proc.wait(timeout=1.5)
+            except psutil.TimeoutExpired:
+                logger.warning("Instancia previa de SecureDeck (PID %s) tardó en finalizar tras kill().", owner.pid)
+            return True
+    except psutil.NoSuchProcess:
+        return True
+    except (psutil.AccessDenied, OSError) as exc:
+        logger.warning("Sin permisos para cerrar instancia previa de SecureDeck (PID %s): %s", owner.pid, exc)
+        return False
+
+
+def resolve_startup_port_with_recovery(
+    bind_ip: str,
+    preferred_port: int = DEFAULT_WSS_PORT,
+    *,
+    fallback_ports: Sequence[int] = FALLBACK_WSS_PORTS,
+    own_release_timeout: float = 5.0,
+    cold_boot_retries: int = 3,
+    cold_boot_delay: float = 0.75,
+) -> PortRecoveryResult:
+    """
+    Secuencia 100% automática de recuperación en 4 capas al arrancar el servidor WebSocket:
+    - Capa 1 (Instancia propia): si `preferred_port` está ocupado por otra instancia verificada de
+      SecureDeck, la termina ordenadamente y espera hasta `own_release_timeout` (5s) a que libere el puerto.
+    - Capa 2 (Choque con Tailscale): si el puerto está ocupado por `tailscaled` / Tailscale, JAMÁS lo mata;
+      espera brevemente un posible arranque transitorio y salta limpiamente a un puerto de respaldo.
+    - Capa 3 (Arranque frío de Windows): reintenta de forma controlada (`cold_boot_retries`) si el puerto
+      está en transición temporal durante el inicio de Windows.
+    - Capa 4 (Fallback automático `8444..8447`): si el puerto preferido sigue ocupado por un proceso
+      externo/del sistema o Tailscale, selecciona automáticamente el primer puerto libre de respaldo.
+    """
+    req_port = int(preferred_port)
+    free, first_err = check_port_available(bind_ip, req_port)
+    if free:
+        return PortRecoveryResult(
+            port=req_port,
+            preferred_port=req_port,
+            bind_ip=bind_ip,
+            strategy="direct",
+            terminated_own_pids=(),
+            conflict_owner=None,
+            fallback_active=False,
+            message=f"Puerto {req_port} disponible en {bind_ip}.",
+        )
+
+    # Si falló por interfaz no disponible (WinError 10049 / Tailscale caído), propagar para espera Tailscale
+    if first_err is not None and _is_addr_not_available_error(first_err):
+        raise first_err
+
+    terminated_pids: list[int] = []
+    owner = inspect_port_owner(bind_ip, req_port)
+
+    # CAPA 1: Auto-recuperación de instancia propia verificada de SecureDeck
+    if owner is not None and owner.is_own_securedeck:
+        if terminate_verified_securedeck_process(owner):
+            if owner.pid is not None:
+                terminated_pids.append(owner.pid)
+            deadline = time.monotonic() + max(0.1, float(own_release_timeout))
+            while time.monotonic() < deadline:
+                now_free, _ = check_port_available(bind_ip, req_port)
+                if now_free:
+                    return PortRecoveryResult(
+                        port=req_port,
+                        preferred_port=req_port,
+                        bind_ip=bind_ip,
+                        strategy="own_instance_recovered",
+                        terminated_own_pids=tuple(terminated_pids),
+                        conflict_owner=owner,
+                        fallback_active=False,
+                        message=(
+                            f"Instancia previa de SecureDeck (PID {owner.pid}) cerrada ordenadamente; "
+                            f"puerto {req_port} recuperado."
+                        ),
+                    )
+                time.sleep(0.15)
+        owner = inspect_port_owner(bind_ip, req_port) or owner
+
+    # CAPA 2: Resolución de choque con Tailscale (JAMÁS matar tailscaled)
+    if owner is not None and owner.is_tailscale:
+        logger.warning(
+            "Conflicto detectado con Tailscale (%s, PID %s) en %s:%s. "
+            "Política Zero-Trust: jamás se terminará tailscaled; evaluando puerto de respaldo.",
+            owner.name,
+            owner.pid,
+            bind_ip,
+            req_port,
+        )
+        if cold_boot_delay > 0:
+            time.sleep(min(0.5, float(cold_boot_delay)))
+        now_free, _ = check_port_available(bind_ip, req_port)
+        if now_free:
+            return PortRecoveryResult(
+                port=req_port,
+                preferred_port=req_port,
+                bind_ip=bind_ip,
+                strategy="cold_boot_retry",
+                terminated_own_pids=tuple(terminated_pids),
+                conflict_owner=owner,
+                fallback_active=False,
+                message=f"Puerto {req_port} liberado tras breve espera de inicialización de Tailscale.",
+            )
+    else:
+        # CAPA 3: Reintentos controlados durante arranque frío de Windows
+        for attempt in range(max(0, int(cold_boot_retries))):
+            if cold_boot_delay > 0:
+                time.sleep(float(cold_boot_delay) * (attempt + 1))
+            now_free, _ = check_port_available(bind_ip, req_port)
+            if now_free:
+                return PortRecoveryResult(
+                    port=req_port,
+                    preferred_port=req_port,
+                    bind_ip=bind_ip,
+                    strategy="cold_boot_retry",
+                    terminated_own_pids=tuple(terminated_pids),
+                    conflict_owner=owner,
+                    fallback_active=False,
+                    message=f"Puerto {req_port} disponible tras reintento #{attempt + 1} de arranque en frío.",
+                )
+            latest_owner = inspect_port_owner(bind_ip, req_port)
+            if latest_owner is not None:
+                owner = latest_owner
+                if owner.is_own_securedeck and (owner.pid not in terminated_pids):
+                    if terminate_verified_securedeck_process(owner):
+                        if owner.pid is not None:
+                            terminated_pids.append(owner.pid)
+                        now_free, _ = check_port_available(bind_ip, req_port)
+                        if now_free:
+                            return PortRecoveryResult(
+                                port=req_port,
+                                preferred_port=req_port,
+                                bind_ip=bind_ip,
+                                strategy="own_instance_recovered",
+                                terminated_own_pids=tuple(terminated_pids),
+                                conflict_owner=owner,
+                                fallback_active=False,
+                                message=f"Instancia propia de SecureDeck (PID {owner.pid}) cerrada; puerto {req_port} recuperado.",
+                            )
+                if owner.is_tailscale:
+                    break
+
+    # CAPA 4: Fallback automático al primer puerto libre en 8444..8447 (sin tocar procesos ajenos)
+    candidates = [int(p) for p in fallback_ports if int(p) != req_port]
+    for candidate_port in candidates:
+        cand_free, _ = check_port_available(bind_ip, candidate_port)
+        if cand_free:
+            strategy = "tailscale_conflict_fallback" if (owner and owner.is_tailscale) else "external_conflict_fallback"
+            owner_desc = (
+                f"{owner.name} (PID {owner.pid})"
+                if owner is not None
+                else "proceso externo/del sistema"
+            )
+            logger.warning(
+                "Puerto %s ocupado por %s en %s. Activando fallback automático en puerto %s.",
+                req_port,
+                owner_desc,
+                bind_ip,
+                candidate_port,
+            )
+            return PortRecoveryResult(
+                port=candidate_port,
+                preferred_port=req_port,
+                bind_ip=bind_ip,
+                strategy=strategy,
+                terminated_own_pids=tuple(terminated_pids),
+                conflict_owner=owner,
+                fallback_active=True,
+                message=(
+                    f"Puerto {req_port} ocupado por {owner_desc}; "
+                    f"Host iniciado automáticamente en puerto de respaldo {candidate_port}."
+                ),
+            )
+
+    if first_err is not None:
+        raise first_err
+    raise OSError(errno.EADDRINUSE, f"Puerto {req_port} y rango de respaldo {candidates} ocupados en {bind_ip}.")
 
 
 def _iter_exception_chain(exc: BaseException):

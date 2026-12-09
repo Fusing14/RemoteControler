@@ -191,7 +191,10 @@
       setPill($("pillTailscale"), "Desconectado", "warn");
       setText($("valTailscaleIp"), "Sin IP 100.x.x.x");
     }
-    setText($("valServerPort"), String(srv.port || 8443));
+    const portText = srv.fallback_active
+      ? `${srv.port} (respaldo de ${srv.configured_port || 8443})`
+      : String(srv.port || 8443);
+    setText($("valServerPort"), portText);
 
     // Tarjeta Discord
     if (dc.running && dc.oauth_authorized) {

@@ -91,6 +91,10 @@ from host.engine.handlers.spotify_controller import (
     reload_spotify_controller,
     set_spotify_credentials,
 )
+from host.engine.handlers.power import (
+    register_pre_shutdown_hook,
+    unregister_pre_shutdown_hook,
+)
 from host.engine.handlers.unlock import (
     clear_unlock_pin,
     has_unlock_pin,
@@ -98,10 +102,13 @@ from host.engine.handlers.unlock import (
     set_unlock_pin,
 )
 from host.transport.network_utils import (
+    PortRecoveryResult,
     StartupDiagnostic,
     TailscaleUnavailableError,
     classify_startup_error,
     get_tailscale_ip,
+    resolve_server_bind_ip,
+    resolve_startup_port_with_recovery,
 )
 from host.transport.server import create_app, prepare_tls_server_startup
 
@@ -244,7 +251,8 @@ class HostServerController:
             self.dev_mode = bool(self.config.get("dev_mode", False))
         else:
             self.dev_mode = bool(dev_mode)
-        self.server_port = int(self.config.get("port", 8443))
+        self.configured_port = int(self.config.get("port", 8443))
+        self.server_port = self.configured_port
 
         self._lock = threading.RLock()
         self._discord_auth_lock = threading.Lock()
@@ -257,6 +265,7 @@ class HostServerController:
         self._tls_key_path: Optional[Path] = None
         self._tls_fingerprint: Optional[str] = None
         self._server_ip: Optional[str] = "127.0.0.1" if self.dev_mode else None
+        self._port_recovery: Optional[PortRecoveryResult] = None
         self._is_running = False
         self._waiting_for_tailscale = False
         self._startup_error: Optional[StartupDiagnostic] = None
@@ -265,6 +274,7 @@ class HostServerController:
 
         self._retry_stop_event = threading.Event()
         self._retry_thread: Optional[threading.Thread] = None
+        register_pre_shutdown_hook(self.stop_server)
 
         if auto_start_wss:
             self.start_server()
@@ -280,13 +290,49 @@ class HostServerController:
             self._cancel_tailscale_retry_locked()
             self._startup_error = None
             self._waiting_for_tailscale = False
+            self._port_recovery = None
 
             try:
+                resolved_ip = resolve_server_bind_ip(
+                    dev_mode=self.dev_mode,
+                    explicit_bind_ip="127.0.0.1" if self.dev_mode else None,
+                )
+                recovery = resolve_startup_port_with_recovery(
+                    bind_ip=resolved_ip,
+                    preferred_port=self.configured_port,
+                )
+                self._port_recovery = recovery
+                self.server_port = recovery.port
+
+                if recovery.terminated_own_pids:
+                    self.audit_logger.log_event(
+                        event_type="OWN_INSTANCE_RECOVERED",
+                        result_status="RECOVERED",
+                        details={
+                            "port": recovery.port,
+                            "terminated_pids": list(recovery.terminated_own_pids),
+                            "strategy": recovery.strategy,
+                        },
+                    )
+                if recovery.fallback_active:
+                    self.audit_logger.log_event(
+                        event_type="PORT_FALLBACK_ACTIVATED",
+                        result_status="FALLBACK",
+                        details={
+                            "requested_port": recovery.preferred_port,
+                            "active_port": recovery.port,
+                            "strategy": recovery.strategy,
+                            "conflict_pid": recovery.conflict_owner.pid if recovery.conflict_owner else None,
+                            "conflict_process": recovery.conflict_owner.name if recovery.conflict_owner else "unknown",
+                            "is_tailscale_conflict": bool(recovery.conflict_owner and recovery.conflict_owner.is_tailscale),
+                        },
+                    )
+
                 bind_addr, cert_path, key_path, tls_fp = prepare_tls_server_startup(
                     device_store=self.device_store,
                     port=self.server_port,
                     dev_mode=self.dev_mode,
-                    explicit_bind_ip="127.0.0.1" if self.dev_mode else None,
+                    explicit_bind_ip=resolved_ip,
                 )
             except TailscaleUnavailableError as ts_err:
                 self._enter_waiting_tailscale_locked(ts_err)
@@ -425,6 +471,7 @@ class HostServerController:
 
     def shutdown(self) -> None:
         """Marca cierre definitivo del controlador y detiene todos los hilos."""
+        unregister_pre_shutdown_hook(self.stop_server)
         with self._lock:
             self._closing = True
         self.stop_server()
@@ -442,6 +489,8 @@ class HostServerController:
             err = self._startup_error
             dev_mode = self.dev_mode
             port = self.server_port
+            configured_port = self.configured_port
+            recovery = self._port_recovery
             bind_ip = self._server_ip
             tls_fp = self._tls_fingerprint
 
@@ -482,6 +531,18 @@ class HostServerController:
                 "dev_mode": dev_mode,
                 "bind_ip": effective_ip,
                 "port": port,
+                "configured_port": configured_port,
+                "fallback_active": bool(recovery and recovery.fallback_active),
+                "recovery_strategy": recovery.strategy if recovery is not None else None,
+                "port_conflict": (
+                    {
+                        "pid": recovery.conflict_owner.pid,
+                        "process_name": recovery.conflict_owner.name,
+                        "is_tailscale": recovery.conflict_owner.is_tailscale,
+                    }
+                    if (recovery is not None and recovery.conflict_owner is not None and recovery.fallback_active)
+                    else None
+                ),
                 "endpoint": endpoint,
                 "tls_active": is_running,
                 "tls_fingerprint_prefix": tls_fp[:16] if tls_fp else None,
@@ -642,9 +703,10 @@ class HostServerController:
                     self.config.set("dev_mode", self.dev_mode)
                     restart_needed = True
                     changed_sections.append("network.dev_mode")
-                if net.port is not None and int(net.port) != self.server_port:
-                    self.server_port = int(net.port)
-                    self.config.set("port", self.server_port)
+                if net.port is not None and int(net.port) != self.configured_port:
+                    self.configured_port = int(net.port)
+                    self.server_port = self.configured_port
+                    self.config.set("port", self.configured_port)
                     restart_needed = True
                     changed_sections.append("network.port")
             if net.auto_start is not None:

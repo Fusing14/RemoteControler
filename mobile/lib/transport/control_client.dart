@@ -39,12 +39,27 @@ enum DeckConnectionState {
   reconnecting,
 }
 
+/// Conector WebSocket inyectable para pruebas unitarias deterministas manteniendo HttpClient con pinning TLS.
+typedef WebSocketChannelConnector = Future<WebSocketChannel> Function(
+  Uri uri,
+  HttpClient pinnedClient,
+  Duration timeout,
+);
+
 class RemoteControlClient {
+  static const List<int> defaultFallbackPorts = <int>[8444, 8445, 8446, 8447];
+
   final String hostEndpoint; // Ej: "100.85.12.34:8443" o "127.0.0.1:8443"
   final EnvelopeBuilder envelopeBuilder;
   final bool allowLoopback;
   final String? pinnedCertFingerprint;
+  final List<int> fallbackPorts;
+  final Duration primaryConnectTimeout;
+  final Duration fallbackConnectTimeout;
+  final void Function(String activeEndpoint)? onActiveEndpointChanged;
+  final WebSocketChannelConnector? _webSocketConnector;
 
+  late String _activeEndpoint;
   WebSocketChannel? _channel;
   HttpClient? _pinnedHttpClient;
   StreamSubscription? _subscription;
@@ -75,8 +90,14 @@ class RemoteControlClient {
     required this.envelopeBuilder,
     this.allowLoopback = false,
     this.pinnedCertFingerprint,
-  }) {
+    this.fallbackPorts = defaultFallbackPorts,
+    this.primaryConnectTimeout = const Duration(seconds: 6),
+    this.fallbackConnectTimeout = const Duration(seconds: 3),
+    this.onActiveEndpointChanged,
+    WebSocketChannelConnector? webSocketConnector,
+  }) : _webSocketConnector = webSocketConnector {
     _validateEndpoint(hostEndpoint);
+    _activeEndpoint = _normalizeEndpoint(hostEndpoint);
   }
 
   Stream<DeckConnectionState> get stateStream => _stateController.stream;
@@ -87,14 +108,86 @@ class RemoteControlClient {
   int get lastLatencyMs => _lastLatencyMs;
   String? get lastConnectionError => _lastConnectionError;
   bool get requiresRepair => _requiresRepair;
+  String get activeEndpoint => _activeEndpoint;
 
-  /// Construye el URI WebSocket seguro (`wss://`) para el endpoint validado.
-  Uri buildWebSocketUri() {
-    final clean = hostEndpoint
+  static String _normalizeEndpoint(String endpoint) {
+    return endpoint
         .trim()
         .replaceAll(RegExp(r'^(https?|wss?)://'), '')
         .replaceAll(RegExp(r'/+$'), '');
+  }
+
+  /// Genera la lista ordenada y deduplicada de endpoints candidatos sobre el mismo host Zero-Trust:
+  /// último endpoint funcional (si coincide el host) → endpoint principal (`8443`) → respaldo (`8444..8447`).
+  static List<String> buildCandidateEndpoints(
+    String primaryEndpoint, {
+    String? lastWorkingEndpoint,
+    List<int> fallbackPorts = defaultFallbackPorts,
+  }) {
+    final cleanPrimary = _normalizeEndpoint(primaryEndpoint);
+    final parts = cleanPrimary.split(':');
+    final host = parts.first.trim();
+    final primaryPort = parts.length > 1 ? int.tryParse(parts[1].trim()) : null;
+
+    final candidates = <String>[];
+    void addUnique(String ep) {
+      final clean = _normalizeEndpoint(ep);
+      if (clean.isNotEmpty && !candidates.contains(clean)) {
+        candidates.add(clean);
+      }
+    }
+
+    if (lastWorkingEndpoint != null && lastWorkingEndpoint.trim().isNotEmpty) {
+      final cleanLast = _normalizeEndpoint(lastWorkingEndpoint);
+      final lastHost = cleanLast.split(':').first.trim();
+      if (lastHost == host) {
+        addUnique(cleanLast);
+      }
+    }
+
+    if (primaryPort != null) {
+      addUnique('$host:$primaryPort');
+    } else {
+      addUnique(cleanPrimary);
+    }
+
+    for (final port in fallbackPorts) {
+      if (port >= 1024 && port <= 65535) {
+        addUnique('$host:$port');
+      }
+    }
+    return candidates;
+  }
+
+  /// Construye el URI WebSocket seguro (`wss://`) para el endpoint activo (o uno específico).
+  Uri buildWebSocketUri([String? endpointOverride]) {
+    final clean = _normalizeEndpoint(endpointOverride ?? _activeEndpoint);
     return Uri.parse('wss://$clean/ws/control');
+  }
+
+  /// Devuelve los URIs `wss://` candidatos (principal + puertos de respaldo `8444..8447`) sobre el mismo host.
+  List<Uri> buildCandidateWebSocketUris() {
+    return buildCandidateEndpoints(
+      hostEndpoint,
+      lastWorkingEndpoint: _activeEndpoint,
+      fallbackPorts: fallbackPorts,
+    ).map(buildWebSocketUri).toList(growable: false);
+  }
+
+  Future<WebSocketChannel> _openWebSocketChannel(
+    Uri uri,
+    HttpClient pinnedClient,
+    Duration timeout,
+  ) async {
+    final customConnector = _webSocketConnector;
+    if (customConnector != null) {
+      return customConnector(uri, pinnedClient, timeout);
+    }
+    final socket = await WebSocket.connect(
+      uri.toString(),
+      customClient: pinnedClient,
+    ).timeout(timeout);
+    return IOWebSocketChannel(socket);
   }
 
   /// Verifica un certificado DER contra el fingerprint anclado de este cliente (TOFU / Pinning).
@@ -138,7 +231,9 @@ class RemoteControlClient {
     return b0 == 100 && b1 >= 64 && b1 <= 127;
   }
 
-  /// Establece la conexión WebSocket segura (wss://) con Certificate Pinning SHA-256.
+  /// Establece la conexión WebSocket segura (wss://) con Certificate Pinning SHA-256
+  /// y auto-descubrimiento transparente en puertos de respaldo (`8444..8447`) ante
+  /// `Connection refused` o timeout corto, manteniendo intactos el pinning TLS y Ed25519.
   Future<void> connect() async {
     if (_isDisposed) return;
 
@@ -155,71 +250,122 @@ class RemoteControlClient {
     _lastConnectionError = null;
     _setState(DeckConnectionState.connecting);
 
-    final wsUrl = buildWebSocketUri();
-    HttpClient? pinnedClient;
+    final staleClient = _pinnedHttpClient;
+    _pinnedHttpClient = null;
+    staleClient?.close(force: true);
 
-    try {
-      final staleClient = _pinnedHttpClient;
-      _pinnedHttpClient = null;
-      staleClient?.close(force: true);
+    final candidates = buildCandidateEndpoints(
+      hostEndpoint,
+      lastWorkingEndpoint: _activeEndpoint,
+      fallbackPorts: fallbackPorts,
+    );
 
-      pinnedClient = CertificatePinningVerifier.createPinnedHttpClient(
-        pinnedFingerprint: pinnedCertFingerprint,
-        connectionTimeout: const Duration(seconds: 8),
-      );
-      _pinnedHttpClient = pinnedClient;
+    Object? lastTransportError;
 
-      final socket = await WebSocket.connect(
-        wsUrl.toString(),
-        customClient: pinnedClient,
-      ).timeout(const Duration(seconds: 10));
+    for (var i = 0; i < candidates.length; i++) {
+      if (_isDisposed) return;
 
-      final channel = IOWebSocketChannel(socket);
-      _channel = channel;
+      final candidateEndpoint = candidates[i];
+      _validateEndpoint(candidateEndpoint);
+      final wsUrl = buildWebSocketUri(candidateEndpoint);
+      final attemptTimeout =
+          i == 0 ? primaryConnectTimeout : fallbackConnectTimeout;
 
-      if (_isDisposed || _channel != channel) {
-        try {
-          await channel.sink.close();
-        } catch (_) {}
-        pinnedClient.close(force: true);
+      HttpClient? pinnedClient;
+      try {
+        pinnedClient = CertificatePinningVerifier.createPinnedHttpClient(
+          pinnedFingerprint: pinnedCertFingerprint,
+          connectionTimeout: attemptTimeout,
+        );
+        _pinnedHttpClient = pinnedClient;
+
+        final channel = await _openWebSocketChannel(
+          wsUrl,
+          pinnedClient,
+          attemptTimeout,
+        );
+        _channel = channel;
+
+        if (_isDisposed || _channel != channel) {
+          try {
+            await channel.sink.close();
+          } catch (_) {}
+          pinnedClient.close(force: true);
+          return;
+        }
+
+        final previousEndpoint = _activeEndpoint;
+        _activeEndpoint = candidateEndpoint;
+        if (previousEndpoint != candidateEndpoint) {
+          onActiveEndpointChanged?.call(candidateEndpoint);
+        }
+
+        _setState(DeckConnectionState.connected);
+        _lastConnectionError = null;
+        _reconnectAttempts = 0;
+        _missedPongs = 0;
+        _reconnectTimer?.cancel();
+        _reconnectTimer = null;
+
+        _subscription = channel.stream.listen(
+          _onMessageReceived,
+          onError: _onConnectionError,
+          onDone: _onConnectionClosed,
+          cancelOnError: true,
+        );
+
+        _startHeartbeat();
         return;
+      } on HandshakeException {
+        _lastConnectionError =
+            'Certificado TLS del Host rechazado (Pinning SHA-256). Re-vincula el PC con un nuevo QR si el certificado cambió.';
+        pinnedClient?.close(force: true);
+        if (_pinnedHttpClient == pinnedClient) {
+          _pinnedHttpClient = null;
+        }
+        if (!_isDisposed) {
+          _scheduleReconnect();
+        }
+        return;
+      } on TlsException {
+        _lastConnectionError =
+            'Error de negociación TLS segura (wss://). Comprueba que el Host esté actualizado y re-vincula con QR si es necesario.';
+        pinnedClient?.close(force: true);
+        if (_pinnedHttpClient == pinnedClient) {
+          _pinnedHttpClient = null;
+        }
+        if (!_isDisposed) {
+          _scheduleReconnect();
+        }
+        return;
+      } on SocketException catch (e) {
+        lastTransportError = e;
+        pinnedClient?.close(force: true);
+        if (_pinnedHttpClient == pinnedClient) {
+          _pinnedHttpClient = null;
+        }
+        continue;
+      } on TimeoutException catch (e) {
+        lastTransportError = e;
+        pinnedClient?.close(force: true);
+        if (_pinnedHttpClient == pinnedClient) {
+          _pinnedHttpClient = null;
+        }
+        continue;
+      } catch (e) {
+        lastTransportError = e;
+        pinnedClient?.close(force: true);
+        if (_pinnedHttpClient == pinnedClient) {
+          _pinnedHttpClient = null;
+        }
+        break;
       }
+    }
 
-      _setState(DeckConnectionState.connected);
-      _lastConnectionError = null;
-      _reconnectAttempts = 0;
-      _missedPongs = 0;
-      _reconnectTimer?.cancel();
-      _reconnectTimer = null;
-
-      _subscription = channel.stream.listen(
-        _onMessageReceived,
-        onError: _onConnectionError,
-        onDone: _onConnectionClosed,
-        cancelOnError: true,
-      );
-
-      _startHeartbeat();
-    } on HandshakeException {
-      _lastConnectionError =
-          'Certificado TLS del Host rechazado (Pinning SHA-256). Re-vincula el PC con un nuevo QR si el certificado cambió.';
-      pinnedClient?.close(force: true);
-      if (!_isDisposed) {
-        _scheduleReconnect();
-      }
-    } on TlsException {
-      _lastConnectionError =
-          'Error de negociación TLS segura (wss://). Comprueba que el Host esté actualizado y re-vincula con QR si es necesario.';
-      pinnedClient?.close(force: true);
-      if (!_isDisposed) {
-        _scheduleReconnect();
-      }
-    } catch (e) {
-      _lastConnectionError = 'Error conectando por wss:// con el Host: $e';
-      pinnedClient?.close(force: true);
-      if (!_isDisposed) {
-        _scheduleReconnect();
-      }
+    _lastConnectionError =
+        'Error conectando por wss:// con el Host: ${lastTransportError ?? "sin respuesta en puertos 8443-8447"}';
+    if (!_isDisposed) {
+      _scheduleReconnect();
     }
   }
 
@@ -379,7 +525,8 @@ class RemoteControlClient {
       if (_state == DeckConnectionState.connected && _channel != null) {
         if (_missedPongs >= 2) {
           // Socket medio abierto detectado tras suspensión del PC o pérdida silenciosa de red
-          _lastConnectionError = 'Conexión sin respuesta (heartbeat agotado). Reconectando...';
+          _lastConnectionError =
+              'Conexión sin respuesta (heartbeat agotado). Reconectando...';
           _onConnectionClosed();
           return;
         }
