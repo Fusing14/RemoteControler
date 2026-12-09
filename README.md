@@ -18,7 +18,7 @@
 - **Icono en bandeja del sistema (*System Tray*) + Panel Web Local seguro (`127.0.0.1`):** Interfaz moderna servida exclusivamente en loopback con token efímero de arranque, cookie `HttpOnly; SameSite=Strict` y defensas anti-DNS-Rebinding / anti-CSRF.
 - **Control integral del sistema (APIs nativas Win32, cero subshells):**
   - Control multimedia, volumen maestro y mezclador de volumen por aplicación.
-  - Gestión de energía (bloquear, suspender, hibernar, reiniciar, apagar) y desbloqueo remoto autenticado con PIN de Windows Hello cifrado con **Windows DPAPI**.
+  - Gestión de energía (bloquear, suspender, hibernar, reiniciar, apagar).
   - Lanzador de aplicaciones instaladas y bibliotecas de juegos (Steam y Epic Games), además de gestión de procesos activos.
   - Monitor de rendimiento en tiempo real (CPU, RAM, red), ajustes rápidos de Windows y reenvío de notificaciones de Windows al móvil.
   - Pantalla remota interactiva, touchpad/teclado remoto, visualización de cámara y transmisión de audio/micrófono.
@@ -34,7 +34,7 @@
 ### Arquitectura y seguridad
 - **Transporte cifrado (`wss://`):** Servidor WebSocket sobre TLS con **Certificate Pinning SHA-256**, diseñado para operar sobre una red privada WireGuard (**Tailscale** `100.64.0.0/10`) sin exponer puertos al router ni a Internet.
 - **Autenticación por dispositivo y anti-replay:** Cada comando viaja firmado con **Ed25519** sobre JSON canonicalizado (**RFC 8785 - JCS**), con ventana temporal de ±30 s, nonces CSPRNG de un solo uso y *Rate Limiting* con bloqueo adaptativo.
-- **Secretos protegidos por hardware/SO:** Claves, tokens OAuth y PIN cifrados mediante **Windows DPAPI** en el Host (en `%APPDATA%\RemoteControler\`) y **Android Keystore** en el móvil.
+- **Secretos protegidos por hardware/SO:** Claves y tokens OAuth cifrados mediante **Windows DPAPI** en el Host (en `%APPDATA%\RemoteControler\`) y **Android Keystore** en el móvil.
 - **Auditoría local verificable:** Registro de actividad encadenado criptográficamente con **HMAC-SHA256** y redacción automática de secretos.
 
 ---
@@ -73,7 +73,7 @@ pip install -r requirements.txt
 
 #### Iniciar el Host
 - **Opción recomendada (Windows):** Haz doble clic en `Iniciar_SecureDeck.bat`.
-  - Solicitará permisos de Administrador (necesarios para funciones avanzadas como desbloqueo Winlogon y gestión de energía), colocará el icono de **SecureDeck** en la bandeja del sistema y abrirá automáticamente el **Panel Web Local** en `http://127.0.0.1:<puerto>`.
+  - Solicitará permisos de Administrador (necesarios para funciones avanzadas como gestión de energía), colocará el icono de **SecureDeck** en la bandeja del sistema y abrirá automáticamente el **Panel Web Local** en `http://127.0.0.1:<puerto>`.
 - **Opción desde terminal:**
   ```powershell
   python -m host.main
@@ -94,9 +94,6 @@ python -m host.main run
 
 # Generar QR de emparejamiento en terminal
 python -m host.main pair
-
-# Configurar PIN de desbloqueo de Windows Hello (DPAPI)
-python -m host.main set-pin
 
 # Verificar integridad criptográfica del log de auditoría HMAC-SHA256
 python -m host.main verify-audit
@@ -193,3 +190,5 @@ flutter test
 
 > [!IMPORTANT]
 > **Uso responsable:** SecureDeck otorga control remoto directo sobre tu PC personal. Utilízalo exclusivamente en equipos propios dentro de tu red privada autenticada y no compartas nunca credenciales OAuth, archivos de bóveda locales (`%APPDATA%\RemoteControler\`) ni códigos QR de emparejamiento.
+
+El desbloqueo de Windows se realiza localmente. Actualiza el host para retirar la capacidad de los clientes anteriores.

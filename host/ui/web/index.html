@@ -173,10 +173,6 @@
                 <strong id="valAutostartState">—</strong>
               </div>
               <div class="stat-box">
-                <span class="stat-label">PIN de desbloqueo (DPAPI)</span>
-                <strong id="valPinState">—</strong>
-              </div>
-              <div class="stat-box">
                 <span class="stat-label">Versión Host</span>
                 <strong class="mono" id="valHostVersion">—</strong>
               </div>
@@ -355,24 +351,6 @@
             <div class="form-actions">
               <button class="btn btn-primary" type="submit">Guardar Spotify</button>
               <button class="btn btn-danger-ghost" id="btnClearSpotify" type="button">Limpiar credenciales</button>
-            </div>
-          </form>
-
-          <form class="card config-form" id="formSecurity">
-            <div class="card-head">
-              <h3>Seguridad y Desbloqueo PC</h3>
-              <span class="pill pill-muted" id="cfgPinBadge">Sin PIN</span>
-            </div>
-            <p class="muted small">
-              El PIN de Windows Hello se almacena cifrado con DPAPI local para permitir el desbloqueo remoto autenticado desde tu teléfono.
-            </p>
-            <label class="field">
-              <span>Nuevo PIN de Windows Hello (4–64 caracteres)</span>
-              <input type="password" id="cfgUnlockPin" autocomplete="new-password" minlength="4" maxlength="64" placeholder="Introduce nuevo PIN para guardar">
-            </label>
-            <div class="form-actions">
-              <button class="btn btn-primary" type="submit">Guardar PIN</button>
-              <button class="btn btn-danger-ghost" id="btnClearPin" type="button">Eliminar PIN</button>
             </div>
           </form>
         </div>

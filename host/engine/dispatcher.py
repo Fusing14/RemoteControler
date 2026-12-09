@@ -20,7 +20,6 @@ from host.engine.contracts.commands import (
     ScreenFramePayload,
     CameraFramePayload,
     MicAudioChunkPayload,
-    UnlockPcPayload,
     AppsListPayload,
     OpenUrlPayload,
     RunningAppsListPayload,
@@ -111,12 +110,6 @@ from host.engine.handlers.quick_settings import (
 )
 from host.engine.handlers.camera import capture_camera_jpeg, CameraCaptureError
 from host.engine.handlers.audio_stream import play_audio_chunk, AudioStreamError
-from host.engine.handlers.unlock import (
-    execute_unlock_pc,
-    has_unlock_pin,
-    UnlockAuthenticationError,
-    UnlockExecutionError,
-)
 
 logger = logging.getLogger("RemoteControler.Dispatcher")
 
@@ -246,14 +239,6 @@ class CommandDispatcher:
                     channels=parsed_payload.channels
                 )
                 extra_data = {"played": True}
-            elif envelope.command_id == CommandCatalog.UNLOCK_PC:
-                assert isinstance(parsed_payload, UnlockPcPayload)
-                unlock_res = execute_unlock_pc(
-                    parsed_payload.password,
-                    parsed_payload.username,
-                    use_stored_pin=parsed_payload.use_stored_pin,
-                )
-                extra_data = unlock_res if isinstance(unlock_res, dict) else {"unlock_status": "UNLOCK_SUCCESS", "locked": False}
             elif envelope.command_id == CommandCatalog.APPS_LIST:
                 assert isinstance(parsed_payload, AppsListPayload)
                 apps = scan_installed_apps()
@@ -280,7 +265,6 @@ class CommandDispatcher:
                 extra_data = {
                     "device_name": dev_name,
                     "cert_fingerprint": cert_fp,
-                    "has_stored_pin": has_unlock_pin(),
                 }
             elif envelope.command_id == CommandCatalog.MEDIA_NEXT:
                 assert isinstance(parsed_payload, MediaNextPayload)
@@ -365,9 +349,7 @@ class CommandDispatcher:
             else:
                 raise ValueError(f"Comando no soportado: {envelope.command_id}")
 
-            if envelope.command_id == CommandCatalog.UNLOCK_PC:
-                success_msg = "PC desbloqueado exitosamente."
-            elif envelope.command_id == CommandCatalog.OPEN_URL:
+            if envelope.command_id == CommandCatalog.OPEN_URL:
                 success_msg = f"URL abierta en el navegador: {extra_data.get('url', '')}"
             elif envelope.command_id == CommandCatalog.APPS_LIST:
                 success_msg = f"{len(extra_data.get('apps', []))} aplicaciones detectadas en el sistema."
@@ -421,14 +403,6 @@ class CommandDispatcher:
                 data=extra_data
             )
 
-        except UnlockAuthenticationError as e:
-            logger.warning("Fallo de autenticación en UNLOCK_PC: %s", e)
-            return ExecutionResult(
-                status=ExecutionStatus.ERROR,
-                command_id=envelope.command_id.value,
-                message="Contraseña o PIN de Windows incorrecta.",
-                error_code="INVALID_PASSWORD"
-            )
         except AppCloseSecurityError as e:
             logger.warning("Intento de cerrar proceso protegido: %s", e)
             return ExecutionResult(
@@ -477,7 +451,7 @@ class CommandDispatcher:
                 message=str(e),
                 error_code="AUDIO_MIXER_ERROR"
             )
-        except (MediaExecutionError, PowerExecutionError, AppLaunchError, ScreenCaptureError, CameraCaptureError, AudioStreamError, UnlockExecutionError, MouseExecutionError, InputRemoteError, SystemMonitorError) as e:
+        except (MediaExecutionError, PowerExecutionError, AppLaunchError, ScreenCaptureError, CameraCaptureError, AudioStreamError, MouseExecutionError, InputRemoteError, SystemMonitorError) as e:
             logger.error("Error durante la ejecución del handler Win32: %s", e)
             return ExecutionResult(
                 status=ExecutionStatus.ERROR,

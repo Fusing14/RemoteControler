@@ -18,7 +18,6 @@ class CommandCatalog(str, Enum):
     GAMES_LIST = "GAMES_LIST"
     GAME_LAUNCH = "GAME_LAUNCH"
     SCREEN_FRAME = "SCREEN_FRAME"
-    UNLOCK_PC = "UNLOCK_PC"
     APPS_LIST = "APPS_LIST"
     OPEN_URL = "OPEN_URL"
     CAMERA_FRAME = "CAMERA_FRAME"
@@ -211,42 +210,6 @@ class CameraFramePayload(BaseModel):
     max_width: int = Field(default=854, ge=320, le=1920)
     max_height: int = Field(default=480, ge=240, le=1080)
     quality: int = Field(default=65, ge=30, le=95)
-
-
-class UnlockPcPayload(BaseModel):
-    """
-    Payload para desbloqueo remoto autenticado de la sesión de Windows.
-    Acepta contraseña de cuenta Windows, PIN de Windows Hello o uso del PIN almacenado en DPAPI.
-    Mitiga CWE-20 validando longitud y ausencia de caracteres de control.
-    """
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    password: Optional[str] = Field(
-        default=None,
-        max_length=128,
-        description="Contraseña de la cuenta de Windows o PIN de Windows Hello."
-    )
-    username: Optional[str] = Field(
-        default=None,
-        max_length=128,
-        description="Nombre de usuario de Windows (por defecto el usuario actual de la sesión)."
-    )
-    use_stored_pin: bool = Field(
-        default=False,
-        description="Si es True, utiliza el PIN cifrado en DPAPI del Host para desbloquear en 1 toque."
-    )
-
-    @model_validator(mode="after")
-    def validate_unlock_payload(self) -> "UnlockPcPayload":
-        if not self.use_stored_pin:
-            if not self.password or not self.password.strip():
-                raise ValueError("Debe proporcionar 'password' o activar 'use_stored_pin=True'.")
-        if self.password is not None:
-            if len(self.password.strip()) == 0 and not self.use_stored_pin:
-                raise ValueError("El PIN o contraseña no puede estar vacío.")
-            if any(ord(c) < 32 or ord(c) == 127 for c in self.password):
-                raise ValueError("El PIN o contraseña contiene caracteres de control no permitidos.")
-        return self
 
 
 class AppsListPayload(BaseModel):
@@ -721,7 +684,6 @@ CommandPayloadType = Union[
     ScreenFramePayload,
     CameraFramePayload,
     MicAudioChunkPayload,
-    UnlockPcPayload,
     AppsListPayload,
     OpenUrlPayload,
     RunningAppsListPayload,
@@ -754,7 +716,6 @@ COMMAND_PAYLOAD_SCHEMA_MAP: Dict[CommandCatalog, type[BaseModel]] = {
     CommandCatalog.SCREEN_FRAME: ScreenFramePayload,
     CommandCatalog.CAMERA_FRAME: CameraFramePayload,
     CommandCatalog.MIC_AUDIO_CHUNK: MicAudioChunkPayload,
-    CommandCatalog.UNLOCK_PC: UnlockPcPayload,
     CommandCatalog.APPS_LIST: AppsListPayload,
     CommandCatalog.OPEN_URL: OpenUrlPayload,
     CommandCatalog.RUNNING_APPS_LIST: RunningAppsListPayload,

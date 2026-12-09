@@ -14,7 +14,6 @@ class DeckSystemGrid extends StatelessWidget {
   final VoidCallback onOpenCameraViewer;
   final VoidCallback onToggleMic;
   final Future<void> Function() onLockPc;
-  final VoidCallback onUnlockPc;
   final Future<void> Function() onSleepPc;
   final VoidCallback onRebootPc;
   final VoidCallback onShutdownPc;
@@ -30,7 +29,6 @@ class DeckSystemGrid extends StatelessWidget {
     required this.onOpenCameraViewer,
     required this.onToggleMic,
     required this.onLockPc,
-    required this.onUnlockPc,
     required this.onSleepPc,
     required this.onRebootPc,
     required this.onShutdownPc,
@@ -109,16 +107,6 @@ class DeckSystemGrid extends StatelessWidget {
               icon: Icons.lock_rounded,
               accentColor: const Color(0xFFF59E0B),
               onPressed: onLockPc,
-            ),
-            DeckButton(
-              label: 'Desbloquear PC',
-              subtitle: 'PIN o Contraseña',
-              icon: Icons.lock_open_rounded,
-              accentColor: const Color(0xFF06B6D4),
-              onPressed: () {
-                onUnlockPc();
-                return Future.value();
-              },
             ),
             DeckButton(
               label: 'Suspender',

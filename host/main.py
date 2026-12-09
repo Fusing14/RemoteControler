@@ -1,11 +1,10 @@
 """
 Punto de entrada principal (Panel Web Local + System Tray, CLI Daemon y GUI Legacy) de RemoteControler Host.
-Manejo de subcomandos: 'web' (por defecto), 'gui', 'run', 'pair', 'verify-audit', 'set-pin'.
+Manejo de subcomandos: 'web' (por defecto), 'gui', 'run', 'pair', 'verify-audit'.
 """
 
 import sys
 import argparse
-import getpass
 import logging
 import uvicorn
 import qrcode
@@ -22,6 +21,7 @@ if sys.platform == "win32":
     except Exception as exc:
         logging.getLogger("RemoteControler.Main").debug("No se pudo activar DPI awareness: %s", type(exc).__name__)
 
+from host.core.storage.host_config import remove_legacy_unlock_files
 from host.core.storage.device_store import TrustedDeviceStore
 from host.core.storage.pairing import PairingManager
 from host.core.security.anti_replay import AntiReplayValidator
@@ -29,7 +29,6 @@ from host.core.security.rate_limiter import RateLimiter
 from host.core.security.tls_pinning import cleanup_uvicorn_ssl_key, collect_host_san_ips
 from host.core.audit.logger import AuditLogger, verify_audit_log_integrity, install_log_redaction_filter
 from host.engine.dispatcher import CommandDispatcher
-from host.engine.handlers.unlock import set_unlock_pin
 from host.transport.network_utils import (
     get_tailscale_ip,
     validate_bind_address,
@@ -240,31 +239,10 @@ def cmd_verify_audit(args):
         sys.exit(1)
 
 
-def cmd_set_pin(args):
-    """Subcomando 'set-pin': Configura el PIN de Windows Hello protegido por DPAPI."""
-    pin = args.pin
-    if not pin:
-        pin = getpass.getpass("Introduce el nuevo PIN de Windows Hello: ").strip()
-        confirm = getpass.getpass("Confirma el PIN de Windows Hello: ").strip()
-        if pin != confirm:
-            print("[-] ERROR: Los PINs ingresados no coinciden.")
-            sys.exit(1)
-
-    if not pin:
-        print("[-] ERROR: El PIN no puede estar vacío.")
-        sys.exit(1)
-
-    try:
-        set_unlock_pin(pin)
-        print("[+] ÉXITO: PIN de Windows Hello cifrado y guardado con DPAPI.")
-    except Exception as e:
-        print(f"[-] ERROR al guardar el PIN: {e}")
-        sys.exit(1)
-
-
 def main():
     # Arranque directo por defecto: Panel Web Local Zero-Trust + System Tray
     if len(sys.argv) == 1:
+        remove_legacy_unlock_files()
         launch_web_tray(minimized=False)
         return
 
@@ -333,11 +311,9 @@ def main():
     # Subcomando verify-audit
     subparsers.add_parser("verify-audit", help="Verifica la integridad de la cadena de auditoría HMAC")
 
-    # Subcomando set-pin
-    p_pin = subparsers.add_parser("set-pin", help="Configura el PIN de Windows Hello cifrado con DPAPI")
-    p_pin.add_argument("pin", nargs="?", default=None, help="PIN de desbloqueo (opcional, se solicita si no se pasa)")
-
     args = parser.parse_args()
+    if args.command in (None, "gui", "web", "run"):
+        remove_legacy_unlock_files()
 
     if args.command in (None, "web", "gui"):
         minimized = getattr(args, "minimized", False)
@@ -354,8 +330,6 @@ def main():
         cmd_pair(args)
     elif args.command == "verify-audit":
         cmd_verify_audit(args)
-    elif args.command == "set-pin":
-        cmd_set_pin(args)
 
 
 if __name__ == "__main__":

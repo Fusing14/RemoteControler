@@ -64,12 +64,10 @@ def isolated_panel_env(tmp_path: Path, monkeypatch):
     discord_cfg_path = tmp_path / "discord_rpc.dat"
     discord_stream_path = tmp_path / "discord_stream.json"
     spotify_cfg_path = tmp_path / "spotify_creds.dat"
-    pin_path = tmp_path / "unlock_pin.dat"
 
     monkeypatch.setattr("host.engine.handlers.discord_rpc.get_discord_config_path", lambda: discord_cfg_path)
     monkeypatch.setattr("host.engine.handlers.discord_rpc.get_discord_stream_config_path", lambda: discord_stream_path)
     monkeypatch.setattr("host.engine.handlers.spotify_controller.get_spotify_config_path", lambda: spotify_cfg_path)
-    monkeypatch.setattr("host.engine.handlers.unlock.get_pin_file_path", lambda: pin_path)
 
     config = HostConfig(config_file=cfg_path)
     config.set("dev_mode", True)
@@ -203,7 +201,6 @@ def test_config_api_never_leaks_plaintext_secrets_and_persists_settings(isolated
 
     discord_secret = "DISCORD_SUPER_SECRET_VALUE_9911"
     spotify_secret = "SPOTIFY_SUPER_SECRET_VALUE_8822"
-    unlock_pin = "847291"
 
     with patch("host.ui.web_panel.enable_autostart", return_value=True), \
          patch("host.ui.web_panel.disable_autostart", return_value=True), \
@@ -224,16 +221,12 @@ def test_config_api_never_leaks_plaintext_secrets_and_persists_settings(isolated
                     "client_id": "spotify_client_id_test",
                     "client_secret": spotify_secret,
                 },
-                "security": {
-                    "unlock_pin": unlock_pin,
-                },
             },
         )
         assert post_resp.status_code == 200
         post_text = json.dumps(post_resp.json())
         assert discord_secret not in post_text
         assert spotify_secret not in post_text
-        assert unlock_pin not in post_text
 
         get_resp = client.get("/api/config")
         assert get_resp.status_code == 200
@@ -243,7 +236,6 @@ def test_config_api_never_leaks_plaintext_secrets_and_persists_settings(isolated
         # Cero secretos filtrados
         assert discord_secret not in raw_cfg
         assert spotify_secret not in raw_cfg
-        assert unlock_pin not in raw_cfg
         assert "123456789012345678" not in raw_cfg
         assert "spotify_client_id_test" not in raw_cfg
 
@@ -253,7 +245,6 @@ def test_config_api_never_leaks_plaintext_secrets_and_persists_settings(isolated
         assert cfg["discord"]["stream_hotkey"] == "ctrl+shift+f10"
         assert cfg["spotify"]["configured"] is True
         assert cfg["spotify"]["has_client_secret"] is True
-        assert cfg["security"]["unlock_pin_configured"] is True
 
     # Verificar extra="forbid" en POST /api/config
     extra_resp = client.post("/api/config", json={"unknown_section": {"foo": "bar"}})
@@ -265,7 +256,6 @@ def test_config_api_never_leaks_plaintext_secrets_and_persists_settings(isolated
     logs_text = json.dumps(logs_resp.json())
     assert discord_secret not in logs_text
     assert spotify_secret not in logs_text
-    assert unlock_pin not in logs_text
     assert audit_logger.log_path.exists()
 
 

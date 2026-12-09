@@ -139,3 +139,7 @@ El servidor responde siempre con códigos HTTP estándar y envolturas JSON tipad
 - **409 Conflict**: Ataque de repetición detectado (`ReplayAttackDetectedError`). Nonce duplicado.
 - **429 Too Many Requests**: Excedido el límite de peticiones o IP en lista de castigo temporal.
 - **500 Internal Server Error**: Error en la ejecución interna de la API Win32 (mensaje ofuscado y registrado en log local).
+
+### Comando retirado (SEC-001)
+
+Un host actualizado rechaza el antiguo identificador de desbloqueo durante la validación del sobre con `INVALID_ENVELOPE`, antes de despachar. Las operaciones de bloqueo y entrada conservan sus contratos.

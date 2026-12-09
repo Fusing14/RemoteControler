@@ -161,3 +161,16 @@ def set_windows_auto_start(enabled: bool) -> bool:
     except Exception as e:
         logger.error("Error modificando clave Run del Registro: %s", e)
         return False
+
+
+def remove_legacy_unlock_files(data_dir: Path | None = None) -> None:
+    """Retira únicamente los dos archivos privados del antiguo escritor de PIN."""
+    try:
+        root = data_dir if data_dir is not None else get_app_data_dir()
+        for name in ("unlock_pin.dat", "unlock_pin.tmp"):
+            try:
+                (root / name).unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Limpieza de credencial retirada pendiente.")
+    except OSError:
+        logger.warning("Directorio de limpieza no disponible.")
