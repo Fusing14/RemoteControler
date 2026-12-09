@@ -65,7 +65,7 @@ En la versión anterior de `host/engine/handlers/unlock.py`, `execute_unlock_pc(
 ## 4. FASE 4: Reparación del Actualizador del Servidor (Error Git 128) y Scripts de Inicio
 
 - **Solución al error `Command ['git', 'rev-parse', ...] returned non-zero exit status 128` (`host/core/updater.py`):**
-  - Si la carpeta del proyecto fue descargada como ZIP y no contiene `.git`, `repair_and_update_git_repo()` ejecuta automáticamente `git init`, vincula el remoto oficial `https://github.com/marcosat03/RemoteControler.git`, hace `git fetch origin main --depth=1` y sincroniza el árbol de trabajo sin borrar configuraciones locales (`.venv`, `logs`, `host_config.json`, `trusted_devices.json`, `unlock_pin.dat`).
+  - Si la carpeta del proyecto fue descargada como ZIP y no contiene `.git`, `repair_and_update_git_repo()` ejecuta automáticamente `git init`, vincula el remoto oficial `https://github.com/Fusing14/RemoteControler.git`, hace `git fetch origin main --depth=1` y sincroniza el árbol de trabajo sin borrar configuraciones locales (`.venv`, `logs`, `host_config.json`, `trusted_devices.json`, `unlock_pin.dat`).
   - Si `git` no está instalado en el PC, `update_via_https_zip()` descarga automáticamente el paquete ZIP oficial por HTTPS, valida cada ruta contra **Zip Slip (`CWE-22`)** con `os.path.commonpath` y actualiza los archivos.
 - **Scripts Blindados (`Iniciar_SecureDeck.bat` e `install_host.ps1`):**
   - Detectan automáticamente carpetas anidadas (`RemoteControler\RemoteControler`), fijan el directorio de trabajo con `cd /d "%~dp0"`, instalan desde `host\requirements.txt`, configuran las reglas de Firewall TCP (`8443`, `8000`) y UDP (`7`, `9`, `40000`), y registran cualquier error de arranque en `logs\startup_error.log`.
@@ -308,7 +308,7 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
    - En `deck_screen.dart` + `remote_models.dart`: `AudioJitterBuffer` acotado con bomba de envío de `20 ms`, descarte de bloques atrasados y limpieza inmediata en `_stopMic()` y `dispose()`.
 
 ### 12.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
-- **Tests añadidos:** [test_realtime_performance.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_realtime_performance.py) (ruta rápida touchpad + Zero-Trust, reutilización thread-local de `mss.MSS()`, cola acotada en `audio_stream.py`, purga `O(1)` en `AntiReplayValidator`) y pruebas en [remote_models_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/remote_models_test.dart) para `TouchpadDeltaCoalescer` y `AudioJitterBuffer`.
+- **Tests añadidos:** [test_realtime_performance.py](tests/test_realtime_performance.py) (ruta rápida touchpad + Zero-Trust, reutilización thread-local de `mss.MSS()`, cola acotada en `audio_stream.py`, purga `O(1)` en `AntiReplayValidator`) y pruebas en [remote_models_test.dart](mobile/test/remote_models_test.dart) para `TouchpadDeltaCoalescer` y `AudioJitterBuffer`.
 - **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
   - `py_compile`: **66/66 módulos Python compilados sin errores**.
   - Auditoría AST Zero-Trust: **0** `shell=True`, **0** `os.system()`, **0** imports sin usar en `host/`, **0** `TODO`.
@@ -338,7 +338,7 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
    - Envoltorio `GestureDetector(behavior: HitTestBehavior.opaque)` que despierta la app al primer toque absorbiéndolo por completo para evitar pulsaciones accidentales debajo.
 
 ### 13.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
-- **Tests añadidos:** [standby_clock_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/standby_clock_test.dart) (+6 tests cubriendo timeout 30s, reinicio por actividad táctil, supresión en streaming y liberación, ciclo de vida del wakelock + persistencia ON/OFF, cálculo exacto de ángulos de agujas y OLED Pixel Shift).
+- **Tests añadidos:** [standby_clock_test.dart](mobile/test/standby_clock_test.dart) (+6 tests cubriendo timeout 30s, reinicio por actividad táctil, supresión en streaming y liberación, ciclo de vida del wakelock + persistencia ON/OFF, cálculo exacto de ángulos de agujas y OLED Pixel Shift).
 - **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
   - Auditoría estática Flutter 3.19 / `TODO`: **0 hallazgos**.
   - Parseo AST Dart (`dart format --output=none`), `dart analyze` (**0 issues**) y **10 suites en `mobile/test/`**: **55/55 tests en verde**.
@@ -372,7 +372,7 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 - Intactas sin animaciones las superficies de latencia crítica (`screen_viewer_screen.dart`, `camera_viewer_screen.dart` e `input_pad_screen.dart`).
 
 ### 14.3 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
-- **Tests añadidos:** [test_spotify_controller.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_spotify_controller.py) (+11 tests Python cubriendo whitelist/rangos, DPAPI+redacción, `SPOTIFY_STATUS`+cola+caché `LRCLIB`, fallback multimedia Win32, flujo OAuth2 loopback real, enrutamiento Zero-Trust en `CommandDispatcher` y modal Tkinter) y [spotify_and_motion_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/spotify_and_motion_test.dart) (+5 tests Dart cubriendo modelos de Spotify y `AppMotionSpec` con `disableAnimations`).
+- **Tests añadidos:** [test_spotify_controller.py](tests/test_spotify_controller.py) (+11 tests Python cubriendo whitelist/rangos, DPAPI+redacción, `SPOTIFY_STATUS`+cola+caché `LRCLIB`, fallback multimedia Win32, flujo OAuth2 loopback real, enrutamiento Zero-Trust en `CommandDispatcher` y modal Tkinter) y [spotify_and_motion_test.dart](mobile/test/spotify_and_motion_test.dart) (+5 tests Dart cubriendo modelos de Spotify y `AppMotionSpec` con `disableAnimations`).
 - **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
   - `py_compile`: **68/68 módulos Python compilados sin errores**.
   - Auditoría AST Zero-Trust / Flutter 3.19 / Contratos: **29/29 comandos alineados, 0 `shell=True`, 0 `os.system()`, 0 `TODO`, 0 `MaterialPageRoute(` y 0 violaciones**.
@@ -407,7 +407,7 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
    - Eliminada la línea secundaria (`proceso.exe • PID`) bajo cada aplicación, dejando únicamente el nombre limpio, botón de silencio, porcentaje y slider.
 
 ### 15.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
-- **Tests ampliados:** [test_spotify_controller.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_spotify_controller.py) (+2 tests: LRC multi-timestamp + cola mixta automática/manual + `is_liked`/`toggle_like` + fallback `403` sin scope), [favorite_apps_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/favorite_apps_test.dart) (+1 test de reordenación persistente por `hostId`) y [spotify_and_motion_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/spotify_and_motion_test.dart) (compensación `leadMs` y `isLiked`/`toggle_like`).
+- **Tests ampliados:** [test_spotify_controller.py](tests/test_spotify_controller.py) (+2 tests: LRC multi-timestamp + cola mixta automática/manual + `is_liked`/`toggle_like` + fallback `403` sin scope), [favorite_apps_test.dart](mobile/test/favorite_apps_test.dart) (+1 test de reordenación persistente por `hostId`) y [spotify_and_motion_test.dart](mobile/test/spotify_and_motion_test.dart) (compensación `leadMs` y `isLiked`/`toggle_like`).
 - **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
   - `py_compile`: **68/68 OK**; auditoría AST Zero-Trust / Flutter 3.19 / Contratos: **29/29 comandos, 0 violaciones**.
   - `pytest tests -v`: **171/171 passed**.
@@ -444,10 +444,10 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 
 ### 16.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
 - **Tests añadidos/ampliados:**
-  - [test_spotify_controller.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_spotify_controller.py): `gzip`, `204 No Content`, `403` en `is_liked` sin abortar `SPOTIFY_STATUS`, fallos parciales en `queue`/`LRCLIB` y diagnóstico HTTP `429`.
-  - [test_quick_settings.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_quick_settings.py): lista blanca Pydantic, roundtrip binario CloudStore de Luz Nocturna, fallback WMI→DDC/CI, estado agregado y enrutamiento `CommandDispatcher`.
-  - [test_zero_trust_audit.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_zero_trust_audit.py): SANs Tailscale/`127.0.0.1`, `prepare_uvicorn_ssl_files`, borrado con ceros `cleanup_uvicorn_ssl_key` y sincronización QR ↔ Uvicorn.
-  - [pairing_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/pairing_test.dart) y [quick_settings_and_tls_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/quick_settings_and_tls_test.dart): emparejamiento HTTPS + rechazo sin `cert_fingerprint`, parseo defensivo `SpotifyStatusSnapshot.fromJson`, `QuickSettingsSnapshot.fromJson`, `wss://` URI y rechazo estricto de `RemoteControlClient` sin huella TLS.
+  - [test_spotify_controller.py](tests/test_spotify_controller.py): `gzip`, `204 No Content`, `403` en `is_liked` sin abortar `SPOTIFY_STATUS`, fallos parciales en `queue`/`LRCLIB` y diagnóstico HTTP `429`.
+  - [test_quick_settings.py](tests/test_quick_settings.py): lista blanca Pydantic, roundtrip binario CloudStore de Luz Nocturna, fallback WMI→DDC/CI, estado agregado y enrutamiento `CommandDispatcher`.
+  - [test_zero_trust_audit.py](tests/test_zero_trust_audit.py): SANs Tailscale/`127.0.0.1`, `prepare_uvicorn_ssl_files`, borrado con ceros `cleanup_uvicorn_ssl_key` y sincronización QR ↔ Uvicorn.
+  - [pairing_test.dart](mobile/test/pairing_test.dart) y [quick_settings_and_tls_test.dart](mobile/test/quick_settings_and_tls_test.dart): emparejamiento HTTPS + rechazo sin `cert_fingerprint`, parseo defensivo `SpotifyStatusSnapshot.fromJson`, `QuickSettingsSnapshot.fromJson`, `wss://` URI y rechazo estricto de `RemoteControlClient` sin huella TLS.
 - **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
   - `py_compile` + auditoría AST Zero-Trust / Flutter 3.19 / Contratos: **70 archivos Python y 48 archivos Dart lib OK, 31/31 comandos alineados, 0 `shell=True`, 0 `os.system()`, 0 violaciones**.
   - `pytest tests -v`: **178/178 passed**.
@@ -477,9 +477,9 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 
 ### 17.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
 - **Tests añadidos:**
-  - [test_spotify_controller.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_spotify_controller.py): fallo `429` de `/me/player/queue` no cachea vacío y el siguiente poll recupera la cola, reutilización TTL, invalidación al pulsar `next` y parseo de listas/envoltorios `item`.
-  - [test_realtime_performance.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_realtime_performance.py): ráfaga de 260 eventos Touchpad sin desconexión, 5 `InputRemoteError` transitorios sin ban IP y deltas límite (`0`, `None`, `float`, `NaN`, `Inf`).
-  - [brand_wallpaper_discord_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/brand_wallpaper_discord_test.dart) y [quick_settings_and_tls_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/quick_settings_and_tls_test.dart): umbral `hasActiveBlur` (`>= 0.5`), `computeCacheDimension` acotado a `1440px`, parseo de cola Spotify y preservación de cola tras `copyWith` optimista.
+  - [test_spotify_controller.py](tests/test_spotify_controller.py): fallo `429` de `/me/player/queue` no cachea vacío y el siguiente poll recupera la cola, reutilización TTL, invalidación al pulsar `next` y parseo de listas/envoltorios `item`.
+  - [test_realtime_performance.py](tests/test_realtime_performance.py): ráfaga de 260 eventos Touchpad sin desconexión, 5 `InputRemoteError` transitorios sin ban IP y deltas límite (`0`, `None`, `float`, `NaN`, `Inf`).
+  - [brand_wallpaper_discord_test.dart](mobile/test/brand_wallpaper_discord_test.dart) y [quick_settings_and_tls_test.dart](mobile/test/quick_settings_and_tls_test.dart): umbral `hasActiveBlur` (`>= 0.5`), `computeCacheDimension` acotado a `1440px`, parseo de cola Spotify y preservación de cola tras `copyWith` optimista.
 - **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
   - `py_compile` + auditoría AST Zero-Trust / Flutter 3.19 / Contratos: **70 archivos Python y 48 Dart lib OK** (`0` `shell=True`, `0` `os.system()`, `0` violaciones, `31/31` comandos mapeados).
   - `pytest tests -v`: **180/180 passed**.
@@ -509,9 +509,9 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 
 ### 18.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
 - **Tests añadidos/actualizados:**
-  - [test_discord_rpc.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_discord_rpc.py): validación estricta de `validate_and_parse_stream_hotkey`, persistencia `set_stream_config` + rechazos Pydantic (`extra="forbid"`, calidad/FPS/atajo inválidos), orden exacto `focus → sleep(0.12) → SendInput` en `toggle_stream`, `focus_discord`, `stream_config`/`stream_windows` en `DISCORD_STATUS`, toggles RPC `noise_suppression`/`echo_cancellation` y verificación de 4 campos `Entry` en `TestDiscordGuiModal`.
-  - [test_protocol.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_protocol.py): endurecimiento determinista de `test_tampered_signature` evitando colisión 1/64 cuando la firma aleatoria comenzaba por `'A'`.
-  - [brand_wallpaper_discord_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/brand_wallpaper_discord_test.dart): parseo de `stream_config`, `stream_windows`, `noise_suppression`, `echo_cancellation`, defaults seguros y `allowedActions`.
+  - [test_discord_rpc.py](tests/test_discord_rpc.py): validación estricta de `validate_and_parse_stream_hotkey`, persistencia `set_stream_config` + rechazos Pydantic (`extra="forbid"`, calidad/FPS/atajo inválidos), orden exacto `focus → sleep(0.12) → SendInput` en `toggle_stream`, `focus_discord`, `stream_config`/`stream_windows` en `DISCORD_STATUS`, toggles RPC `noise_suppression`/`echo_cancellation` y verificación de 4 campos `Entry` en `TestDiscordGuiModal`.
+  - [test_protocol.py](tests/test_protocol.py): endurecimiento determinista de `test_tampered_signature` evitando colisión 1/64 cuando la firma aleatoria comenzaba por `'A'`.
+  - [brand_wallpaper_discord_test.dart](mobile/test/brand_wallpaper_discord_test.dart): parseo de `stream_config`, `stream_windows`, `noise_suppression`, `echo_cancellation`, defaults seguros y `allowedActions`.
 - **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
   - `py_compile` + auditoría AST Zero-Trust / Flutter 3.19: **70 archivos Python y 49 archivos Dart lib OK** (`0` `shell=True`, `0` `os.system()`, `0` `.withValues(`, `0` `WidgetStateProperty`, `0` `MaterialPageRoute(`, `0` `// TODO`).
   - `pytest tests -v`: **184/184 passed**.
@@ -540,7 +540,7 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 
 ### 19.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
 - **Tests añadidos/ampliados:**
-  - [updater_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/updater_test.dart) (**13 tests**): comparación numérica `1.0.9` vs `1.0.10`, `v1.0.45` vs `buildNumber: 44` (y no-bucle en `45`/`46`), priorización `SecureDeck-v1.0.45.apk`, error claro en HTTP `404`, flujo completo streaming PKZIP → `PERMISSION_REQUIRED` → `openInstallPermissionSettings` → `retryInstallLastDownloadedApk` y rechazo de descargas HTML corruptas.
+  - [updater_test.dart](mobile/test/updater_test.dart) (**13 tests**): comparación numérica `1.0.9` vs `1.0.10`, `v1.0.45` vs `buildNumber: 44` (y no-bucle en `45`/`46`), priorización `SecureDeck-v1.0.45.apk`, error claro en HTTP `404`, flujo completo streaming PKZIP → `PERMISSION_REQUIRED` → `openInstallPermissionSettings` → `retryInstallLastDownloadedApk` y rechazo de descargas HTML corruptas.
 - **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
   - Auditoría YAML/XML/Gradle/Flutter 3.19: **`build_apk.yml`, `build.gradle`, `AndroidManifest.xml`, `file_paths.xml` y 49 archivos Dart lib OK** (`0` violaciones).
   - `dart format --output=none lib test`: **0 errores**; `dart analyze`: **No issues found!**; **12 suites en `mobile/test/`**: **74/74 passed**.
@@ -584,8 +584,8 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 
 ### 20.4 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
 - **Tests añadidos/ampliados:**
-  - [updater_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/updater_test.dart) (**18 tests**): whitelist HTTPS estricta y rechazo de redirecciones maliciosas, flujo completo con verificación SHA-256 correcta (incluyendo redirect a `objects.githubusercontent.com`, limpieza de caché previa, `PERMISSION_REQUIRED` y revalidación anti-TOCTOU en reintento), rechazo por SHA-256 inválido con borrado inmediato del archivo y `0` llamadas a `FileProvider`, y protección anti-downgrade estricta (`buildNumber` igual o inferior bloqueado antes de tocar la red).
-  - [test_zero_trust_audit.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_zero_trust_audit.py) (**+2 tests**): validación automática de `extra="forbid"` en los 31 esquemas Pydantic + `PairRequestBody`, y verificación de redacción de tokens Spotify/Discord/claves privadas.
+  - [updater_test.dart](mobile/test/updater_test.dart) (**18 tests**): whitelist HTTPS estricta y rechazo de redirecciones maliciosas, flujo completo con verificación SHA-256 correcta (incluyendo redirect a `objects.githubusercontent.com`, limpieza de caché previa, `PERMISSION_REQUIRED` y revalidación anti-TOCTOU en reintento), rechazo por SHA-256 inválido con borrado inmediato del archivo y `0` llamadas a `FileProvider`, y protección anti-downgrade estricta (`buildNumber` igual o inferior bloqueado antes de tocar la red).
+  - [test_zero_trust_audit.py](tests/test_zero_trust_audit.py) (**+2 tests**): validación automática de `extra="forbid"` en los 31 esquemas Pydantic + `PairRequestBody`, y verificación de redacción de tokens Spotify/Discord/claves privadas.
 - **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
   - `py_compile` + auditoría AST Zero-Trust / Flutter 3.19 / XML / Workflow: **70/70 Python OK, 49 Dart lib OK, 0 violaciones** (`0` `shell=True`, `0` `os.system()`, `0` `eval()`, `0` `exec()`, `0` `.withValues(`, `0` `WidgetStateProperty`, `0` `MaterialPageRoute(`, `0` `// TODO`).
   - `pytest tests`: **186/186 passed**.
@@ -613,8 +613,8 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 
 ### 21.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
 - **Tests añadidos:**
-  - [test_discord_rpc.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_discord_rpc.py) (**+3 tests**): liberación garantizada en orden inverso de `_send_raw_hotkey_win32` (incluso ante excepción durante la pausa), aislamiento de fallo en `list_streamable_windows` dentro de `DISCORD_STATUS`, y comportamiento no bloqueante/sin excepciones de `toggle_stream` cuando Discord está cerrado, fuera de voz o con `_rpc_client._lock` ocupado por otro hilo.
-  - [brand_wallpaper_discord_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/brand_wallpaper_discord_test.dart) (**+1 test**): deduplicación de `stream_windows` por PID y resolución segura de `resolveValidSelection` ante ventanas cambiantes o listas vacías.
+  - [test_discord_rpc.py](tests/test_discord_rpc.py) (**+3 tests**): liberación garantizada en orden inverso de `_send_raw_hotkey_win32` (incluso ante excepción durante la pausa), aislamiento de fallo en `list_streamable_windows` dentro de `DISCORD_STATUS`, y comportamiento no bloqueante/sin excepciones de `toggle_stream` cuando Discord está cerrado, fuera de voz o con `_rpc_client._lock` ocupado por otro hilo.
+  - [brand_wallpaper_discord_test.dart](mobile/test/brand_wallpaper_discord_test.dart) (**+1 test**): deduplicación de `stream_windows` por PID y resolución segura de `resolveValidSelection` ante ventanas cambiantes o listas vacías.
 - **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
   - `py_compile` + auditoría AST Zero-Trust / Flutter 3.19: **70/70 Python OK, 49 Dart lib OK, 0 violaciones** (`0` `shell=True`, `0` `os.system()`, `0` `.withValues(`, `0` `WidgetStateProperty`, `0` `MaterialPageRoute(`, `0` `// TODO`).
   - `pytest tests`: **189/189 passed**.
@@ -644,7 +644,7 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 
 ### 22.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
 - **Tests añadidos:**
-  - [test_tls_startup.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_tls_startup.py) (**10 tests**): auto-regeneración ante certificado corrupto/truncado, desajuste cert/clave, certificado expirado y fallo en `load_cert_chain`; detección real de puerto ocupado y clasificación de `EADDRINUSE`/`WinError 10048`, Tailscale desconectado y errores TLS/permisos redactados; espera + arranque automático de la GUI cuando Tailscale levanta; y visibilidad/recuperación del botón `"Reintentar inicio"` ante puerto ocupado.
+  - [test_tls_startup.py](tests/test_tls_startup.py) (**10 tests**): auto-regeneración ante certificado corrupto/truncado, desajuste cert/clave, certificado expirado y fallo en `load_cert_chain`; detección real de puerto ocupado y clasificación de `EADDRINUSE`/`WinError 10048`, Tailscale desconectado y errores TLS/permisos redactados; espera + arranque automático de la GUI cuando Tailscale levanta; y visibilidad/recuperación del botón `"Reintentar inicio"` ante puerto ocupado.
 - **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
   - `py_compile` + auditoría AST Zero-Trust: **71/71 Python OK, 0 violaciones** (`0` `shell=True`, `0` `os.system()`, `0` `eval()`, `0` `exec()`, `0` `except: pass` en módulos TLS/red/servidor).
   - `pytest tests -v`: **199/199 passed**.
@@ -680,8 +680,8 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 
 ### 23.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
 - **Tests añadidos:**
-  - [test_windows_notifications.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_windows_notifications.py) (**7 tests**): parseo de XML toast estándar/adaptativo, bloqueo estricto anti-XXE/ENTITY, sanitización y límites de longitud, resolución de nombres y FILETIME, línea base sin replay histórico + deduplicación + privacidad en logs, tolerancia a BD ausente/bloqueada y push WebSocket autenticado en tiempo real.
-  - [pc_notifications_test.dart](file:///c:/Users/marco/Desktop/RemoteControler/mobile/test/pc_notifications_test.dart) (**8 tests**): parseo/sanitización de `PcNotificationEvent`, stream broadcast `PC_NOTIFICATION` en `RemoteControlClient`, persistencia y acotado de `NotificationSettingsService`, cola FIFO estricta, cambio automático de `8s` a `5s` (incluyendo avance inmediato si ya superó `5s`), descarte manual y toggle activado/desactivado.
+  - [test_windows_notifications.py](tests/test_windows_notifications.py) (**7 tests**): parseo de XML toast estándar/adaptativo, bloqueo estricto anti-XXE/ENTITY, sanitización y límites de longitud, resolución de nombres y FILETIME, línea base sin replay histórico + deduplicación + privacidad en logs, tolerancia a BD ausente/bloqueada y push WebSocket autenticado en tiempo real.
+  - [pc_notifications_test.dart](mobile/test/pc_notifications_test.dart) (**8 tests**): parseo/sanitización de `PcNotificationEvent`, stream broadcast `PC_NOTIFICATION` en `RemoteControlClient`, persistencia y acotado de `NotificationSettingsService`, cola FIFO estricta, cambio automático de `8s` a `5s` (incluyendo avance inmediato si ya superó `5s`), descarte manual y toggle activado/desactivado.
 - **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
   - `py_compile` + auditoría AST Zero-Trust / Flutter 3.19: **73/73 Python OK, 52 Dart lib OK, 0 violaciones** (`0` `shell=True`, `0` `os.system()`, `0` `eval()`, `0` `exec()`, `0` `.withValues(`, `0` `WidgetStateProperty`, `0` `MaterialPageRoute(`, `0` `// TODO`).
   - `pytest tests -v`: **206/206 passed**.
@@ -710,7 +710,7 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 
 ### 24.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
 - **Tests añadidos:**
-  - [test_web_panel.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_web_panel.py) (**7 tests**): rechazo `401/403` sin sesión válida, bloqueo anti-DNS-Rebinding (`Host` externo) y anti-CSRF (`Origin` externo), flujo token efímero -> cookie `HttpOnly; SameSite=Strict` + CSP/estáticos offline, confirmación de cero fuga de secretos en `GET/POST /api/config` y logs, generación de QR PNG base64 y listado/revocación de dispositivos, icono Pillow/degradación de bandeja, y resiliencia de `/api/server/retry` con Tailscale desconectado.
+  - [test_web_panel.py](tests/test_web_panel.py) (**7 tests**): rechazo `401/403` sin sesión válida, bloqueo anti-DNS-Rebinding (`Host` externo) y anti-CSRF (`Origin` externo), flujo token efímero -> cookie `HttpOnly; SameSite=Strict` + CSP/estáticos offline, confirmación de cero fuga de secretos en `GET/POST /api/config` y logs, generación de QR PNG base64 y listado/revocación de dispositivos, icono Pillow/degradación de bandeja, y resiliencia de `/api/server/retry` con Tailscale desconectado.
 - **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
   - `py_compile` + auditoría AST Zero-Trust: **76/76 Python OK, 0 violaciones** (`0` `shell=True`, `0` `os.system()`, `0` `eval()`, `0` `exec()`, `0` `except: pass` en módulos nuevos, `0` `TODO`), `node --check host/ui/web/app.js`: **OK**.
   - `pytest tests -v`: **213/213 passed**.
@@ -758,8 +758,8 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 ### 25.4 Bloque 4 — Reconexión Resiliente y Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
 1. **Detección de sockets medio abiertos (`mobile/lib/transport/control_client.dart`):** Conteo de `_missedPongs` en el heartbeat de `15s` para detectar pérdidas silenciosas de red o suspensión del PC/móvil y disparar reconexión automática tras 2 heartbeats sin respuesta, limpiando cualquier `HttpClient` previo antes de reconectar.
 2. **Tests de regresión añadidos:**
-   - [test_zero_trust_audit.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_zero_trust_audit.py) (**+2 tests**): concurrencia multihilo de la cadena HMAC de `AuditLogger` + redacción de PEM/`unlock_pin`/`sd_panel_session`, y bloqueo de redirecciones externas en `_ZeroTrustGitHubRedirectHandler`.
-   - [test_web_panel.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_web_panel.py) (**+1 test**): bloqueo de `Sec-Fetch-Site: cross-site`, `Referer` externo, cuerpos `> 64 KB` (`413`) y ausencia de estilos inline en páginas `401`/`403`.
+   - [test_zero_trust_audit.py](tests/test_zero_trust_audit.py) (**+2 tests**): concurrencia multihilo de la cadena HMAC de `AuditLogger` + redacción de PEM/`unlock_pin`/`sd_panel_session`, y bloqueo de redirecciones externas en `_ZeroTrustGitHubRedirectHandler`.
+   - [test_web_panel.py](tests/test_web_panel.py) (**+1 test**): bloqueo de `Sec-Fetch-Site: cross-site`, `Referer` externo, cuerpos `> 64 KB` (`413`) y ausencia de estilos inline en páginas `401`/`403`.
 3. **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
    - `py_compile` + auditoría AST Zero-Trust / Flutter 3.19 / XML / Workflow / Web Panel: **76/76 Python OK, 52 Dart lib OK, 13 Dart test OK, 0 violaciones** (`0` `shell=True`, `0` `os.system()`, `0` `os.popen()`, `0` `eval()`, `0` `exec()`, `0` `except: pass` en `host/`, `0` `.withValues(`, `0` `WidgetStateProperty`, `0` `MaterialPageRoute(`, `0` `showDialog(`, `0` `// TODO`).
    - `node --check host/ui/web/app.js`: **OK**.
@@ -804,7 +804,7 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 
 ### 27.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
 - **Tests añadidos:**
-  - [test_web_panel.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_web_panel.py) (**+1 suite integral** `test_discord_and_spotify_authorize_endpoints_zero_trust_and_flows` y cobertura en `test_unauthenticated_requests_rejected_401`): verifica rechazo `401` sin sesión, bloqueo `403` ante `Sec-Fetch-Site: cross-site`, `Origin`/`Referer`/`Host` externos, validación de credenciales faltantes y Discord cerrado, invocación mockeada de `authorize_discord_rpc` / `authorize_spotify_oauth2` con `open_browser=True`, manejo de `DiscordRpcError`/`SpotifyControllerError` y cero fuga de secretos en respuestas y logs.
+  - [test_web_panel.py](tests/test_web_panel.py) (**+1 suite integral** `test_discord_and_spotify_authorize_endpoints_zero_trust_and_flows` y cobertura en `test_unauthenticated_requests_rejected_401`): verifica rechazo `401` sin sesión, bloqueo `403` ante `Sec-Fetch-Site: cross-site`, `Origin`/`Referer`/`Host` externos, validación de credenciales faltantes y Discord cerrado, invocación mockeada de `authorize_discord_rpc` / `authorize_spotify_oauth2` con `open_browser=True`, manejo de `DiscordRpcError`/`SpotifyControllerError` y cero fuga de secretos en respuestas y logs.
 - **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
   - `py_compile` + auditoría AST Zero-Trust + comprobación sin estilos inline en `index.html`: **76/76 Python OK, 0 violaciones**.
   - `node --check host/ui/web/app.js`: **OK**.
@@ -833,7 +833,7 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 
 ### 28.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
 - **Tests añadidos:**
-  - [test_web_panel.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_web_panel.py) (**+1 suite integral** `test_host_update_check_apply_concurrency_and_zero_trust` y cobertura en `test_unauthenticated_requests_rejected_401`): verifica rechazo `401` sin sesión, bloqueo `403` ante `Sec-Fetch-Site: cross-site`/`Origin`/`Referer`/`Host` externos, sanitización de `release_notes`, rechazo `UpdateSecurityError` ante host no autorizado, comprobación con/sin actualización y error controlado, aplicación mockeada con eventos `HOST_UPDATE_STARTED`/`HOST_UPDATE_APPLIED`/`HOST_UPDATE_FAILED` y bloqueo anti-concurrencia `409 Conflict`.
+  - [test_web_panel.py](tests/test_web_panel.py) (**+1 suite integral** `test_host_update_check_apply_concurrency_and_zero_trust` y cobertura en `test_unauthenticated_requests_rejected_401`): verifica rechazo `401` sin sesión, bloqueo `403` ante `Sec-Fetch-Site: cross-site`/`Origin`/`Referer`/`Host` externos, sanitización de `release_notes`, rechazo `UpdateSecurityError` ante host no autorizado, comprobación con/sin actualización y error controlado, aplicación mockeada con eventos `HOST_UPDATE_STARTED`/`HOST_UPDATE_APPLIED`/`HOST_UPDATE_FAILED` y bloqueo anti-concurrencia `409 Conflict`.
 - **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
   - `py_compile` + auditoría AST Zero-Trust + HTML sin estilos inline: **76/76 Python OK, 0 violaciones**.
   - `node --check host/ui/web/app.js`: **OK**.
@@ -864,8 +864,8 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 
 ### 29.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
 - **Tests añadidos/ampliados:**
-  - [test_updater.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_updater.py) (**5 suites unitarias**): detección `git`/`archive`/`exe` y `build_host_restart_command`, comprobación con/sin actualización + fallback `git ls-remote` ante HTTP 403 + `UpdateRateLimitError`/`UpdateNetworkError`, bloqueo de árbol sucio `UpdateDirtyTreeError` sin fallback ZIP, `git pull --ff-only` + `pip install -r requirements.txt` raíz sin `shell=True`, y reemplazo atómico `.exe` con verificación SHA-256.
-  - [test_web_panel.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_web_panel.py): cobertura de `update_mode`, `UpdateRateLimitError`, `UpdateDirtyTreeError` y programación de reinicio automático (`will_restart: true`) vs manual (`restart_required: true`).
+  - [test_updater.py](tests/test_updater.py) (**5 suites unitarias**): detección `git`/`archive`/`exe` y `build_host_restart_command`, comprobación con/sin actualización + fallback `git ls-remote` ante HTTP 403 + `UpdateRateLimitError`/`UpdateNetworkError`, bloqueo de árbol sucio `UpdateDirtyTreeError` sin fallback ZIP, `git pull --ff-only` + `pip install -r requirements.txt` raíz sin `shell=True`, y reemplazo atómico `.exe` con verificación SHA-256.
+  - [test_web_panel.py](tests/test_web_panel.py): cobertura de `update_mode`, `UpdateRateLimitError`, `UpdateDirtyTreeError` y programación de reinicio automático (`will_restart: true`) vs manual (`restart_required: true`).
 - **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
   - `py_compile` + auditoría AST Zero-Trust + HTML sin estilos inline: **77/77 Python OK, 0 violaciones**.
   - `node --check host/ui/web/app.js`: **OK**.
@@ -896,7 +896,7 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 
 ### 30.2 Registro del Bucle de Verificación Convergente (`VUELTAS_LIMPIAS_CONSECUTIVAS == 2`)
 - **Tests añadidos/ampliados:**
-  - [test_web_panel.py](file:///c:/Users/marco/Desktop/RemoteControler/tests/test_web_panel.py): cobertura de verificación de persistencia DPAPI (rechazo `ok: false` si el token no se guarda) y nueva suite de integración `test_oauth_hot_reload_end_to_end_mobile_commands_without_host_restart` (estado inicial no autorizado → comandos móviles Discord/Spotify rechazados en `CommandDispatcher` → autorización en Panel Web con hot-reload → `/api/status` y `/api/config` en `oauth_authorized: true` → ejecución móvil exitosa al instante sin reiniciar el Host).
+  - [test_web_panel.py](tests/test_web_panel.py): cobertura de verificación de persistencia DPAPI (rechazo `ok: false` si el token no se guarda) y nueva suite de integración `test_oauth_hot_reload_end_to_end_mobile_commands_without_host_restart` (estado inicial no autorizado → comandos móviles Discord/Spotify rechazados en `CommandDispatcher` → autorización en Panel Web con hot-reload → `/api/status` y `/api/config` en `oauth_authorized: true` → ejecución móvil exitosa al instante sin reiniciar el Host).
 - **Vuelta Limpia #1 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 1`):**
   - `py_compile` + auditoría AST Zero-Trust + HTML sin estilos inline: **77/77 Python OK, 0 violaciones**.
   - `node --check host/ui/web/app.js`: **OK**.

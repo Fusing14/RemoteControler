@@ -353,7 +353,7 @@ def test_cwe532_log_redaction_and_dpapi_entropy(tmp_path: Path, monkeypatch):
     assert "tok_1234567890" not in redacted
     assert "***REDACTED***" in redacted
 
-    raw_dict = {"user": "marco", "pin": "123456", "nested": {"private_key": "deadbeef"}}
+    raw_dict = {"user": "testuser", "pin": "123456", "nested": {"private_key": "deadbeef"}}
     clean_dict = redact_sensitive_dict(raw_dict)
     assert clean_dict["pin"] == "***REDACTED***"
     assert clean_dict["nested"]["private_key"] == "***REDACTED***"
@@ -398,7 +398,7 @@ def test_cwe22_zip_slip_blocked_and_safe_extraction(tmp_path: Path):
 
     # URL HTTP o dominio ajeno a GitHub debe ser rechazado (CWE-494)
     with pytest.raises(UpdateSecurityError):
-        validate_https_github_url("http://github.com/marcosat03/RemoteControler.git")
+        validate_https_github_url("http://github.com/Fusing14/RemoteControler.git")
     with pytest.raises(UpdateSecurityError):
         validate_https_github_url("https://attacker.example.com/RemoteControler.zip")
 

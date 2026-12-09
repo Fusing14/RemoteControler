@@ -76,7 +76,7 @@ def test_device_store_registration_and_revocation(tmp_path: Path):
         store.get_device_public_key(device_id)
 
     # 1. Registrar dispositivo
-    store.register_device(device_id, mobile_pub_bytes, label="Pixel 9 Pro de Marco")
+    store.register_device(device_id, mobile_pub_bytes, label="Test Device")
     assert store.is_device_trusted(device_id)
 
     retrieved_pub_bytes = store.get_device_public_key(device_id)
@@ -86,7 +86,7 @@ def test_device_store_registration_and_revocation(tmp_path: Path):
     devices_list = store.list_trusted_devices()
     assert len(devices_list) == 1
     assert devices_list[0]["device_id"] == device_id
-    assert devices_list[0]["label"] == "Pixel 9 Pro de Marco"
+    assert devices_list[0]["label"] == "Test Device"
     assert devices_list[0]["registered_at_utc"] == devices_list[0]["registered_at"]
 
     # Comprobar alias list_devices()
@@ -180,7 +180,7 @@ def test_pairing_challenge_inter_process_persistence(tmp_path: Path):
     # Proceso 1 ('pair'): genera el QR y persiste en disco
     store_pair_cli = TrustedDeviceStore(vault_dir=vault_dir)
     mgr_pair_cli = PairingManager(device_store=store_pair_cli, default_ttl_seconds=300)
-    challenge = mgr_pair_cli.create_pairing_challenge(tailscale_endpoint="100.73.194.76:8443", ttl_seconds=300)
+    challenge = mgr_pair_cli.create_pairing_challenge(tailscale_endpoint="100.64.0.10:8443", ttl_seconds=300)
     token = challenge.pairing_token
 
     # Comprobar que el archivo cifrado existe en disco

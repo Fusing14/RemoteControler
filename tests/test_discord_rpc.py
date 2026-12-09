@@ -158,7 +158,7 @@ class TestDiscordStatusAndFallback:
                     "name": "Sala General",
                     "voice_states": [
                         {
-                            "user": {"id": "u1", "username": "Marco"},
+                            "user": {"id": "u1", "username": "TestUser"},
                             "voice_state": {"self_mute": False, "self_deaf": False},
                             "speaking": True,
                         }
@@ -177,7 +177,7 @@ class TestDiscordStatusAndFallback:
             assert status["in_voice_channel"] is True
             assert status["channel_name"] == "Sala General"
             assert len(status["participants"]) == 1
-            assert status["participants"][0]["name"] == "Marco"
+            assert status["participants"][0]["name"] == "TestUser"
             assert status["participants"][0]["speaking"] is True
             assert status["incoming_call"]["active"] is False
 
@@ -320,7 +320,7 @@ class TestDiscordIpcFramingOAuthEventsAndActions:
             if opcode == discord_rpc.IPC_OP_HANDSHAKE:
                 return {"cmd": "DISPATCH", "evt": "READY", "data": {"v": 1}}
             if payload.get("cmd") == "AUTHENTICATE":
-                return {"cmd": "AUTHENTICATE", "data": {"user": {"id": "42", "global_name": "Marco"}}}
+                return {"cmd": "AUTHENTICATE", "data": {"user": {"id": "42", "global_name": "TestUser"}}}
             return None
 
         def fake_read_frame(_handle, timeout_seconds=1.5):
@@ -354,7 +354,7 @@ class TestDiscordIpcFramingOAuthEventsAndActions:
                 timeout_seconds=10.0,
             )
             assert res["authorized"] is True
-            assert res["username"] == "Marco"
+            assert res["username"] == "TestUser"
             mock_exchange.assert_called_once()
             # Verificar que AUTHORIZE pidió los 3 scopes requeridos
             auth_frame = next(f[1] for f in sent_frames if f[1].get("cmd") == "AUTHORIZE")

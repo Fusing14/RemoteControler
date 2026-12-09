@@ -600,7 +600,7 @@ class TestSpotifyStatusQueueLyricsAndFallback:
              patch.object(
                  spotify_controller,
                  "_spotify_api_request",
-                 return_value={"display_name": "Marco DJ"},
+                 return_value={"display_name": "TestUser DJ"},
              ):
             res = spotify_controller.authorize_spotify_oauth2(
                 client_id="sp_cid",
@@ -610,7 +610,7 @@ class TestSpotifyStatusQueueLyricsAndFallback:
                 open_browser=True,
             )
             assert res["authorized"] is True
-            assert res["display_name"] == "Marco DJ"
+            assert res["display_name"] == "TestUser DJ"
             saved = spotify_controller.get_spotify_credentials()
             assert saved is not None
             assert saved["access_token"] == "live_sp_acc"

@@ -514,7 +514,7 @@ def test_discord_and_spotify_authorize_endpoints_zero_trust_and_flows(isolated_p
     # 5a. Si authorize_spotify_oauth2 retorna sin persistir token en DPAPI -> debe responder ok: False
     with patch(
         "host.ui.web_panel.authorize_spotify_oauth2",
-        return_value={"authorized": True, "display_name": "Marco Spotify"},
+        return_value={"authorized": True, "display_name": "TestUser Spotify"},
     ):
         sp_unpersisted = client.post("/api/spotify/authorize")
         assert sp_unpersisted.status_code == 200
@@ -532,7 +532,7 @@ def test_discord_and_spotify_authorize_endpoints_zero_trust_and_flows(isolated_p
             access_token=sp_access_tok,
             refresh_token="sp_live_refresh_token_secret_8765",
         )
-        return {"authorized": True, "display_name": "Marco Spotify"}
+        return {"authorized": True, "display_name": "TestUser Spotify"}
 
     with patch("host.ui.web_panel.authorize_spotify_oauth2", side_effect=_fake_sp_auth) as mock_sp_auth:
         sp_ok = client.post("/api/spotify/authorize")
@@ -542,7 +542,7 @@ def test_discord_and_spotify_authorize_endpoints_zero_trust_and_flows(isolated_p
         assert body["authorized"] is True
         assert body["oauth_authorized"] is True
         assert body["hot_reloaded"] is True
-        assert body["display_name"] == "Marco Spotify"
+        assert body["display_name"] == "TestUser Spotify"
         assert sp_secret not in json.dumps(body)
         assert sp_access_tok not in json.dumps(body)
         mock_sp_auth.assert_called_once()
@@ -853,7 +853,7 @@ def test_oauth_hot_reload_end_to_end_mobile_commands_without_host_restart(isolat
             refresh_token="sp_e2e_refresh_token",
             expires_at=_time.time() + 3600,
         )
-        return {"authorized": True, "display_name": "Marco Spotify E2E"}
+        return {"authorized": True, "display_name": "TestUser Spotify E2E"}
 
     with patch("host.ui.web_panel.authorize_spotify_oauth2", side_effect=_complete_sp_oauth):
         sp_auth_resp = client.post("/api/spotify/authorize")

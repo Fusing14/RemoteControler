@@ -211,7 +211,7 @@ def test_http_pair_multi_process_flow(server_environment):
     # Simular proceso CLI independiente 'python -m host.main pair'
     cli_store = TrustedDeviceStore(vault_dir=store.vault_dir)
     cli_pairing_mgr = PairingManager(device_store=cli_store, default_ttl_seconds=300)
-    cli_challenge = cli_pairing_mgr.create_pairing_challenge(tailscale_endpoint="100.73.194.76:8443", ttl_seconds=300)
+    cli_challenge = cli_pairing_mgr.create_pairing_challenge(tailscale_endpoint="100.64.0.10:8443", ttl_seconds=300)
 
     # Identidad del teléfono que escanea el QR
     phone_priv, phone_pub = generate_ed25519_keypair()
@@ -223,7 +223,7 @@ def test_http_pair_multi_process_flow(server_environment):
         "pairing_token": cli_challenge.pairing_token,
         "client_public_key_hex": phone_pub_bytes.hex(),
         "client_device_id": phone_device_id,
-        "label": "OnePlus 12 de Marco"
+        "label": "Demo Phone"
     }
     response = client.post("/pair", json=req)
     assert response.status_code == 200

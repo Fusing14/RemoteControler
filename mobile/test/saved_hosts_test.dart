@@ -44,7 +44,7 @@ void main() {
           'custom_name': 'PC Oficina',
           'endpoint': '100.64.5.10:8443',
           'device_id': 'pc-legacy',
-          'mac_address': '30:56:0F:23:15:2C',
+          'mac_address': '02:00:00:00:00:01',
           'broadcast_ip': '192.168.1.255',
           'last_connected_at': 1700000100,
         }
