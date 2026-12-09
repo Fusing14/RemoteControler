@@ -36,7 +36,7 @@ from host.core.crypto.signer import (
     sign_canonical,
 )
 from host.core.discovery.app_scanner import launch_system_app
-from host.core.security.anti_replay import AntiReplayValidator
+from host.core.security.anti_replay import AntiReplayValidator, NonceCapacityError
 from host.core.security.path_security import (
     enforce_restrictive_acls,
     quote_executable_path,
@@ -241,9 +241,11 @@ def test_cwe294_anti_replay_session_hmac_and_bounded_cache():
     assert validator.verify_session_hmac(secret, tampered_bytes, mac) is False
 
     # Llenar caché por encima de max_cache_size y verificar que sigue acotada
-    for i in range(120):
+    for i in range(100):
         validator.validate(now, f"nonce_flood_{i:04d}_xxxx")
-    assert validator.active_nonces_count <= 100
+    with pytest.raises(NonceCapacityError):
+        validator.validate(now, "extra")
+    assert validator.active_nonces_count == 100
 
 
 def test_cwe307_exponential_backoff_and_qr_token_rotation(tmp_path: Path):

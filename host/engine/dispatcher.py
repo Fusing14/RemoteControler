@@ -46,7 +46,7 @@ from host.engine.contracts.commands import (
 import socket
 from host.engine.contracts.envelope import SignedEnvelope
 from host.core.storage.device_store import TrustedDeviceStore
-from host.core.security.anti_replay import AntiReplayValidator
+from host.core.security.anti_replay import AntiReplayValidator, NonceCapacityError
 from host.core.crypto.verifier import verify_canonical_signature
 from host.core.crypto.exceptions import (
     InvalidSignatureError,
@@ -176,9 +176,8 @@ class CommandDispatcher:
 
         public_key = self.device_store.get_device_public_key_object(envelope.device_id)
 
-        # Paso 2: Frescura temporal y comprobación previa de replay
+        # Paso 2: Comprobación preliminar de frescura temporal
         self.anti_replay.validate_timestamp(envelope.timestamp_utc)
-        self.anti_replay.check_nonce(envelope.nonce)
 
         # Paso 3: Verificación criptográfica de firma digital Ed25519
         verify_canonical_signature(
@@ -188,7 +187,7 @@ class CommandDispatcher:
         )
 
         # Confirmar el nonce en la caché una vez validada la firma criptográfica
-        self.anti_replay.commit_nonce(envelope.nonce)
+        self.anti_replay.validate(envelope.timestamp_utc, envelope.nonce)
 
         # Paso 4: Validación estricta del contrato del payload
         try:
@@ -507,6 +506,13 @@ class CommandDispatcher:
                 command_id=envelope.command_id.value if envelope else None,
                 message="Petición caducada o fuera de sincronía horaria.",
                 error_code="CLOCK_SKEW"
+            )
+        except NonceCapacityError:
+            return ExecutionResult(
+                status=ExecutionStatus.REJECTED,
+                command_id=envelope.command_id.value,
+                message="Capacidad temporalmente agotada.",
+                error_code="RATE_LIMITED",
             )
         except ReplayAttackDetectedError:
             return ExecutionResult(

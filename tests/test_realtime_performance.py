@@ -16,6 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
 from starlette.testclient import TestClient
 
 from host.core.audit.logger import AuditLogger
@@ -25,7 +26,7 @@ from host.core.crypto.signer import (
     public_key_to_raw_bytes,
     sign_canonical,
 )
-from host.core.security.anti_replay import AntiReplayValidator
+from host.core.security.anti_replay import AntiReplayValidator, NonceCapacityError
 from host.core.security.rate_limiter import RateLimiter
 from host.core.storage.device_store import TrustedDeviceStore
 from host.core.storage.pairing import PairingManager
@@ -233,10 +234,12 @@ class TestAntiReplayO1Performance:
             max_cache_size=200,
         )
         base_t = 1_700_000_000.0
-        for i in range(350):
+        for i in range(200):
             validator.record_and_verify_nonce(f"n_{i}", current_time=base_t + i * 0.01)
 
-        assert validator.active_nonces_count <= 200
+        with pytest.raises(NonceCapacityError):
+            validator.record_and_verify_nonce("extra", current_time=base_t + 2)
+        assert validator.active_nonces_count == 200
         # Avanzar el tiempo más allá del TTL -> todos los antiguos deben purgarse en O(1) amortizado
         validator.record_and_verify_nonce("fresh_nonce", current_time=base_t + 120.0)
         assert validator.active_nonces_count == 1

@@ -104,7 +104,7 @@ Reglas RFC 8785 aplicadas:
        | 5. Firma bytes con Ed25519 Private Key                     |
        | 6. Construye SignedEnvelope                                |
        |                                                            |
-       | -------- POST /api/v1/command (SignedEnvelope) --------->  |
+       | -------- WSS /ws/control (SignedEnvelope) --------->  |
        |                                                            |
        |                                 7. Validación de Estructura Pydantic
        |                                 8. Verificación de Device Pinning:
@@ -113,17 +113,15 @@ Reglas RFC 8785 aplicadas:
        |                                 9. Verificación de Ventana Temporal:
        |                                    |T_host - T_msg| <= 30s
        |                                    NO -> 400 Bad Request (Clock Skew)
-       |                                10. Verificación Anti-Replay:
-       |                                    ¿`nonce` ya existe en Cache?
-       |                                    SÍ -> 409 Conflict (Replay Ban)
-       |                                    NO -> Almacenar `nonce` con TTL 60s
-       |                                11. Canonicalizar según RFC 8785
-       |                                12. Verificar firma Ed25519 con PubKey
-       |                                    INVÁLIDA -> 401 Unauthorized (Ban)
+       |                                10. Canonicalizar y verificar Ed25519
+       |                                11. Bajo un lock: revalidar el tiempo y consumir nonce
+       |                                    Repetido → REPLAY_DETECTED
+       |                                    Caché llena → RATE_LIMITED
+       |                                12. Validar contrato del payload
        |                                13. Despachar a Native Win32 Handler
        |                                14. Registrar en Audit Log Inmutable
        |                                                            |
-       | <------- 200 OK {"status": "SUCCESS", ...} --------------- |
+       | <------- {"status": "SUCCESS", ...} --------------- |
 ```
 
 ---
