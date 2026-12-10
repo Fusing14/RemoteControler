@@ -507,53 +507,6 @@ class TestDiscordIpcFramingOAuthEventsAndActions:
             discord_rpc._fallback_deafened = False
 
 
-class TestDiscordGuiModal:
-    """Verifica que el diálogo modal de Discord RPC en host/ui/gui.py renderiza todos sus controles."""
-
-    def test_discord_rpc_dialog_renders_all_fields_and_buttons(self):
-        import tkinter as tk
-        from host.ui import gui
-
-        try:
-            root = tk.Tk()
-        except tk.TclError:
-            pytest.skip("Tkinter display no disponible en este entorno headless.")
-
-        root.withdraw()
-        try:
-            with patch.object(gui.HostDashboardApp, "_start_server", return_value=None), \
-                 patch.object(gui.HostDashboardApp, "_update_discord_status_label", return_value=None), \
-                 patch.object(gui, "get_discord_rpc_credentials", return_value=None), \
-                 patch.object(gui, "has_discord_rpc_credentials", return_value=False):
-                app = gui.HostDashboardApp(root, minimized=False, dev_mode=True)
-                root.update_idletasks()
-                assert app.btn_update.master.winfo_reqwidth() <= 720
-
-                dlg = app._show_discord_rpc_dialog()
-                assert dlg is not None
-                dlg.update_idletasks()
-
-                entries = []
-                buttons = []
-
-                def _walk(widget):
-                    for child in widget.winfo_children():
-                        if isinstance(child, tk.Entry):
-                            entries.append((child.get(), child.cget("show")))
-                        elif isinstance(child, tk.Button):
-                            buttons.append(child.cget("text"))
-                        _walk(child)
-
-                _walk(dlg)
-                assert len(entries) == 4
-                assert entries[1][1] == "*"
-                assert entries[2][0] == discord_rpc.DISCORD_DEFAULT_REDIRECT_URI
-                assert entries[3][0] == discord_rpc.DEFAULT_STREAM_HOTKEY
-                for required_btn in ("Ver", "Guardar", "Autorizar con Discord", "Eliminar credenciales", "Cerrar"):
-                    assert required_btn in buttons
-                dlg.destroy()
-        finally:
-            root.destroy()
 
 
 class TestDiscordScreenShareAndStreamConfig:

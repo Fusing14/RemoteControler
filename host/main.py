@@ -1,5 +1,5 @@
 """
-Punto de entrada principal (Panel Web Local + System Tray, CLI Daemon y GUI Legacy) de RemoteControler Host.
+Punto de entrada principal (Panel Web Local + System Tray, CLI Daemon) de RemoteControler Host.
 Manejo de subcomandos: 'web' (por defecto), 'gui', 'run', 'pair', 'verify-audit'.
 """
 
@@ -38,7 +38,6 @@ from host.transport.network_utils import (
     resolve_startup_port_with_recovery,
 )
 from host.transport.server import create_app
-from host.ui.gui import launch_gui
 from host.ui.tray import launch_web_tray
 from host.ui.web_panel import DEFAULT_WEB_PANEL_PORT
 
@@ -249,11 +248,8 @@ def main():
     parser = argparse.ArgumentParser(
         description="RemoteControler Host - Sistema de Control Remoto Zero-Trust para Windows"
     )
-    parser.add_argument(
-        "--legacy-gui",
-        action="store_true",
-        help="Abre la interfaz clásica de escritorio en Tkinter en lugar del Panel Web Local",
-    )
+    if "--legacy-gui" in sys.argv[1:]:
+        parser.error("La interfaz clásica se ha retirado. Abre el panel local con el subcomando web.")
     parser.add_argument(
         "--minimized",
         action="store_true",
@@ -283,11 +279,10 @@ def main():
         help=f"Puerto preferido del Panel Web Local (default: {DEFAULT_WEB_PANEL_PORT})",
     )
 
-    # Subcomando gui (por defecto abre Panel Web + Tray; --legacy-gui abre Tkinter)
-    p_gui = subparsers.add_parser("gui", help="Inicia la interfaz gráfica (Panel Web + Tray, o Tkinter con --legacy-gui)")
+    # Alias de arranque utilizado por accesos directos existentes.
+    p_gui = subparsers.add_parser("gui", help="Inicia la interfaz gráfica (Panel Web + Tray)")
     p_gui.add_argument("--minimized", action="store_true", help="Inicia minimizado en bandeja / segundo plano")
     p_gui.add_argument("--dev", action="store_true", help="Habilita modo desarrollo local (127.0.0.1)")
-    p_gui.add_argument("--legacy-gui", action="store_true", help="Usa la interfaz clásica en Tkinter")
     p_gui.add_argument(
         "--web-port",
         type=int,
@@ -318,12 +313,8 @@ def main():
     if args.command in (None, "web", "gui"):
         minimized = getattr(args, "minimized", False)
         dev = getattr(args, "dev", False)
-        use_legacy = getattr(args, "legacy_gui", False)
         web_port = getattr(args, "web_port", DEFAULT_WEB_PANEL_PORT)
-        if use_legacy:
-            launch_gui(minimized=minimized, dev_mode=dev)
-        else:
-            launch_web_tray(minimized=minimized, dev_mode=dev, web_port=web_port)
+        launch_web_tray(minimized=minimized, dev_mode=dev, web_port=web_port)
     elif args.command == "run":
         cmd_run(args)
     elif args.command == "pair":

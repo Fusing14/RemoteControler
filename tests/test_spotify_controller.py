@@ -1,7 +1,7 @@
 """
 Pruebas unitarias y de seguridad Zero-Trust para el controlador de Spotify
 (`SPOTIFY_STATUS`, `SPOTIFY_ACTION`, OAuth2+DPAPI, cola, caché de letras LRCLIB,
-fallback multimedia Win32 y modal Tkinter en `host/ui/gui.py`).
+fallback multimedia Win32).
 """
 
 import gzip
@@ -666,58 +666,3 @@ class TestSpotifyDispatcherIntegration:
             resp_seek = dispatcher.dispatch_safe(env_seek)
             assert resp_seek.status == ExecutionStatus.SUCCESS
             assert resp_seek.data["position_ms"] == 15000
-
-
-class TestSpotifyGuiModal:
-    """Verifica el renderizado real en Tkinter del modal 'Configurar Spotify' en host/ui/gui.py."""
-
-    def test_spotify_dialog_renders_all_fields_and_buttons(self):
-        import tkinter as tk
-        from host.ui import gui
-
-        try:
-            root = tk.Tk()
-        except tk.TclError:
-            pytest.skip("Tkinter display no disponible en este entorno headless.")
-
-        root.withdraw()
-        try:
-            with patch.object(gui.HostDashboardApp, "_start_server", return_value=None), \
-                 patch.object(gui.HostDashboardApp, "_update_discord_status_label", return_value=None), \
-                 patch.object(gui.HostDashboardApp, "_update_spotify_status_label", return_value=None), \
-                 patch.object(gui, "get_spotify_credentials", return_value=None), \
-                 patch.object(gui, "has_spotify_credentials", return_value=False):
-                app = gui.HostDashboardApp(root, minimized=False, dev_mode=True)
-                root.update_idletasks()
-                assert hasattr(app, "lbl_spotify_status")
-
-                dlg = app._show_spotify_dialog()
-                assert dlg is not None
-                dlg.update_idletasks()
-
-                entries = []
-                buttons = []
-
-                def _walk(widget):
-                    for child in widget.winfo_children():
-                        if isinstance(child, tk.Entry):
-                            entries.append((child.get(), child.cget("show")))
-                        elif isinstance(child, tk.Button):
-                            buttons.append(child.cget("text"))
-                        _walk(child)
-
-                _walk(dlg)
-                assert len(entries) == 3
-                assert entries[1][1] == "*"
-                assert entries[2][0] == spotify_controller.SPOTIFY_DEFAULT_REDIRECT_URI
-                for required_btn in (
-                    "Ver",
-                    "Guardar",
-                    "Autorizar con Spotify",
-                    "Eliminar credenciales",
-                    "Cerrar",
-                ):
-                    assert required_btn in buttons
-                dlg.destroy()
-        finally:
-            root.destroy()
