@@ -95,8 +95,33 @@ Base `9c822cb`. Cada fila cuenta una operación o familia de gestos del componen
 | AND-089 | Ver CPU RAM y GPU | SystemMonitorScreen | sesión | Herramientas → Monitor | Recorrido de aceptación con fixture y dispositivo | Inventariada |
 | AND-090 | Pausar o reanudar lectura | SystemMonitorScreen | sesión | Herramientas → Monitor | Recorrido de aceptación con fixture y dispositivo | Inventariada |
 | AND-091 | Refrescar | SystemMonitorScreen | sesión | Herramientas → Monitor | Recorrido de aceptación con fixture y dispositivo | Inventariada |
-| AND-092 | Preferencias de métricas | SystemMonitorScreen | sesión | Herramientas → Monitor | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-092 | Consultar métricas de red y abrir procesos | SystemMonitorScreen | sesión | Herramientas → Monitor | Recorrido de aceptación con fixture y dispositivo | Inventariada |
 | AND-093 | Volumen maestro | AudioMixerScreen | sesiones de audio | Herramientas → Mezclador | Recorrido de aceptación con fixture y dispositivo | Inventariada |
 | AND-094 | Volumen por aplicación | AudioMixerScreen | sesiones de audio | Herramientas → Mezclador | Recorrido de aceptación con fixture y dispositivo | Inventariada |
 | AND-095 | Silenciar o activar audio | AudioMixerScreen | sesiones de audio | Herramientas → Mezclador | Recorrido de aceptación con fixture y dispositivo | Inventariada |
 | AND-096 | Refrescar sesiones | AudioMixerScreen | sesiones de audio | Herramientas → Mezclador | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-097 | Fijar y desfijar | Aplicaciones y favoritos | Herramienta abierta | Aplicaciones y favoritos | Recorrido de aceptación | Inventariada |
+| AND-098 | Seleccionar varios favoritos | Aplicaciones y favoritos | Herramienta abierta | Aplicaciones y favoritos | Recorrido de aceptación | Inventariada |
+| AND-099 | Cancelar selección | Aplicaciones y favoritos | Herramienta abierta | Aplicaciones y favoritos | Recorrido de aceptación | Inventariada |
+| AND-100 | Reordenar mediante arrastre | Aplicaciones y favoritos | Herramienta abierta | Aplicaciones y favoritos | Recorrido de aceptación | Inventariada |
+| AND-101 | Eliminar selección | Aplicaciones y favoritos | Herramienta abierta | Aplicaciones y favoritos | Recorrido de aceptación | Inventariada |
+| AND-102 | Abrir URL | Aplicaciones y favoritos | Herramienta abierta | Aplicaciones y favoritos | Recorrido de aceptación | Inventariada |
+| AND-103 | Mostrar procesos de fondo | Aplicaciones y favoritos | Herramienta abierta | Aplicaciones y favoritos | Recorrido de aceptación | Inventariada |
+| AND-104 | Filtrar juegos por plataforma | Aplicaciones y favoritos | Herramienta abierta | Aplicaciones y favoritos | Recorrido de aceptación | Inventariada |
+| AND-105 | Cambiar sensibilidad | Touchpad | Herramienta abierta | Touchpad | Recorrido de aceptación | Inventariada |
+| AND-106 | Cambiar cámara | Cámara | Herramienta abierta | Cámara | Recorrido de aceptación | Inventariada |
+| AND-107 | Zoom y restablecimiento | Cámara | Herramienta abierta | Cámara | Recorrido de aceptación | Inventariada |
+| AND-108 | Elegir imagen | Ajustes de fondo | Herramienta abierta | Ajustes de fondo | Recorrido de aceptación | Inventariada |
+| AND-109 | Oscurecimiento | Ajustes de fondo | Herramienta abierta | Ajustes de fondo | Recorrido de aceptación | Inventariada |
+| AND-110 | Desenfoque | Ajustes de fondo | Herramienta abierta | Ajustes de fondo | Recorrido de aceptación | Inventariada |
+| AND-111 | Restaurar fondo | Ajustes de fondo | Herramienta abierta | Ajustes de fondo | Recorrido de aceptación | Inventariada |
+| AND-112 | Activar o desactivar | Avisos | Herramienta abierta | Avisos | Recorrido de aceptación | Inventariada |
+| AND-113 | Duración estándar | Avisos | Herramienta abierta | Avisos | Recorrido de aceptación | Inventariada |
+| AND-114 | Duración en cola | Avisos | Herramienta abierta | Avisos | Recorrido de aceptación | Inventariada |
+| AND-115 | Probar notificación | Avisos | Herramienta abierta | Avisos | Recorrido de aceptación | Inventariada |
+| AND-116 | Calidad | Discord → Transmisión | Herramienta abierta | Discord → Transmisión | Recorrido de aceptación | Inventariada |
+| AND-117 | FPS | Discord → Transmisión | Herramienta abierta | Discord → Transmisión | Recorrido de aceptación | Inventariada |
+| AND-118 | Audio | Discord → Transmisión | Herramienta abierta | Discord → Transmisión | Recorrido de aceptación | Inventariada |
+| AND-119 | Supresión de ruido | Discord → Transmisión | Herramienta abierta | Discord → Transmisión | Recorrido de aceptación | Inventariada |
+| AND-120 | Cancelación de eco | Discord → Transmisión | Herramienta abierta | Discord → Transmisión | Recorrido de aceptación | Inventariada |
+| AND-121 | Silenciar micro | Discord → Transmisión | Herramienta abierta | Discord → Transmisión | Recorrido de aceptación | Inventariada |

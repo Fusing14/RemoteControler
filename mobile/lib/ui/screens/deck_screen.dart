@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import '../../crypto/key_manager.dart';
 import '../../protocol/envelope_builder.dart';
 import '../../services/microphone_session.dart';
+import '../../services/control_target.dart';
+import '../../services/favorite_apps_service.dart';
 import '../../services/flutter_updater_adapter.dart';
 import '../../services/pairing_client.dart';
 import '../../services/saved_hosts_service.dart';
@@ -68,6 +70,21 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
   int _tab = 0;
   String _hostName = '';
   int _clientGeneration = 0;
+  int _installedGeneration = -1;
+  Future<List<FavoriteApp>>? _favorites;
+  String? _favoritesHost;
+  Future<List<FavoriteApp>> _loadFavorites(String host) {
+    if (_favoritesHost != host || _favorites == null) {
+      _favoritesHost = host;
+      _favorites = FavoriteAppsService(storage: widget.pairingClient.storage)
+          .getFavorites(host);
+    }
+    return _favorites!;
+  }
+
+  bool get _ready =>
+      _controlClient?.isConnected == true &&
+      _installedGeneration == _clientGeneration;
   String get _displayHost => _hostName.isEmpty ? _currentEndpoint : _hostName;
   Object? _pendingPlay;
 
@@ -170,6 +187,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
     }
 
     setState(() {
+      _installedGeneration = generation;
       _controlClient = client;
       _connectionState = client.state;
     });
@@ -254,7 +272,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
     }
     if (_mic.phase == MicPhase.error && !await _mic.stop()) return;
     final client = _controlClient;
-    if (client == null || !client.isConnected) return;
+    if (!_ready || client == null || !client.isConnected) return;
     await _mic.start(
       valid: () =>
           _tab == 1 &&
@@ -293,16 +311,6 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _ensureClientReady() async {
-    if (_controlClient == null) {
-      final km = widget.keyManager ?? widget.pairingClient.keyManager;
-      await km.ensureInitialized();
-      if (_controlClient == null) {
-        await _initControlClient();
-      }
-    }
-  }
-
   void _showErrorSnack(Object error) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -318,46 +326,46 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
     );
   }
 
+  ControlTarget _captureTarget() => ControlTarget(
+      _currentHostId, _clientGeneration, _controlClient?.sessionIdentity);
+
+  bool _isCurrent(ControlTarget target) =>
+      mounted &&
+      _ready &&
+      target.matches(
+          _currentHostId, _clientGeneration, _controlClient?.sessionIdentity);
+
   Future<void> _sendCommand(
       String commandId, Map<String, dynamic> payload) async {
-    await _ensureClientReady();
+    final client = _controlClient;
+    if (client == null || !_ready) {
+      _showErrorSnack('Se necesita una conexión activa.');
+      return;
+    }
+    final target = _captureTarget();
+    bool valid() => _isCurrent(target);
     try {
-      final res = await _controlClient!.sendCommand(
-        commandId: commandId,
-        payload: payload,
-      );
-      if (res['status'] != 'SUCCESS') {
-        throw Exception(res['message'] ?? 'Comando rechazado por el Host.');
-      }
-    } catch (e) {
-      _showErrorSnack(e);
-      rethrow;
+      final result = await client.sendCommand(
+          commandId: commandId, payload: payload, sessionValid: valid);
+      if (valid() && result['status'] != 'SUCCESS')
+        _showErrorSnack('El Host rechazó la operación.');
+    } catch (_) {
+      if (valid()) _showErrorSnack('No se pudo confirmar la operación.');
     }
   }
 
-  Future<void> _mediaPrevious() async {
-    await _ensureClientReady();
-    try {
-      await _controlClient!.mediaPrevious();
-    } catch (e) {
-      _showErrorSnack(e);
-      rethrow;
-    }
-  }
+  Future<void> _mediaPrevious() => _sendCommand('MEDIA_PREVIOUS', {});
 
   Future<void> _mediaPlayPause() async {
     final client = _controlClient;
-    if (client == null || !client.isConnected) {
+    if (!_ready || client == null || !client.isConnected) {
       _showErrorSnack('Se necesita una conexión activa.');
       return;
     }
     final session = client.sessionIdentity;
     if (_pendingPlay == session) return;
-    bool valid() =>
-        mounted &&
-        client == _controlClient &&
-        client.sessionIdentity == session &&
-        client.isConnected;
+    final target = _captureTarget();
+    bool valid() => _isCurrent(target);
     setState(() => _pendingPlay = session);
     try {
       final result = await client.sendCommand(
@@ -379,21 +387,13 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
 
   Future<void> _openPower() async {
     final client = _controlClient;
-    if (client == null || !client.isConnected) {
+    if (!_ready || client == null || !client.isConnected) {
       _showErrorSnack('Conecta el PC para usar Energía.');
       return;
     }
-    final session = client.sessionIdentity;
-    final id = _currentHostId;
+    final target = _captureTarget();
     final name = _displayHost;
-    final generation = _clientGeneration;
-    bool valid() =>
-        mounted &&
-        id == _currentHostId &&
-        generation == _clientGeneration &&
-        client == _controlClient &&
-        session == client.sessionIdentity &&
-        client.isConnected;
+    bool valid() => _isCurrent(target);
     final action = await showModalBottomSheet<PowerChoice>(
         context: context, builder: (_) => PowerSheet(host: name));
     if (action == null || !valid()) return;
@@ -427,15 +427,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _mediaNext() async {
-    await _ensureClientReady();
-    try {
-      await _controlClient!.mediaNext();
-    } catch (e) {
-      _showErrorSnack(e);
-      rethrow;
-    }
-  }
+  Future<void> _mediaNext() => _sendCommand('MEDIA_NEXT', {});
 
   Future<void> _fetchHostInfo() async {
     final client = _controlClient;
@@ -596,11 +588,11 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
   void _pushIfReady(Widget Function(RemoteControlClient client) builder) async {
     if (!await _mic.stop() || !mounted) return;
     final client = _controlClient;
-    if (client == null) {
+    if (client == null || _installedGeneration != _clientGeneration) {
       _showErrorSnack('Conexión no disponible.');
       return;
     }
-    Navigator.of(context).push(
+    await Navigator.of(context).push(
       AppPageRoute(
           builder: (routeContext) => Scaffold(
                 body: SafeArea(
@@ -622,6 +614,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                 ])),
               )),
     );
+    if (mounted) setState(() => _favorites = null);
   }
 
   @override
@@ -775,6 +768,24 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                                   CameraViewerScreen(controlClient: client),
                             ),
                             onToggleMic: _toggleMic,
+                          ),
+                        if (_tab == 0)
+                          FutureBuilder<List<FavoriteApp>>(
+                            key: ValueKey(activeHostId),
+                            future: _loadFavorites(activeHostId),
+                            builder: (_, state) =>
+                                Wrap(spacing: 8, runSpacing: 8, children: [
+                              for (final fav
+                                  in state.data ?? const <FavoriteApp>[])
+                                ActionChip(
+                                    label: Text(fav.name),
+                                    avatar: Icon(
+                                        fav.isWeb ? Icons.public : Icons.apps),
+                                    onPressed: _ready
+                                        ? () => _sendCommand(fav.commandId,
+                                            fav.toLaunchPayload())
+                                        : null),
+                            ]),
                           ),
                         if (_tab == 0)
                           ListTile(

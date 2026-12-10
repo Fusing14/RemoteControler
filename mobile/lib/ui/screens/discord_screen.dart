@@ -103,7 +103,8 @@ class _DiscordScreenState extends State<DiscordScreen>
           _isLoading = false;
           _errorMessage = null;
           _selectedTargetPid = validWin?.pid;
-          if (!snap.discordRunning || (snap.rpcConnected && !snap.inVoiceChannel)) {
+          if (!snap.discordRunning ||
+              (snap.rpcConnected && !snap.inVoiceChannel)) {
             _isStreamActiveLocal = false;
           }
         });
@@ -306,7 +307,8 @@ class _DiscordScreenState extends State<DiscordScreen>
     return succeeded;
   }
 
-  void _showBriefSnack(String message, {Color backgroundColor = const Color(0xFF1E2436)}) {
+  void _showBriefSnack(String message,
+      {Color backgroundColor = const Color(0xFF1E2436)}) {
     if (!mounted || message.trim().isEmpty) return;
     final messenger = ScaffoldMessenger.of(context);
     messenger.hideCurrentSnackBar();
@@ -357,8 +359,7 @@ class _DiscordScreenState extends State<DiscordScreen>
       final data = res['data'] is Map<String, dynamic>
           ? res['data'] as Map<String, dynamic>
           : (res['data'] is Map
-              ? (res['data'] as Map)
-                  .map((k, v) => MapEntry(k.toString(), v))
+              ? (res['data'] as Map).map((k, v) => MapEntry(k.toString(), v))
               : const <String, dynamic>{});
 
       if (status == 'SUCCESS') {
@@ -387,9 +388,8 @@ class _DiscordScreenState extends State<DiscordScreen>
         if (hostMsg != null && hostMsg.isNotEmpty) {
           _showBriefSnack(
             hostMsg,
-            backgroundColor: actionOk
-                ? const Color(0xFF1E2436)
-                : const Color(0xFFB45309),
+            backgroundColor:
+                actionOk ? const Color(0xFF1E2436) : const Color(0xFFB45309),
           );
         } else if (action == 'toggle_stream' && actionOk) {
           final targetLabel = (windowTitle != null && windowTitle.isNotEmpty)
@@ -672,7 +672,11 @@ class _DiscordScreenState extends State<DiscordScreen>
                 ],
                 _buildChannelAndParticipantsCard(snap),
                 const SizedBox(height: 12),
-                _buildScreenShareCard(snap),
+                ExpansionTile(
+                    title: const Text('Compartir pantalla'),
+                    children: [
+                      _buildScreenShareCard(snap),
+                    ]),
               ],
             ),
           ),
@@ -1118,8 +1122,7 @@ class _DiscordScreenState extends State<DiscordScreen>
     bool compact = false,
   }) {
     final cfg = s.streamConfig;
-    final uniqueWindows =
-        DiscordStreamWindow.deduplicateByPid(s.streamWindows);
+    final uniqueWindows = DiscordStreamWindow.deduplicateByPid(s.streamWindows);
     final selectedWindow = DiscordStreamWindow.resolveValidSelection(
       uniqueWindows,
       _selectedTargetPid,
