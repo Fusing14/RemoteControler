@@ -3,6 +3,8 @@
 
   const state = {
     activeTab: "status",
+    qrGeneration: 0,
+    qrOpener: null,
     qrExpiresAt: null,
     qrTimerId: null,
     statusTimerId: null,
@@ -452,6 +454,8 @@
   }
 
   async function generateQr() {
+    const generation = ++state.qrGeneration;
+    $("btnRegenerateQr").disabled = true;
     stopQrCountdown();
     $("qrLoading").textContent = "Generando desafío firmado...";
     $("qrLoading").classList.remove("hidden");
@@ -465,6 +469,7 @@
         method: "POST",
         body: JSON.stringify({ ttl_seconds: 300 }),
       });
+      if (generation !== state.qrGeneration) return;
       $("qrImage").src = `data:image/png;base64,${data.qr_png_base64}`;
       $("qrImage").classList.remove("hidden");
       $("qrLoading").classList.add("hidden");
@@ -476,19 +481,30 @@
       updateQrCountdown();
       state.qrTimerId = window.setInterval(updateQrCountdown, 1000);
     } catch (err) {
+      if (generation !== state.qrGeneration) return;
       $("qrLoading").textContent = err.message;
       showToast(err.message, "danger");
+    } finally {
+      if (generation === state.qrGeneration) $("btnRegenerateQr").disabled = false;
     }
   }
 
-  function openQrModal() {
+  function openQrModal(event) {
+    state.qrOpener = event.currentTarget;
+    document.querySelector(".app-shell").inert = true;
     $("qrModal").classList.remove("hidden");
+    $("btnCloseQr").focus();
     generateQr();
   }
 
   function closeQrModal() {
     stopQrCountdown();
+    ++state.qrGeneration;
     $("qrModal").classList.add("hidden");
+    $("qrImage").removeAttribute("src");
+    document.querySelector(".app-shell").inert = false;
+    const opener = state.qrOpener;
+    (opener?.getClientRects().length ? opener : document.querySelector(".nav-btn.active")).focus();
   }
 
   // ==========================================
@@ -893,6 +909,15 @@
       }
     });
     document.addEventListener("keydown", (evt) => {
+      if (evt.key === "Tab" && !$("qrModal").classList.contains("hidden")) {
+        const first = $("btnCloseQr");
+        const last = $("btnDoneQr");
+        if ((evt.shiftKey && document.activeElement === first) ||
+            (!evt.shiftKey && document.activeElement === last)) {
+          evt.preventDefault();
+          (evt.shiftKey ? last : first).focus();
+        }
+      }
       if (evt.key === "Escape" && !$("qrModal").classList.contains("hidden")) {
         closeQrModal();
       }
