@@ -114,6 +114,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
     _currentEndpoint = widget.hostEndpoint;
     _currentHostId = widget.hostEndpoint;
     WidgetsBinding.instance.addObserver(this);
+    StandbyController.notifier.addListener(_standbyChanged);
     _savedHostsService.ensureInitialized().then((_) async {
       final active = await _savedHostsService.getActiveHost();
       if (active != null && mounted && active.endpoint == _currentEndpoint) {
@@ -260,11 +261,17 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
     _updateTimer?.cancel();
     _disposing = true;
     unawaited(_mic.stop());
+    StandbyController.notifier.removeListener(_standbyChanged);
     WidgetsBinding.instance.removeObserver(this);
     _stateSubscription?.cancel();
     PcNotificationHub.detachClient(_controlClient);
     _controlClient?.dispose();
     super.dispose();
+  }
+
+  void _standbyChanged() {
+    if (StandbyController.notifier.value.isStandbyActive)
+      unawaited(_mic.stop());
   }
 
   Future<void> _toggleMic() async {
@@ -279,6 +286,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
     await _mic.start(
       valid: () =>
           _tab == 1 &&
+          !StandbyController.notifier.value.isStandbyActive &&
           mounted &&
           !_disposing &&
           _isCurrent(target) &&
