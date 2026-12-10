@@ -192,3 +192,5 @@ flutter test
 > **Uso responsable:** SecureDeck otorga control remoto directo sobre tu PC personal. Utilízalo exclusivamente en equipos propios dentro de tu red privada autenticada y no compartas nunca credenciales OAuth, archivos de bóveda locales (`%APPDATA%\RemoteControler\`) ni códigos QR de emparejamiento.
 
 El desbloqueo de Windows se realiza localmente. Actualiza el host para retirar la capacidad de los clientes anteriores.
+
+Los accesos directos anteriores con `--legacy-gui` deben usar `web`. El alias `gui` abre el panel local con bandeja.
