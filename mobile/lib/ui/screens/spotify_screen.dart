@@ -484,8 +484,8 @@ class _SpotifyScreenState extends State<SpotifyScreen>
                     ),
                   ),
                 IconButton(
-                  icon: const Icon(Icons.refresh_rounded,
-                      color: Colors.white70),
+                  icon:
+                      const Icon(Icons.refresh_rounded, color: Colors.white70),
                   tooltip: 'Actualizar Spotify',
                   onPressed: () => _fetchStatus(force: true),
                 ),
@@ -735,9 +735,8 @@ class _SpotifyScreenState extends State<SpotifyScreen>
     required bool isLandscape,
     required double availableHeight,
   }) {
-    final artSize = isLandscape
-        ? (availableHeight * 0.34).clamp(72.0, 132.0)
-        : 188.0;
+    final artSize =
+        isLandscape ? (availableHeight * 0.34).clamp(72.0, 132.0) : 188.0;
     final canFullApi = s.connected;
     final durationMs = s.durationMs > 0 ? s.durationMs : 1;
     final progressMs = _effectiveProgressMs.clamp(0, durationMs);
@@ -769,7 +768,8 @@ class _SpotifyScreenState extends State<SpotifyScreen>
           )
         else ...[
           Center(
-            child: _buildAlbumArt(s.albumArtUrl, size: artSize, keyId: trackKey),
+            child:
+                _buildAlbumArt(s.albumArtUrl, size: artSize, keyId: trackKey),
           ),
           const SizedBox(height: 14),
           Row(
@@ -844,7 +844,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
                     });
                   }
                 : null,
-                  onChangeEnd: (canFullApi && s.hasActiveTrack && s.durationMs > 0)
+            onChangeEnd: (canFullApi && s.hasActiveTrack && s.durationMs > 0)
                 ? (v) {
                     final targetMs = v.round().clamp(0, s.durationMs);
                     setState(() {
@@ -1032,14 +1032,10 @@ class _SpotifyScreenState extends State<SpotifyScreen>
         color: _cardSurface.withOpacity(0.92),
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: s.isPlaying
-              ? _spotifyGreen.withOpacity(0.4)
-              : _cardBorder,
+          color: s.isPlaying ? _spotifyGreen.withOpacity(0.4) : _cardBorder,
         ),
       ),
-      child: isLandscape
-          ? SingleChildScrollView(child: content)
-          : content,
+      child: isLandscape ? SingleChildScrollView(child: content) : content,
     );
   }
 
@@ -1112,7 +1108,9 @@ class _SpotifyScreenState extends State<SpotifyScreen>
   }) {
     final title = s.hasActiveTrack
         ? (s.title ?? 'Reproduciendo en Spotify')
-        : (s.connected ? 'Sin reproducción activa' : 'Control Multimedia Básico');
+        : (s.connected
+            ? 'Sin reproducción activa'
+            : 'Control Multimedia Básico');
     final artist = s.hasActiveTrack
         ? (s.artist ?? 'Artista desconocido')
         : (s.connected
@@ -1321,9 +1319,8 @@ class _SpotifyScreenState extends State<SpotifyScreen>
   }) {
     final lyrics = s.lyrics;
     _ensureLyricKeys(s);
-    final activeIdx = lyrics.synced
-        ? lyrics.activeLineIndex(_effectiveProgressMs)
-        : -1;
+    final activeIdx =
+        lyrics.synced ? lyrics.activeLineIndex(_effectiveProgressMs) : -1;
 
     return Container(
       padding: EdgeInsets.all(compact ? 10 : 14),
@@ -1337,8 +1334,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
         children: [
           Row(
             children: [
-              const Icon(Icons.lyrics_rounded,
-                  color: _spotifyGreen, size: 17),
+              const Icon(Icons.lyrics_rounded, color: _spotifyGreen, size: 17),
               const SizedBox(width: 7),
               const Text(
                 'LETRA',
@@ -1463,8 +1459,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
       ),
       child: Row(
         children: [
-          const Icon(Icons.lyrics_outlined,
-              color: Color(0xFF64748B), size: 16),
+          const Icon(Icons.lyrics_outlined, color: Color(0xFF64748B), size: 16),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -1579,6 +1574,52 @@ class _SpotifyScreenState extends State<SpotifyScreen>
     );
   }
 
+  int? _pendingQueueIndex;
+
+  Future<void> _playQueueTrack(SpotifyQueueItem item, int index) async {
+    final uri = item.playUri;
+    final client = widget.controlClient;
+    if (uri == null || _isSendingAction || !client.isConnected) return;
+    final session = client.sessionIdentity;
+    bool valid() =>
+        mounted &&
+        client == widget.controlClient &&
+        client.isConnected &&
+        session == client.sessionIdentity &&
+        ModalRoute.of(context)?.isCurrent == true &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    if (!valid()) return;
+    ++_stateEpoch;
+    setState(() {
+      _pendingQueueIndex = index;
+      _isSendingAction = true;
+    });
+    try {
+      final reply = await client.sendCommand(
+          commandId: 'SPOTIFY_ACTION',
+          payload: {'action': 'play_queue_track', 'track_uri': uri},
+          sessionValid: valid,
+          timeout: const Duration(seconds: 9));
+      if (!valid()) return;
+      if (reply['status'] != 'SUCCESS') {
+        setState(() => _errorMessage =
+            reply['message']?.toString() ?? 'Reproducción rechazada.');
+      } else {
+        await _fetchStatus(force: true);
+      }
+    } catch (_) {
+      if (valid())
+        setState(
+            () => _errorMessage = 'Resultado desconocido. Actualiza Spotify.');
+    } finally {
+      if (mounted)
+        setState(() {
+          _pendingQueueIndex = null;
+          _isSendingAction = false;
+        });
+    }
+  }
+
   Widget _buildQueueItemRow(SpotifyQueueItem item, int index) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
@@ -1656,6 +1697,19 @@ class _SpotifyScreenState extends State<SpotifyScreen>
               ),
             ),
           ],
+          IconButton(
+            tooltip: item.playUri == null
+                ? 'Pista no reproducible'
+                : 'Reproducir ${item.title} de ${item.artist}',
+            icon: Icon(_pendingQueueIndex == index
+                ? Icons.hourglass_top
+                : Icons.play_arrow),
+            onPressed: item.playUri == null ||
+                    _isSendingAction ||
+                    !widget.controlClient.isConnected
+                ? null
+                : () => _playQueueTrack(item, index),
+          ),
         ],
       ),
     );

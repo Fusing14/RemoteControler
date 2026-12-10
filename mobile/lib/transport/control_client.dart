@@ -104,6 +104,7 @@ class RemoteControlClient {
   Stream<PcNotificationEvent> get notificationStream =>
       _notificationController.stream;
   DeckConnectionState get state => _state;
+  Object? get sessionIdentity => _channel;
   bool get isConnected => _state == DeckConnectionState.connected;
   int get lastLatencyMs => _lastLatencyMs;
   String? get lastConnectionError => _lastConnectionError;
@@ -545,8 +546,10 @@ class RemoteControlClient {
   Future<Map<String, dynamic>> sendCommand({
     required String commandId,
     required Map<String, dynamic> payload,
+    bool Function()? sessionValid,
     Duration timeout = const Duration(seconds: 5),
   }) async {
+    final originalChannel = _channel;
     if (_state != DeckConnectionState.connected || _channel == null) {
       throw const NetworkConnectionException(
           'No hay conexión activa con el Host.');
@@ -557,6 +560,11 @@ class RemoteControlClient {
       payload: payload,
     );
 
+    if (!identical(originalChannel, _channel) ||
+        sessionValid?.call() == false) {
+      throw const NetworkConnectionException(
+          'La sesión de control ha cambiado.');
+    }
     final completer = Completer<Map<String, dynamic>>();
     _pendingCommandCompleters.putIfAbsent(commandId, () => []).add(completer);
     _fifoPendingCompleters.add(completer);
@@ -819,7 +827,8 @@ class RemoteControlClient {
     if (_isDisposed ||
         _state != DeckConnectionState.connected ||
         _channel == null) {
-      if (sessionValid != null) throw const NetworkConnectionException('Sesión de audio cerrada.');
+      if (sessionValid != null)
+        throw const NetworkConnectionException('Sesión de audio cerrada.');
       return;
     }
     if (dropIfInFlight && _streamPacketsInFlight.contains(commandId)) {
@@ -836,10 +845,12 @@ class RemoteControlClient {
       if (_isDisposed ||
           _state != DeckConnectionState.connected ||
           channel == null) {
-        if (sessionValid != null) throw const NetworkConnectionException('Sesión de audio cerrada.');
+        if (sessionValid != null)
+          throw const NetworkConnectionException('Sesión de audio cerrada.');
         return;
       }
-      if (sessionValid != null && (!identical(channel, original) || !sessionValid())) return;
+      if (sessionValid != null &&
+          (!identical(channel, original) || !sessionValid())) return;
       channel.sink.add(envelopeJson);
     } catch (_) {
       if (sessionValid != null) rethrow;
