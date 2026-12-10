@@ -813,10 +813,13 @@ class RemoteControlClient {
     required String commandId,
     required Map<String, dynamic> payload,
     bool dropIfInFlight = false,
+    bool Function()? sessionValid,
   }) async {
+    final original = _channel;
     if (_isDisposed ||
         _state != DeckConnectionState.connected ||
         _channel == null) {
+      if (sessionValid != null) throw const NetworkConnectionException('Sesión de audio cerrada.');
       return;
     }
     if (dropIfInFlight && _streamPacketsInFlight.contains(commandId)) {
@@ -833,10 +836,13 @@ class RemoteControlClient {
       if (_isDisposed ||
           _state != DeckConnectionState.connected ||
           channel == null) {
+        if (sessionValid != null) throw const NetworkConnectionException('Sesión de audio cerrada.');
         return;
       }
+      if (sessionValid != null && (!identical(channel, original) || !sessionValid())) return;
       channel.sink.add(envelopeJson);
     } catch (_) {
+      if (sessionValid != null) rethrow;
       // Ignorar caídas puntuales de paquetes de streaming sin colgar la UI ni provocar cierres en cascada
     } finally {
       _streamPacketsInFlight.remove(commandId);

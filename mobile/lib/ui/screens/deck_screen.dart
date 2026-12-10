@@ -4,7 +4,7 @@ import 'package:flutter/services.dart';
 
 import '../../crypto/key_manager.dart';
 import '../../protocol/envelope_builder.dart';
-import '../../protocol/remote_models.dart';
+import '../../services/microphone_session.dart';
 import '../../services/flutter_updater_adapter.dart';
 import '../../services/pairing_client.dart';
 import '../../services/saved_hosts_service.dart';
@@ -67,14 +67,16 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
   bool _isPlaying = true;
 
   // Estado del micrófono (Intercom de baja latencia con jitter buffer acotado)
-  bool _isMicStreaming = false;
-  int _micSampleRate = 48000;
-  StreamSubscription? _micStreamSub;
-  Timer? _micPumpTimer;
-  final AudioJitterBuffer<String> _micJitterBuffer = AudioJitterBuffer<String>(
-    maxBufferedChunks: 4,
-    maxChunkAgeMs: 140,
+  late final _mic = MicrophoneSession(
+    () => _micMethodChannel.invokeMethod<void>('stopMic'),
+    (phase, message) {
+      if (!mounted || _disposing) return;
+      setState(() {});
+      if (message != null) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    },
   );
+  bool _disposing = false;
+  bool get _isMicStreaming => _mic.phase == MicPhase.capturing;
   static const MethodChannel _micMethodChannel =
       MethodChannel('com.remotecontroler.securedeck/mic');
   static const EventChannel _micEventChannel =
@@ -103,6 +105,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
 
   Future<void> _initControlClient(
       [String? endpoint, String? explicitFingerprint]) async {
+    if (!await _mic.stop() || !mounted) return;
     final targetEndpoint = endpoint ?? _currentEndpoint;
     _currentEndpoint = targetEndpoint;
 
@@ -138,6 +141,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
 
     _stateSubscription = client.stateStream.listen((state) {
       if (mounted) {
+        if (state != DeckConnectionState.connected) unawaited(_mic.stop());
         setState(() => _connectionState = state);
         if (state == DeckConnectionState.connected) {
           _fetchHostInfo();
@@ -163,6 +167,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _openHostsManager() async {
+    if (!await _mic.stop() || !mounted) return;
     final selectedHost = await Navigator.of(context).push<SavedHost>(
       AppPageRoute(
         builder: (_) => HostsManagerScreen(
@@ -191,6 +196,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _openRepairScanner() async {
+    if (!await _mic.stop() || !mounted) return;
     await Navigator.of(context).push(
       AppPageRoute(
         builder: (_) => ScannerScreen(
@@ -215,7 +221,8 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     _updateTimer?.cancel();
-    _stopMic();
+    _disposing = true;
+    unawaited(_mic.stop());
     WidgetsBinding.instance.removeObserver(this);
     _stateSubscription?.cancel();
     PcNotificationHub.detachClient(_controlClient);
@@ -224,127 +231,33 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _toggleMic() async {
-    if (_isMicStreaming) {
-      await _stopMic();
-    } else {
-      await _startMic();
+    if (_mic.phase != MicPhase.idle && _mic.phase != MicPhase.error) {
+      await _mic.stop();
+      return;
     }
-  }
-
-  Future<void> _startMic() async {
-    try {
-      final hasPerm =
-          await _micMethodChannel.invokeMethod<bool>('hasPermission') ?? false;
-      if (!hasPerm) {
-        await _micMethodChannel.invokeMethod('requestPermission');
-        final granted =
-            await _micMethodChannel.invokeMethod<bool>('hasPermission') ??
-                false;
-        if (!granted) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text(
-                    'Permiso de micrófono requerido para transmitir audio.'),
-                backgroundColor: Color(0xFFEF4444),
-              ),
-            );
-          }
-          return;
-        }
-      }
-
-      await _micStreamSub?.cancel();
-      _micPumpTimer?.cancel();
-      _micJitterBuffer.clear();
-
-      _micStreamSub = _micEventChannel.receiveBroadcastStream().listen(
-        (chunk) {
-          if (_isMicStreaming && chunk is String && chunk.isNotEmpty) {
-            _micJitterBuffer.push(chunk);
-          }
-        },
-        onError: (err) {
-          debugPrint('[MicStream] Error: $err');
-          _stopMic();
-        },
-      );
-
-      await _micMethodChannel.invokeMethod('startMic');
-      try {
-        final rate =
-            await _micMethodChannel.invokeMethod<int>('getMicSampleRate');
-        if (rate != null && rate >= 8000 && rate <= 48000) {
-          _micSampleRate = rate;
-        }
-      } catch (_) {
-        _micSampleRate = 48000;
-      }
-
-      _micPumpTimer = Timer.periodic(
-        const Duration(milliseconds: 20),
-        (_) {
-          if (!_isMicStreaming || _controlClient == null) return;
-          final nextChunk = _micJitterBuffer.pop();
-          if (nextChunk != null) {
-            _controlClient?.sendStreamPacket(
-              commandId: 'MIC_AUDIO_CHUNK',
-              payload: {
-                'audio_b64': nextChunk,
-                'sample_rate': _micSampleRate,
-                'channels': 1,
-              },
-            );
-          }
-        },
-      );
-
-      if (mounted) {
-        setState(() => _isMicStreaming = true);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Micrófono activado. Hablando en vivo al PC...'),
-            backgroundColor: Color(0xFF10B981),
-            duration: Duration(seconds: 2),
-          ),
-        );
-      }
-    } catch (e) {
-      debugPrint('[Mic] Excepción al iniciar micrófono: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error al iniciar micrófono: $e'),
-            backgroundColor: const Color(0xFFEF4444),
-          ),
-        );
-      }
-      _stopMic();
-    }
-  }
-
-  Future<void> _stopMic() async {
-    _micPumpTimer?.cancel();
-    _micPumpTimer = null;
-    _micJitterBuffer.clear();
-    await _micStreamSub?.cancel();
-    _micStreamSub = null;
-    try {
-      await _micMethodChannel.invokeMethod('stopMic');
-    } catch (_) {}
-    if (mounted) {
-      setState(() => _isMicStreaming = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Transmisión de micrófono detenida.'),
-          duration: Duration(seconds: 1),
-        ),
-      );
-    }
+    if (_mic.phase == MicPhase.error && !await _mic.stop()) return;
+    final client = _controlClient;
+    if (client == null || !client.isConnected) return;
+    await _mic.start(
+      valid: () => mounted && !_disposing && identical(client, _controlClient) &&
+          client.isConnected && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
+      permission: () async => await _micMethodChannel.invokeMethod<bool>('requestPermission') ?? false,
+      startNative: () async => await _micMethodChannel.invokeMethod<int>('startMic').timeout(const Duration(seconds: 5)) ?? 0,
+      chunks: _micEventChannel.receiveBroadcastStream().cast<String>(),
+      send: (chunk, rate, valid) => client.sendStreamPacket(
+        commandId: 'MIC_AUDIO_CHUNK',
+        payload: {'audio_b64': chunk, 'sample_rate': rate, 'channels': 1},
+        sessionValid: valid,
+      ),
+    );
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed &&
+        !(state == AppLifecycleState.inactive && _mic.phase == MicPhase.permission)) {
+      unawaited(_mic.stop());
+    }
     if (state == AppLifecycleState.resumed) {
       _controlClient?.ensureConnected();
       _checkForUpdates(silent: true);
@@ -555,6 +468,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
         message:
             '¿Estás seguro de que deseas desvincular este teléfono del PC?',
         onConfirm: () async {
+          if (!await _mic.stop()) return;
           await widget.pairingClient.unpair();
           if (mounted) {
             Navigator.of(context).pushReplacement(
@@ -687,6 +601,13 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                           gridColumns: gridColumns,
                           gridAspectRatio: gridAspectRatio,
                           isMicStreaming: _isMicStreaming,
+                          micStatus: switch (_mic.phase) {
+                            MicPhase.permission => 'Esperando permiso',
+                            MicPhase.starting => 'Iniciando captura',
+                            MicPhase.stopping => 'Deteniendo captura',
+                            MicPhase.error => 'Reintentar',
+                            _ => null,
+                          },
                           onOpenQuickSettings: () => _pushIfReady(
                             (client) =>
                                 QuickSettingsScreen(controlClient: client),

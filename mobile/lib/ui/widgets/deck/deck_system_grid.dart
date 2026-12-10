@@ -9,6 +9,7 @@ class DeckSystemGrid extends StatelessWidget {
   final int gridColumns;
   final double gridAspectRatio;
   final bool isMicStreaming;
+  final String? micStatus;
   final VoidCallback onOpenQuickSettings;
   final VoidCallback onOpenScreenViewer;
   final VoidCallback onOpenCameraViewer;
@@ -24,6 +25,7 @@ class DeckSystemGrid extends StatelessWidget {
     required this.gridColumns,
     required this.gridAspectRatio,
     required this.isMicStreaming,
+    this.micStatus,
     required this.onOpenQuickSettings,
     required this.onOpenScreenViewer,
     required this.onOpenCameraViewer,
@@ -89,9 +91,9 @@ class DeckSystemGrid extends StatelessWidget {
             ),
             DeckButton(
               label: isMicStreaming ? 'Micrófono (ON)' : 'Micrófono al PC',
-              subtitle: isMicStreaming
+              subtitle: micStatus ?? (isMicStreaming
                   ? 'Transmitiendo en vivo'
-                  : 'Intercom / Walkie-Talkie',
+                  : 'Intercom / Walkie-Talkie'),
               icon: isMicStreaming ? Icons.mic_rounded : Icons.mic_none_rounded,
               accentColor: isMicStreaming
                   ? const Color(0xFFEF4444)
