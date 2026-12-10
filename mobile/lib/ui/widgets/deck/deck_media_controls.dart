@@ -41,7 +41,7 @@ class DeckMediaControls extends StatelessWidget {
         Expanded(
           child: DeckButton(
             label: pending ? 'Enviando…' : 'Play / pausa',
-            icon: Icons.play_pause_rounded,
+            icon: Icons.music_note_rounded,
             accentColor: const Color(0xFF6366F1),
             onPressed: onPlayPause,
           ),

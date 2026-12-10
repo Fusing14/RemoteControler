@@ -273,13 +273,13 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
     if (_mic.phase == MicPhase.error && !await _mic.stop()) return;
     final client = _controlClient;
     if (!_ready || client == null || !client.isConnected) return;
+    final target = _captureTarget();
     await _mic.start(
       valid: () =>
           _tab == 1 &&
           mounted &&
           !_disposing &&
-          identical(client, _controlClient) &&
-          client.isConnected &&
+          _isCurrent(target) &&
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
       permission: () async =>
           await _micMethodChannel.invokeMethod<bool>('requestPermission') ??
