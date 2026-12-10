@@ -41,9 +41,11 @@ class _SpotifyScreenState extends State<SpotifyScreen>
 
   ModalRoute<dynamic>? _route;
   StreamSubscription<DeckConnectionState>? _connection;
-  bool _active = false;
+  bool? _active;
+  bool _covered = false;
   bool get _visible =>
       mounted &&
+      !_covered &&
       _route?.isCurrent == true &&
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
       widget.controlClient.isConnected;
@@ -80,11 +82,22 @@ class _SpotifyScreenState extends State<SpotifyScreen>
   }
 
   @override
-  void didPushNext() => _syncVisibility();
+  void didPushNext() {
+    _covered = true;
+    _syncVisibility();
+  }
+
   @override
-  void didPopNext() => _syncVisibility();
+  void didPopNext() {
+    _covered = false;
+    _syncVisibility();
+  }
+
   @override
-  void didPop() => _syncVisibility();
+  void didPop() {
+    _covered = true;
+    _syncVisibility();
+  }
 
   Timer? _pollTimer;
   Timer? _progressTickTimer;
@@ -133,6 +146,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
   }
 
   void _startTimers() {
+    if (!_visible) return;
     _pollTimer?.cancel();
     _pollTimer = Timer.periodic(
       const Duration(milliseconds: 1800),
@@ -343,7 +357,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
     int? positionMs,
     int? volumePercent,
   }) async {
-    if (_isSendingAction) return;
+    if (_isSendingAction || !_visible) return;
     HapticFeedback.lightImpact();
     _pollTimer?.cancel();
 
@@ -355,7 +369,8 @@ class _SpotifyScreenState extends State<SpotifyScreen>
       positionMs: positionMs,
       volumePercent: volumePercent,
     );
-    _stateEpoch++;
+    final epoch = ++_stateEpoch;
+    bool current() => _visible && _stateEpoch == epoch;
 
     setState(() {
       _isSendingAction = true;
@@ -380,6 +395,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
         positionMs: positionMs,
         volumePercent: volumePercent,
       );
+      if (!current()) return;
       final status = res['status'] as String?;
       if (status == 'SUCCESS') {
         succeeded = true;
@@ -425,7 +441,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
         );
       }
     } catch (e) {
-      if (mounted) {
+      if (current()) {
         setState(() {
           _status = previousStatus;
           _localProgressMs = previousProgress;
@@ -438,16 +454,16 @@ class _SpotifyScreenState extends State<SpotifyScreen>
     } finally {
       if (mounted) {
         setState(() => _isSendingAction = false);
-        if (succeeded) {
+        if (succeeded && current()) {
           // Breve respiro para que Spotify Web API refleje el cambio de pista y cola
           if (action == 'next' || action == 'previous') {
             await Future<void>.delayed(const Duration(milliseconds: 350));
           }
-          if (mounted) {
+          if (current()) {
             await _fetchStatus(force: true);
           }
         }
-        if (mounted) {
+        if (current()) {
           _startTimers();
         }
       }
