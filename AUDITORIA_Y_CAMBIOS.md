@@ -909,6 +909,10 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 
 ---
 
+## Resolución SEC-002 — admisión atómica (pendiente de revisión)
+
+Tras verificar Ed25519 se revalida el tiempo bajo el mismo lock que protege la caché y el consumo. Se conservan 10 000 plazas, ±30 s de tolerancia y 60 s de retención con extremo inclusivo. La saturación rechaza trabajo nuevo hasta la expiración y un retroceso del reloj suspende la admisión hasta recuperar la marca previa. El nonce sigue consumido tras un fallo del handler. La garantía comprende un validador compartido en memoria. Reinicios y otras instancias tienen cachés independientes.
+
 ## 31. Arranque 100% Automático y Resiliente ante Conflictos del Puerto `8443` (Host + Tailscale + Fallback Móvil)
 
 ### 31.1 Auditoría de Causa Raíz y Reparaciones en el Host
