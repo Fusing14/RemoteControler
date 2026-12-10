@@ -422,17 +422,56 @@ def test_phase4_resilient_updater_git_error128_and_zip_fallback(tmp_path: Path, 
     assert (project_dir / "host" / "new_feature.py").exists()
 
 
+def _assert_exact_command_schema_coverage(catalog, schema_map) -> None:
+    """Valida cobertura 1:1 entre CommandCatalog y COMMAND_PAYLOAD_SCHEMA_MAP, exclusión SEC-001 y extra='forbid'."""
+    from pydantic import BaseModel
+
+    expected_commands = set(catalog)
+    assert expected_commands, "El catálogo de comandos no puede estar vacío"
+
+    retired_commands = {"UNLOCK_PC"}
+    reintroduced_in_catalog = retired_commands & {getattr(cmd, "value", cmd) for cmd in expected_commands}
+    assert not reintroduced_in_catalog, (
+        f"Comandos retirados por SEC-001 presentes en CommandCatalog: {sorted(reintroduced_in_catalog)}"
+    )
+
+    reintroduced_in_map = retired_commands & {getattr(k, "value", k) for k in schema_map}
+    assert not reintroduced_in_map, (
+        f"Comandos retirados por SEC-001 presentes en COMMAND_PAYLOAD_SCHEMA_MAP: {sorted(reintroduced_in_map)}"
+    )
+
+    invalid_keys = [k for k in schema_map if not isinstance(k, catalog)]
+    assert not invalid_keys, (
+        f"Claves huérfanas o fuera de CommandCatalog en COMMAND_PAYLOAD_SCHEMA_MAP: {invalid_keys!r}"
+    )
+
+    mapped_commands = set(schema_map.keys())
+    missing_schemas = expected_commands - mapped_commands
+    assert not missing_schemas, (
+        f"Comandos autorizados sin esquema en COMMAND_PAYLOAD_SCHEMA_MAP: {sorted(c.value for c in missing_schemas)}"
+    )
+
+    orphan_schemas = mapped_commands - expected_commands
+    assert not orphan_schemas, (
+        f"Esquemas huérfanos en COMMAND_PAYLOAD_SCHEMA_MAP: {sorted(getattr(c, 'value', str(c)) for c in orphan_schemas)}"
+    )
+
+    for cmd_id, schema_cls in schema_map.items():
+        assert isinstance(schema_cls, type) and issubclass(schema_cls, BaseModel), (
+            f"{cmd_id.value} debe mapear a una subclase de pydantic.BaseModel"
+        )
+        assert schema_cls.model_config.get("extra") == "forbid", (
+            f"{cmd_id.value} ({schema_cls.__name__}) no tiene extra='forbid'"
+        )
+
+
 def test_all_command_payload_models_and_pair_body_enforce_extra_forbid():
-    """Verifica que todos los contratos Pydantic (31 comandos + PairRequestBody) exigen extra='forbid'."""
+    """Verifica cobertura exacta de contratos Pydantic para CommandCatalog (post SEC-001) y PairRequestBody."""
     from pydantic import ValidationError
     from host.engine.contracts.commands import COMMAND_PAYLOAD_SCHEMA_MAP
     from host.transport.server import PairRequestBody
 
-    assert len(COMMAND_PAYLOAD_SCHEMA_MAP) >= 31
-    for cmd_id, schema_cls in COMMAND_PAYLOAD_SCHEMA_MAP.items():
-        assert schema_cls.model_config.get("extra") == "forbid", (
-            f"{cmd_id.value} ({schema_cls.__name__}) no tiene extra='forbid'"
-        )
+    _assert_exact_command_schema_coverage(CommandCatalog, COMMAND_PAYLOAD_SCHEMA_MAP)
 
     assert PairRequestBody.model_config.get("extra") == "forbid"
     with pytest.raises(ValidationError):
