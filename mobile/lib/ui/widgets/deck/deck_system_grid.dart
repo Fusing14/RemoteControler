@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../deck_button.dart';
 
-/// Sección "ENERGÍA & SISTEMA" del Deck principal:
+/// Sección "Pantalla y sistema" del Deck principal:
 /// Centro de Control (Win + A), Pantalla, Cámara, Micrófono y controles de energía.
 class DeckSystemGrid extends StatelessWidget {
   final bool isLandscape;
@@ -14,10 +14,6 @@ class DeckSystemGrid extends StatelessWidget {
   final VoidCallback onOpenScreenViewer;
   final VoidCallback onOpenCameraViewer;
   final VoidCallback onToggleMic;
-  final Future<void> Function() onLockPc;
-  final Future<void> Function() onSleepPc;
-  final VoidCallback onRebootPc;
-  final VoidCallback onShutdownPc;
 
   const DeckSystemGrid({
     super.key,
@@ -30,10 +26,6 @@ class DeckSystemGrid extends StatelessWidget {
     required this.onOpenScreenViewer,
     required this.onOpenCameraViewer,
     required this.onToggleMic,
-    required this.onLockPc,
-    required this.onSleepPc,
-    required this.onRebootPc,
-    required this.onShutdownPc,
   });
 
   @override
@@ -42,7 +34,7 @@ class DeckSystemGrid extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Text(
-          'ENERGÍA & SISTEMA',
+          'Pantalla y sistema',
           style: TextStyle(
             color: Color(0xFF64748B),
             fontSize: 11,
@@ -91,47 +83,16 @@ class DeckSystemGrid extends StatelessWidget {
             ),
             DeckButton(
               label: isMicStreaming ? 'Micrófono (ON)' : 'Micrófono al PC',
-              subtitle: micStatus ?? (isMicStreaming
-                  ? 'Transmitiendo en vivo'
-                  : 'Intercom / Walkie-Talkie'),
+              subtitle: micStatus ??
+                  (isMicStreaming
+                      ? 'Transmitiendo en vivo'
+                      : 'Intercom / Walkie-Talkie'),
               icon: isMicStreaming ? Icons.mic_rounded : Icons.mic_none_rounded,
               accentColor: isMicStreaming
                   ? const Color(0xFFEF4444)
                   : const Color(0xFFEC4899),
               onPressed: () {
                 onToggleMic();
-                return Future.value();
-              },
-            ),
-            DeckButton(
-              label: 'Bloquear PC',
-              subtitle: 'LockWorkStation',
-              icon: Icons.lock_rounded,
-              accentColor: const Color(0xFFF59E0B),
-              onPressed: onLockPc,
-            ),
-            DeckButton(
-              label: 'Suspender',
-              subtitle: 'SetSuspendState',
-              icon: Icons.bedtime_rounded,
-              accentColor: const Color(0xFF06B6D4),
-              onPressed: onSleepPc,
-            ),
-            DeckButton(
-              label: 'Reiniciar',
-              icon: Icons.restart_alt_rounded,
-              accentColor: const Color(0xFFF97316),
-              onPressed: () {
-                onRebootPc();
-                return Future.value();
-              },
-            ),
-            DeckButton(
-              label: 'Apagar PC',
-              icon: Icons.power_settings_new_rounded,
-              accentColor: const Color(0xFFEF4444),
-              onPressed: () {
-                onShutdownPc();
                 return Future.value();
               },
             ),

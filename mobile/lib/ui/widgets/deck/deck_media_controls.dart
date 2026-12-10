@@ -5,7 +5,7 @@ import '../deck_button.dart';
 /// Sección "MULTIMEDIA" del Deck principal (reproducción + volumen, adaptativa en vertical y horizontal).
 class DeckMediaControls extends StatelessWidget {
   final bool isLandscape;
-  final bool isPlaying;
+  final bool pending;
   final Future<void> Function() onPrevious;
   final Future<void> Function() onPlayPause;
   final Future<void> Function() onNext;
@@ -16,7 +16,7 @@ class DeckMediaControls extends StatelessWidget {
   const DeckMediaControls({
     super.key,
     required this.isLandscape,
-    required this.isPlaying,
+    required this.pending,
     required this.onPrevious,
     required this.onPlayPause,
     required this.onNext,
@@ -40,10 +40,8 @@ class DeckMediaControls extends StatelessWidget {
         const SizedBox(width: 10),
         Expanded(
           child: DeckButton(
-            label: isPlaying ? 'Pausar' : 'Reanudar',
-            icon: isPlaying
-                ? Icons.pause_circle_filled_rounded
-                : Icons.play_circle_filled_rounded,
+            label: pending ? 'Enviando…' : 'Play / pausa',
+            icon: Icons.play_pause_rounded,
             accentColor: const Color(0xFF6366F1),
             onPressed: onPlayPause,
           ),
