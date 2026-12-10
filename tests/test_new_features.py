@@ -2,7 +2,6 @@
 Pruebas unitarias para las nuevas funcionalidades del Host:
 1. Escáner de juegos (Steam ACF y Epic Games Manifests).
 2. Captura de pantalla en memoria (Live Screen).
-3. Desbloqueo remoto con contraseña y PIN de Windows Hello (DPAPI).
 4. Configuración persistente de Host y auto-arranque.
 5. Escáner y lanzador de aplicaciones del sistema Windows.
 6. Validación y apertura remota de URLs en el navegador.
@@ -42,7 +41,6 @@ from host.engine.contracts.commands import (
     ScreenFramePayload,
     CameraFramePayload,
     MicAudioChunkPayload,
-    UnlockPcPayload,
     AppsListPayload,
     OpenUrlPayload,
     AppLaunchPayload,
@@ -62,18 +60,6 @@ from host.core.discovery.process_manager import (
     AppCloseSecurityError,
 )
 from host.engine.handlers.apps import execute_open_url, execute_app_command
-from host.engine.handlers.unlock import (
-    verify_windows_password,
-    execute_unlock_pc,
-    set_unlock_pin,
-    verify_unlock_pin,
-    has_unlock_pin,
-    clear_unlock_pin,
-    get_pin_file_path,
-    UnlockAuthenticationError,
-    is_elevated_admin,
-    get_current_session_id,
-)
 from host.core.storage.device_store import TrustedDeviceStore
 from host.core.security.anti_replay import AntiReplayValidator
 from host.core.crypto.signer import (
@@ -206,43 +192,6 @@ def test_screen_capture_jpeg():
     frame_bytes = base64.b64decode(res["frame"])
     assert len(frame_bytes) > 100
     assert frame_bytes.startswith(b"\xff\xd8")  # JPEG Start of Image
-
-
-# ==========================================
-# 3. Tests de Desbloqueo de Windows y PIN DPAPI
-# ==========================================
-
-def test_unlock_pc_logic(monkeypatch):
-    monkeypatch.setattr("host.engine.handlers.unlock.verify_windows_password", lambda pwd, user=None: pwd == "secret123")
-    monkeypatch.setattr("host.engine.handlers.unlock.verify_unlock_pin", lambda pwd: False)
-
-    with patch("time.sleep"):
-        execute_unlock_pc("secret123")
-
-    with pytest.raises(UnlockAuthenticationError):
-        execute_unlock_pc("wrong_password")
-
-
-def test_unlock_pin_dpapi_lifecycle(tmp_path, monkeypatch):
-    test_pin_path = tmp_path / "unlock_pin.dat"
-    monkeypatch.setattr("host.engine.handlers.unlock.get_pin_file_path", lambda: test_pin_path)
-
-    assert not has_unlock_pin()
-
-    # Configurar PIN
-    set_unlock_pin("987654")
-    assert has_unlock_pin()
-    assert verify_unlock_pin("987654")
-    assert not verify_unlock_pin("000000")
-
-    # Ejecutar desbloqueo con PIN correcto
-    with patch("time.sleep"):
-        execute_unlock_pc("987654")
-
-    # Eliminar PIN
-    clear_unlock_pin()
-    assert not has_unlock_pin()
-    assert not verify_unlock_pin("987654")
 
 
 # ==========================================
@@ -395,42 +344,6 @@ def test_dispatcher_screen_frame(test_setup):
     assert result.data is not None
     assert "frame" in result.data
     assert result.data["width"] <= 800
-
-
-def test_dispatcher_unlock_pc_success(test_setup, monkeypatch):
-    dispatcher = test_setup["dispatcher"]
-    monkeypatch.setattr("host.engine.handlers.unlock.verify_windows_password", lambda pwd, user=None: True)
-    monkeypatch.setattr("host.engine.handlers.unlock.verify_unlock_pin", lambda pwd: False)
-
-    envelope = create_envelope(
-        setup=test_setup,
-        command_id=CommandCatalog.UNLOCK_PC,
-        payload={"password": "valid_password"}
-    )
-
-    with patch("time.sleep"):
-        result = dispatcher.dispatch(envelope)
-
-    assert result.status == ExecutionStatus.SUCCESS
-    assert result.command_id == "UNLOCK_PC"
-    assert "PC desbloqueado" in result.message
-
-
-def test_dispatcher_unlock_pc_invalid_password(test_setup, monkeypatch):
-    dispatcher = test_setup["dispatcher"]
-    monkeypatch.setattr("host.engine.handlers.unlock.verify_windows_password", lambda pwd, user=None: False)
-    monkeypatch.setattr("host.engine.handlers.unlock.verify_unlock_pin", lambda pwd: False)
-
-    envelope = create_envelope(
-        setup=test_setup,
-        command_id=CommandCatalog.UNLOCK_PC,
-        payload={"password": "bad_password"}
-    )
-
-    result = dispatcher.dispatch(envelope)
-    assert result.status == ExecutionStatus.ERROR
-    assert result.error_code == "INVALID_PASSWORD"
-    assert "incorrecta" in result.message
 
 
 def test_dispatcher_apps_list(test_setup, monkeypatch):
@@ -705,7 +618,7 @@ def test_host_info_command(test_setup):
     assert result.command_id == "HOST_INFO"
     assert "device_name" in result.data
     assert "cert_fingerprint" in result.data
-    assert "has_stored_pin" in result.data
+    assert "has_stored_pin" not in result.data
     assert "mac_address" not in result.data
     assert "broadcast_ip" not in result.data
 
@@ -734,16 +647,3 @@ def test_running_apps_categorization():
         assert isinstance(app["name"], str)
         if app.get("category") == "primary":
             assert "overlay" not in app["title"].lower()
-
-
-def test_unlock_elevation_and_session_helpers():
-    """Valida los inspectores de privilegios UAC y sesión de Windows."""
-    is_admin = is_elevated_admin()
-    assert isinstance(is_admin, bool)
-
-    session_id = get_current_session_id()
-    assert isinstance(session_id, int)
-    assert session_id >= 0
-
-
-

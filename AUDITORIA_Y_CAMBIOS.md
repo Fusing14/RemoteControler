@@ -939,3 +939,7 @@ Antes del commit final se ejecutó el bucle de verificación convergente (`VUELT
 - **Vuelta Limpia #2 (`VUELTAS_LIMPIAS_CONSECUTIVAS = 2`):**
   - Re-ejecución íntegra idéntica: `py_compile` + AST/HTML/Flutter (**78 py / 66 dart OK, 0 violaciones**), `node --check` (**OK**), `dart format`/`analyze`/`run` (**0 issues, +3 passed**) y `pytest tests -v` (**231/231 passed**).
   - Modificaciones realizadas durante la Vuelta 2: **0 líneas**.
+
+## Resolución SEC-001 — retirada del desbloqueo remoto (pendiente de revisión)
+
+La decisión sustituye la funcionalidad histórica de Winlogon. El inicio del host retira el archivo dedicado de PIN y su temporal sin descifrarlos. Si el sistema impide la limpieza, se reintenta en el siguiente inicio. La retirada requiere actualizar el host.

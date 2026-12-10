@@ -19,7 +19,7 @@ class AntiReplayValidator:
     
     Mitigación de Vectores de Ataque:
     1. Replay Attacks (CWE-294): Impide la retransmisión de paquetes previamente firmados
-       (ej. UNLOCK_PC o SYS_POWER) mediante un almacén de nonces con TTL acotado.
+       mediante un almacén de nonces con TTL acotado.
     2. Delayed Execution: Descarta comandos transmitidos fuera de la ventana de sincronización (±30s).
     3. Memory Exhaustion DoS (CWE-400): Acota el número máximo de nonces en memoria.
     """

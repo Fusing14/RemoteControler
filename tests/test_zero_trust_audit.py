@@ -1,9 +1,7 @@
 """
 Suite exhaustiva de verificación de Auditoría Ofensiva/Defensiva Zero-Trust,
-Desbloqueo de Sesión Windows 11 y Actualizador Resiliente.
 
 Verifica explícitamente las 12 vulnerabilidades clásicas de herramientas de control remoto (Fase 1),
-la secuencia de desbloqueo Winlogon en 5 pasos (Fase 3)
 y la auto-reparación de actualizaciones ante falta de '.git' (error 128) o Zip Slip (Fase 4).
 """
 
@@ -64,22 +62,12 @@ from host.engine.contracts.commands import (
     AppLaunchPayload,
     AppPlatform,
     CommandCatalog,
-    UnlockPcPayload,
 )
 from host.engine.dispatcher import CommandDispatcher, ExecutionStatus
 from host.engine.handlers.media import (
     MediaExecutionError,
     VK_MEDIA_PLAY_PAUSE,
     send_virtual_key,
-)
-from host.engine.handlers.unlock import (
-    UnlockAuthenticationError,
-    clear_unlock_pin,
-    execute_unlock_pc,
-    get_stored_unlock_pin,
-    sanitize_unlock_credential,
-    set_unlock_pin,
-    verify_unlock_pin,
 )
 from host.transport.server import create_app
 
@@ -234,7 +222,7 @@ def test_cwe294_anti_replay_session_hmac_and_bounded_cache():
     secret = secrets.token_bytes(32)
     now = int(time.time())
 
-    payload_bytes = b'{"command_id":"UNLOCK_PC","device_id":"dev1","nonce":"nonce_abc12345"}'
+    payload_bytes = b'{"command_id":"MEDIA","device_id":"dev1","nonce":"nonce_abc12345"}'
     tampered_bytes = b'{"command_id":"SYS_POWER","device_id":"dev1","nonce":"nonce_abc12345"}'
     mac = validator.compute_session_hmac(secret, payload_bytes)
     assert validator.verify_session_hmac(secret, payload_bytes, mac) is True
@@ -358,16 +346,6 @@ def test_cwe532_log_redaction_and_dpapi_entropy(tmp_path: Path, monkeypatch):
     assert clean_dict["pin"] == "***REDACTED***"
     assert clean_dict["nested"]["private_key"] == "***REDACTED***"
 
-    # Ciclo DPAPI con entropía
-    pin_file = tmp_path / "unlock_pin.dat"
-    monkeypatch.setattr("host.engine.handlers.unlock.get_pin_file_path", lambda: pin_file)
-    set_unlock_pin("482910")
-    assert b"482910" not in pin_file.read_bytes() or os.name != "nt"
-    assert verify_unlock_pin("482910") is True
-    assert get_stored_unlock_pin() == "482910"
-    clear_unlock_pin()
-    assert get_stored_unlock_pin() is None
-
 
 # =====================================================================
 # FASE 1 - VULNERABILIDAD #9, #10, #11, #12: DoS, Zip Slip, VK Allowlist, Error Sanitization
@@ -404,49 +382,9 @@ def test_cwe22_zip_slip_blocked_and_safe_extraction(tmp_path: Path):
 
 
 def test_cwe20_keystroke_injection_abuse_blocked():
-    """Bloquea códigos VK arbitrarios en media.py y caracteres de control en el PIN de desbloqueo."""
+    """Bloquea códigos VK arbitrarios en media.py."""
     with pytest.raises(MediaExecutionError):
         send_virtual_key(0x41)  # Tecla 'A' no pertenece al catálogo multimedia
-
-    with pytest.raises(ValueError):
-        sanitize_unlock_credential("1234\r\n56")
-
-    with pytest.raises(ValidationError):
-        UnlockPcPayload(password="1234\x0056")
-
-
-# =====================================================================
-# FASE 3 & FASE 4: Secuencia Unlock Win11 y Updater Resiliente
-# =====================================================================
-
-def test_phase3_windows11_unlock_5step_sequence_and_stored_pin(tmp_path: Path, monkeypatch):
-    """Verifica el desbloqueo en 1 toque con PIN DPAPI y la secuencia de 5 pasos en Winlogon."""
-    pin_file = tmp_path / "unlock_pin.dat"
-    monkeypatch.setattr("host.engine.handlers.unlock.get_pin_file_path", lambda: pin_file)
-    set_unlock_pin("2580")
-
-    mock_user32 = MagicMock()
-    mock_user32.OpenInputDesktop.return_value = 101
-    mock_user32.VkKeyScanW.side_effect = lambda code: code
-    mock_user32.MapVirtualKeyW.side_effect = lambda vk, _: vk
-    mock_user32.SendInput.return_value = 1
-
-    import ctypes
-    if hasattr(ctypes, "windll"):
-        monkeypatch.setattr(ctypes.windll, "user32", mock_user32)
-    monkeypatch.setattr("host.engine.handlers.unlock.is_workstation_locked", lambda: False)
-
-    with patch("host.engine.handlers.unlock.time.sleep"):
-        res = execute_unlock_pc(use_stored_pin=True)
-
-    assert res["unlock_status"] == "UNLOCK_SUCCESS"
-    assert res["locked"] is False
-    if hasattr(ctypes, "windll"):
-        assert mock_user32.SendMessageW.called
-        assert mock_user32.OpenInputDesktop.called
-        assert mock_user32.SetThreadDesktop.called
-        assert mock_user32.SendInput.call_count >= 10
-
 
 def test_phase4_resilient_updater_git_error128_and_zip_fallback(tmp_path: Path, monkeypatch):
     """Verifica que si Git no está disponible o no hay '.git' (error 128), el actualizador usa HTTPS ZIP seguro."""

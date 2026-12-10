@@ -34,6 +34,8 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlencode, urlparse
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 import qrcode
@@ -95,12 +97,7 @@ from host.engine.handlers.power import (
     register_pre_shutdown_hook,
     unregister_pre_shutdown_hook,
 )
-from host.engine.handlers.unlock import (
-    clear_unlock_pin,
-    has_unlock_pin,
-    is_elevated_admin,
-    set_unlock_pin,
-)
+from host.core.security.elevation import is_elevated_admin
 from host.transport.network_utils import (
     PortRecoveryResult,
     StartupDiagnostic,
@@ -169,20 +166,12 @@ class SpotifyConfigPatch(BaseModel):
     clear_credentials: Optional[bool] = None
 
 
-class SecurityConfigPatch(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    unlock_pin: Optional[str] = Field(default=None, min_length=4, max_length=64)
-    clear_unlock_pin: Optional[bool] = None
-
-
 class PanelConfigUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     network: Optional[NetworkConfigPatch] = None
     discord: Optional[DiscordConfigPatch] = None
     spotify: Optional[SpotifyConfigPatch] = None
-    security: Optional[SecurityConfigPatch] = None
 
 
 class PairingQrRequest(BaseModel):
@@ -572,7 +561,6 @@ class HostServerController:
             "permissions": {
                 "is_admin": is_elevated_admin(),
                 "autostart_enabled": is_autostart_enabled(),
-                "unlock_pin_configured": has_unlock_pin(),
             },
             "devices_count": len(self.device_store.list_devices()),
         }
@@ -685,7 +673,6 @@ class HostServerController:
                 ),
             },
             "security": {
-                "unlock_pin_configured": has_unlock_pin(),
                 "is_admin": is_elevated_admin(),
             },
         }
@@ -770,15 +757,6 @@ class HostServerController:
                         redirect_uri=sp.redirect_uri.strip() if (sp.redirect_uri and sp.redirect_uri.strip()) else None,
                     )
                     changed_sections.append("spotify.credentials")
-
-        if patch.security is not None:
-            sec = patch.security
-            if sec.clear_unlock_pin:
-                clear_unlock_pin()
-                changed_sections.append("security.unlock_pin_cleared")
-            elif sec.unlock_pin is not None:
-                set_unlock_pin(sec.unlock_pin)
-                changed_sections.append("security.unlock_pin")
 
         if changed_sections:
             self.audit_logger.log_event(
@@ -1259,6 +1237,13 @@ def create_web_panel_app(
     app.state.bound_port = bound_port
     app.state.bootstrap_token = bootstrap_token
     app.state.cookie_token = cookie_token
+
+    @app.exception_handler(RequestValidationError)
+    async def redact_config_validation(request: Request, exc: RequestValidationError):
+        # Older panels may still submit credentials in a removed configuration section.
+        if request.url.path == "/api/config":
+            return JSONResponse(status_code=422, content={"detail": "Configuración no válida."})
+        return await request_validation_exception_handler(request, exc)
 
     def _has_valid_session_cookie(request: Request) -> bool:
         cookie_val = request.cookies.get(SESSION_COOKIE_NAME)

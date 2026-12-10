@@ -3,7 +3,6 @@ Pruebas unitarias para las funcionalidades del Host:
 - Auto-arranque de Windows, accesos directos y lanzador (.bat / .lnk).
 - Gestor de procesos 64-bit, tolerancia granular a AccessDenied/NoSuchProcess/ZombieProcess y protección de sistema.
 - Escáner de aplicaciones tolerante a errores de permisos/archivos rotos.
-- Desbloqueo seguro de Windows y detección de elevación UAC.
 - Verificación de eliminación completa de Wake-on-LAN (WoL).
 """
 
@@ -28,15 +27,6 @@ from host.core.discovery.process_manager import (
     _collect_background_processes,
     AppCloseSecurityError,
     PROTECTED_PROCESS_NAMES,
-)
-from host.engine.handlers.unlock import (
-    is_elevated_admin,
-    relaunch_as_admin,
-    set_unlock_pin,
-    verify_unlock_pin,
-    clear_unlock_pin,
-    execute_unlock_pc,
-    UnlockAuthenticationError,
 )
 
 
@@ -207,23 +197,6 @@ def test_process_manager_security_rejections():
     # Intento de cerrar PID 0
     with pytest.raises(AppCloseSecurityError):
         close_running_app(0)
-
-
-def test_unlock_pin_lifecycle():
-    clear_unlock_pin()
-    assert not verify_unlock_pin("1234")
-
-    set_unlock_pin("987654")
-    assert verify_unlock_pin("987654")
-    assert not verify_unlock_pin("000000")
-
-    clear_unlock_pin()
-    assert not verify_unlock_pin("987654")
-
-
-def test_unlock_authentication_rejection():
-    with pytest.raises(UnlockAuthenticationError):
-        execute_unlock_pc("clave_incorrecta_de_prueba_invalida_999999")
 
 
 def test_no_wol_references_remain_in_host():

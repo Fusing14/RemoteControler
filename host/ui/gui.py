@@ -2,7 +2,7 @@
 Panel de control de escritorio gráfico (GUI) para RemoteControler Host.
 Construido con Tkinter nativo y Pillow, estilizado en modo oscuro.
 Permite gestionar la sesión, vincular dispositivos móviles mediante QR,
-configurar el PIN de desbloqueo, y activar el auto-arranque con Windows.
+y activar el auto-arranque con Windows.
 """
 
 import logging
@@ -49,13 +49,7 @@ from host.engine.handlers.spotify_controller import (
     has_spotify_credentials,
     set_spotify_credentials,
 )
-from host.engine.handlers.unlock import (
-    has_unlock_pin,
-    set_unlock_pin,
-    clear_unlock_pin,
-    is_elevated_admin,
-    relaunch_as_admin,
-)
+from host.core.security.elevation import is_elevated_admin, relaunch_as_admin
 from host.core.autostart import (
     is_autostart_enabled,
     enable_autostart,
@@ -250,13 +244,9 @@ class HostDashboardApp:
         )
         self.lbl_tls_status.grid(row=2, column=1, sticky="w", padx=10, pady=2)
 
-        ttk.Label(info_grid, text="PIN de desbloqueo:", style="CardMuted.TLabel").grid(row=3, column=0, sticky="w", pady=2)
-        self.lbl_pin_status = ttk.Label(info_grid, text="Comprobando...", style="Card.TLabel")
-        self.lbl_pin_status.grid(row=3, column=1, sticky="w", padx=10, pady=2)
-        self._update_pin_status_label()
 
         ttk.Label(info_grid, text="Permisos de Windows:", style="CardMuted.TLabel").grid(row=4, column=0, sticky="w", pady=2)
-        perm_text = "Administrador (Elevado - Desbloqueo Total)" if self.is_admin else "Usuario Estándar (Sin elevación)"
+        perm_text = "Administrador (Elevado)" if self.is_admin else "Usuario Estándar (Sin elevación)"
         perm_color = COLOR_SUCCESS if self.is_admin else COLOR_WARNING
         self.lbl_perms = tk.Label(info_grid, text=perm_text, fg=perm_color, bg=CARD_BG, font=("Segoe UI", 9, "bold"))
         self.lbl_perms.grid(row=4, column=1, sticky="w", padx=10, pady=2)
@@ -355,21 +345,6 @@ class HostDashboardApp:
         )
         btn_qr.pack(side="left", padx=3)
 
-        btn_pin = tk.Button(
-            btn_row,
-            text="Configurar PIN",
-            command=self._show_pin_dialog,
-            bg="#2E384D",
-            fg="#FFFFFF",
-            activebackground="#3D4B66",
-            activeforeground="#FFFFFF",
-            font=("Segoe UI", 9),
-            relief="flat",
-            padx=10,
-            pady=6,
-            cursor="hand2",
-        )
-        btn_pin.pack(side="left", padx=3)
 
         self.btn_update = tk.Button(
             btn_row,
@@ -563,12 +538,6 @@ class HostDashboardApp:
         title_lbl = tk.Label(card, text=title, font=("Segoe UI", 11, "bold"), fg=TEXT_PRIMARY, bg=CARD_BG)
         title_lbl.pack(anchor="w", padx=14, pady=(10, 4))
         return card
-
-    def _update_pin_status_label(self) -> None:
-        if has_unlock_pin():
-            self.lbl_pin_status.config(text="Configurado y Cifrado (DPAPI)", foreground=COLOR_SUCCESS)
-        else:
-            self.lbl_pin_status.config(text="Sin configurar (usa contraseña de Windows)", foreground=TEXT_SECONDARY)
 
     def _update_discord_status_label(self) -> None:
         """Consulta el estado real de Discord RPC en segundo plano sin congelar la GUI."""
@@ -1465,78 +1434,6 @@ class HostDashboardApp:
                 parent=self.root,
             )
 
-    def _show_pin_dialog(self) -> None:
-        dlg = tk.Toplevel(self.root)
-        dlg.title("Configuración de PIN de Desbloqueo")
-        dlg.geometry("380x280")
-        dlg.configure(bg=CARD_BG)
-        dlg.transient(self.root)
-        dlg.grab_set()
-
-        tk.Label(
-            dlg,
-            text="PIN de Windows Hello",
-            font=("Segoe UI", 12, "bold"),
-            fg=TEXT_PRIMARY,
-            bg=CARD_BG,
-        ).pack(anchor="w", padx=20, pady=(16, 4))
-
-        tk.Label(
-            dlg,
-            text="Introduce el PIN que usas para iniciar sesión en tu PC.\nSe almacenará protegido con Windows DPAPI.",
-            font=("Segoe UI", 9),
-            fg=TEXT_SECONDARY,
-            bg=CARD_BG,
-            justify="left",
-        ).pack(anchor="w", padx=20, pady=(0, 12))
-
-        lbl_p1 = tk.Label(dlg, text="Nuevo PIN:", font=("Segoe UI", 9, "bold"), fg=TEXT_PRIMARY, bg=CARD_BG)
-        lbl_p1.pack(anchor="w", padx=20, pady=(4, 2))
-        entry_p1 = tk.Entry(dlg, show="•", font=("Segoe UI", 12), bg="#0F1117", fg=TEXT_PRIMARY, insertbackground=TEXT_PRIMARY)
-        entry_p1.pack(fill="x", padx=20, pady=(0, 8))
-
-        lbl_p2 = tk.Label(dlg, text="Confirmar PIN:", font=("Segoe UI", 9, "bold"), fg=TEXT_PRIMARY, bg=CARD_BG)
-        lbl_p2.pack(anchor="w", padx=20, pady=(4, 2))
-        entry_p2 = tk.Entry(dlg, show="•", font=("Segoe UI", 12), bg="#0F1117", fg=TEXT_PRIMARY, insertbackground=TEXT_PRIMARY)
-        entry_p2.pack(fill="x", padx=20, pady=(0, 16))
-
-        btn_box = tk.Frame(dlg, bg=CARD_BG)
-        btn_box.pack(fill="x", padx=20, pady=(0, 16))
-
-        def save_pin():
-            p1 = entry_p1.get().strip()
-            p2 = entry_p2.get().strip()
-            if not p1:
-                messagebox.showerror("Error", "El PIN no puede estar vacío.", parent=dlg)
-                return
-            if p1 != p2:
-                messagebox.showerror("Error", "Los PINs no coinciden.", parent=dlg)
-                return
-            try:
-                set_unlock_pin(p1)
-                self._update_pin_status_label()
-                messagebox.showinfo("PIN Guardado", "El PIN ha sido cifrado y configurado correctamente.", parent=dlg)
-                dlg.destroy()
-            except Exception as e:
-                messagebox.showerror("Error", f"No se pudo guardar el PIN: {e}", parent=dlg)
-
-        def remove_pin():
-            if messagebox.askyesno("Eliminar PIN", "¿Deseas eliminar el PIN configurado?", parent=dlg):
-                clear_unlock_pin()
-                self._update_pin_status_label()
-                messagebox.showinfo("PIN Eliminado", "El PIN ha sido eliminado.", parent=dlg)
-                dlg.destroy()
-
-        btn_save = tk.Button(btn_box, text="Guardar PIN", command=save_pin, bg=ACCENT_PRIMARY, fg="#FFFFFF", font=("Segoe UI", 9, "bold"), relief="flat", padx=12, pady=5)
-        btn_save.pack(side="left")
-
-        if has_unlock_pin():
-            btn_del = tk.Button(btn_box, text="Eliminar", command=remove_pin, bg="#7F1D1D", fg="#FCA5A5", font=("Segoe UI", 9), relief="flat", padx=10, pady=5)
-            btn_del.pack(side="left", padx=8)
-
-        btn_cancel = tk.Button(btn_box, text="Cancelar", command=dlg.destroy, bg="#1E2230", fg=TEXT_SECONDARY, font=("Segoe UI", 9), relief="flat", padx=10, pady=5)
-        btn_cancel.pack(side="right")
-
     def _show_pairing_qr_dialog(self) -> None:
         if not self.server_ip:
             detected = "127.0.0.1" if self.dev_mode else get_tailscale_ip()
@@ -1983,7 +1880,7 @@ class HostDashboardApp:
         if messagebox.askyesno(
             "Elevar Privilegios UAC",
             "¿Deseas reiniciar RemoteControler Host con permisos de Administrador?\n\n"
-            "Esto activa el desbloqueo real de Windows en Winlogon (tscon) y control total de procesos.",
+            "El proceso solicitará permisos de administrador.",
             parent=self.root,
         ):
             self._stop_server()

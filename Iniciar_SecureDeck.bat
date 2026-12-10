@@ -17,7 +17,7 @@ if not exist "logs" mkdir "logs"
 :: Comprobar si se ejecuta con permisos de Administrador
 "%SystemRoot%\System32\net.exe" session >nul 2>&1
 if %errorlevel% neq 0 (
-    echo [SecureDeck] Solicitando permisos de Administrador para desbloqueo total Winlogon y gestion de energia...
+    echo [SecureDeck] Solicitando permisos de Administrador para gestion de energia...
     "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Start-Process -FilePath '%SystemRoot%\System32\cmd.exe' -ArgumentList '/c \"\"%~f0\" %*\"' -WorkingDirectory '%CD%' -Verb RunAs"
     exit /b
 )

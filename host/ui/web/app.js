@@ -253,7 +253,6 @@
     );
     setText($("valAdminState"), perm.is_admin ? "Elevado (UAC)" : "Estándar");
     setText($("valAutostartState"), perm.autostart_enabled ? "Activado" : "Desactivado");
-    setText($("valPinState"), perm.unlock_pin_configured ? "Configurado" : "No configurado");
   }
 
   async function refreshStatus() {
@@ -604,7 +603,6 @@
       const net = cfg.network || {};
       const dc = cfg.discord || {};
       const sp = cfg.spotify || {};
-      const sec = cfg.security || {};
 
       $("cfgNetworkMode").value = net.dev_mode ? "dev" : "tailscale";
       $("cfgPort").value = String(net.port || 8443);
@@ -661,13 +659,6 @@
       $("cfgSpotifyClientId").value = "";
       $("cfgSpotifyClientSecret").value = "";
       $("cfgSpotifyRedirectUri").value = sp.redirect_uri || "";
-
-      setPill(
-        $("cfgPinBadge"),
-        sec.unlock_pin_configured ? "PIN activo (DPAPI)" : "Sin PIN",
-        sec.unlock_pin_configured ? "ok" : "muted"
-      );
-      $("cfgUnlockPin").value = "";
     } catch (err) {
       showToast(err.message, "danger");
     }
@@ -981,26 +972,6 @@
 
     $("btnAuthorizeSpotify").addEventListener("click", authorizeSpotify);
 
-    // Form Seguridad / PIN
-    $("formSecurity").addEventListener("submit", async (evt) => {
-      evt.preventDefault();
-      const pin = $("cfgUnlockPin").value.trim();
-      if (pin.length < 4) {
-        showToast("El PIN debe tener al menos 4 caracteres.", "danger");
-        return;
-      }
-      await saveConfigPatch(
-        { security: { unlock_pin: pin } },
-        "PIN de desbloqueo guardado cifrado con DPAPI."
-      );
-    });
-
-    $("btnClearPin").addEventListener("click", async () => {
-      await saveConfigPatch(
-        { security: { clear_unlock_pin: true } },
-        "PIN de desbloqueo eliminado."
-      );
-    });
   }
 
   document.addEventListener("DOMContentLoaded", () => {

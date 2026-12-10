@@ -65,7 +65,6 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
   String _currentHostId = 'default_host';
   Timer? _updateTimer;
   bool _isPlaying = true;
-  bool _hasHostStoredPin = false;
 
   // Estado del micrófono (Intercom de baja latencia con jitter buffer acotado)
   bool _isMicStreaming = false;
@@ -435,12 +434,6 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
         final data = res['data'] as Map<String, dynamic>?;
         if (data != null) {
           final certFp = data['cert_fingerprint'] as String?;
-          final hasStoredPin = data['has_stored_pin'] as bool? ?? false;
-
-          if (mounted) {
-            setState(() => _hasHostStoredPin = hasStoredPin);
-          }
-
           if (certFp != null && certFp.trim().isNotEmpty) {
             await widget.pairingClient.savePairedCertFingerprint(certFp.trim());
           }
@@ -709,12 +702,6 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                           onToggleMic: _toggleMic,
                           onLockPc: () =>
                               _sendCommand('SYS_POWER', {'action': 'LOCK'}),
-                          onUnlockPc: () => showDeckUnlockPcDialog(
-                            context,
-                            hasHostStoredPin: _hasHostStoredPin,
-                            onUnlock: (payload) =>
-                                _sendCommand('UNLOCK_PC', payload),
-                          ),
                           onSleepPc: () => _sendCommand(
                             'SYS_POWER',
                             {'action': 'SLEEP', 'force': false},
