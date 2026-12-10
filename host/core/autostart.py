@@ -3,8 +3,7 @@ Módulo de gestión del auto-arranque con Windows y creación de accesos directo
 Configura el inicio automático mediante:
 1. Registro de Windows (HKCU\\...\\Run) con rutas absolutas entrecomilladas.
 2. Programador de Tareas (schtasks con elevación /RL HIGHEST en ONLOGON y ONSTART pre-login)
-   para que el Host escuche peticiones de desbloqueo tanto en sesión iniciada como tras
-   el arranque del sistema (pre-login).
+   para iniciar el Host al abrir sesión o al arrancar el sistema.
 Mitiga CWE-78 (sin interpolación de rutas en PowerShell) y CWE-426/427 (Unquoted Service Paths).
 """
 
@@ -185,7 +184,7 @@ def enable_autostart(minimized: bool = True) -> bool:
             else:
                 task_action = f'{quoted_cmd} /c "cd /d ""{project_root}"" && ""{sys.executable}"" -m host.main gui {arg_min}"'
 
-            # 2a. Tarea ONLOGON con privilegios HIGHEST para tener acceso a Winlogon sin prompt UAC
+            # 2a. Tarea ONLOGON con el nivel de privilegios configurado para el Host.
             res_logon = subprocess.run(
                 [
                     schtasks_bin,

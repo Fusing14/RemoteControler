@@ -222,7 +222,7 @@ def test_cwe294_anti_replay_session_hmac_and_bounded_cache():
     secret = secrets.token_bytes(32)
     now = int(time.time())
 
-    payload_bytes = b'{"command_id":"UNLOCK_PC","device_id":"dev1","nonce":"nonce_abc12345"}'
+    payload_bytes = b'{"command_id":"MEDIA","device_id":"dev1","nonce":"nonce_abc12345"}'
     tampered_bytes = b'{"command_id":"SYS_POWER","device_id":"dev1","nonce":"nonce_abc12345"}'
     mac = validator.compute_session_hmac(secret, payload_bytes)
     assert validator.verify_session_hmac(secret, payload_bytes, mac) is True

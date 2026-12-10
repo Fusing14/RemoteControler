@@ -313,7 +313,7 @@ class AppClosePayload(BaseModel):
 
 class HostInfoPayload(BaseModel):
     """
-    Payload para consultar información del host (nombre de equipo, huella TLS y estado del PIN).
+    Payload para consultar el nombre del equipo y su huella TLS.
     """
     model_config = ConfigDict(extra="forbid", frozen=True)
 
