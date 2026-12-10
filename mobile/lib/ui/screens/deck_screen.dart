@@ -6,6 +6,7 @@ import '../../crypto/key_manager.dart';
 import '../../protocol/envelope_builder.dart';
 import '../../services/microphone_session.dart';
 import '../../services/control_target.dart';
+import '../../services/deck_actions.dart';
 import '../../services/favorite_apps_service.dart';
 import '../../services/flutter_updater_adapter.dart';
 import '../../services/pairing_client.dart';
@@ -86,7 +87,8 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
       _controlClient?.isConnected == true &&
       _installedGeneration == _clientGeneration;
   String get _displayHost => _hostName.isEmpty ? _currentEndpoint : _hostName;
-  Object? _pendingPlay;
+  final _playback = PlaybackToggle();
+  bool _powerOpen = false;
 
   // Estado del micrófono (Intercom de baja latencia con jitter buffer acotado)
   late final _mic = MicrophoneSession(
@@ -363,25 +365,25 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
       return;
     }
     final session = client.sessionIdentity;
-    if (_pendingPlay == session) return;
+    if (session == null) return;
     final target = _captureTarget();
     bool valid() => _isCurrent(target);
-    setState(() => _pendingPlay = session);
-    try {
-      final result = await client.sendCommand(
+    final outcome = await _playback.request(session, valid, () async {
+      final reply = await client.sendCommand(
           commandId: 'MEDIA',
           payload: {'action': 'PLAY_PAUSE'},
           sessionValid: valid);
-      if (!valid()) return;
-      if (result['status'] != 'SUCCESS') throw StateError('Comando rechazado.');
+      return reply['status'] == 'SUCCESS';
+    }, () {
+      if (mounted) setState(() {});
+    });
+    if (!valid()) return;
+    if (outcome == ToggleResult.accepted) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content:
               Text('Comando aceptado. Estado del reproductor desconocido.')));
-    } catch (_) {
-      if (valid()) _showErrorSnack('No se pudo confirmar la operación.');
-    } finally {
-      if (mounted && _pendingPlay == session)
-        setState(() => _pendingPlay = null);
+    } else if (outcome == ToggleResult.failed) {
+      _showErrorSnack('No se pudo confirmar la operación.');
     }
   }
 
@@ -394,36 +396,41 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
     final target = _captureTarget();
     final name = _displayHost;
     bool valid() => _isCurrent(target);
-    final action = await showModalBottomSheet<PowerChoice>(
-        context: context, builder: (_) => PowerSheet(host: name));
-    if (action == null || !valid()) return;
-    final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-              title: Text('${action.label} · $name'),
-              content: Text(action.consequence),
-              actions: [
-                TextButton(
-                    onPressed: () => Navigator.pop(ctx, false),
-                    child: const Text('Cancelar')),
-                FilledButton(
-                    onPressed: () => Navigator.pop(ctx, true),
-                    child: Text(action.label)),
-              ],
-            ));
-    if (confirmed != true || !valid()) return;
+    if (_powerOpen) return;
+    _powerOpen = true;
     try {
-      final result = await client
-          .sendCommand(commandId: 'SYS_POWER', sessionValid: valid, payload: {
-        'action': action.command,
-        if (action != PowerChoice.lock)
-          'force':
-              action == PowerChoice.reboot || action == PowerChoice.shutdown
+      await confirmPowerAction<PowerChoice>(
+          () => showModalBottomSheet<PowerChoice>(
+              context: context, builder: (_) => PowerSheet(host: name)),
+          (action) => showDialog<bool>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                    title: Text('${action.label} · $name'),
+                    content: Text(action.consequence),
+                    actions: [
+                      TextButton(
+                          onPressed: () => Navigator.pop(ctx, false),
+                          child: const Text('Cancelar')),
+                      FilledButton(
+                          onPressed: () => Navigator.pop(ctx, true),
+                          child: Text(action.label)),
+                    ],
+                  )),
+          valid, (action) async {
+        final result = await client
+            .sendCommand(commandId: 'SYS_POWER', sessionValid: valid, payload: {
+          'action': action.command,
+          if (action != PowerChoice.lock)
+            'force':
+                action == PowerChoice.reboot || action == PowerChoice.shutdown
+        });
+        if (valid() && result['status'] != 'SUCCESS')
+          _showErrorSnack('El Host rechazó la operación.');
       });
-      if (valid() && result['status'] != 'SUCCESS')
-        _showErrorSnack('El Host rechazó la operación.');
     } catch (_) {
       if (valid()) _showErrorSnack('Resultado de energía desconocido.');
+    } finally {
+      _powerOpen = false;
     }
   }
 
@@ -690,8 +697,8 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                         if (_tab == 0)
                           DeckMediaControls(
                             isLandscape: isLandscape,
-                            pending: _pendingPlay != null &&
-                                _pendingPlay == _controlClient?.sessionIdentity,
+                            pending: _playback
+                                .pendingFor(_controlClient?.sessionIdentity),
                             onPrevious: _mediaPrevious,
                             onPlayPause: _mediaPlayPause,
                             onNext: _mediaNext,

@@ -134,7 +134,9 @@ class _DeckButtonState extends State<DeckButton> {
                           return Column(
                             mainAxisAlignment: MainAxisAlignment.center,
                             crossAxisAlignment: CrossAxisAlignment.stretch,
-                            mainAxisSize: MainAxisSize.max,
+                            mainAxisSize: constraints.hasBoundedHeight
+                                ? MainAxisSize.max
+                                : MainAxisSize.min,
                             children: [
                               // Icono o Spinner de ejecución
                               Center(
@@ -182,7 +184,7 @@ class _DeckButtonState extends State<DeckButton> {
                                 child: Text(
                                   widget.label,
                                   textAlign: TextAlign.center,
-                                  maxLines: 1,
+                                  maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     color: const Color(0xFFF1F5F9),
