@@ -79,13 +79,26 @@ class SecureDeckApp extends StatelessWidget {
       theme: ThemeData(
         brightness: Brightness.dark,
         scaffoldBackgroundColor: const Color(0xFF090A0F),
-        primaryColor: const Color(0xFF6366F1),
+        primaryColor: const Color(0xFF5146BA),
         colorScheme: const ColorScheme.dark(
-          primary: Color(0xFF6366F1),
-          secondary: Color(0xFF10B981),
+          primary: Color(0xFF5146BA),
+          onPrimary: Colors.white,
+          secondary: Color(0xFFBBB5FF),
+          error: Color(0xFFEF4444),
+          onSurface: Color(0xFFF8FAFC),
+          onSurfaceVariant: Color(0xFF94A3B8),
+          outline: Color(0xFF232A3D),
           surface: Color(0xFF11141C),
           background: Color(0xFF090A0F),
         ),
+        focusColor: const Color(0xFFBBB5FF),
+        materialTapTargetSize: MaterialTapTargetSize.padded,
+        filledButtonTheme: FilledButtonThemeData(
+            style: FilledButton.styleFrom(
+          minimumSize: const Size(48, 48),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        )),
         appBarTheme: const AppBarTheme(
           backgroundColor: Color(0xFF11141C),
           elevation: 0,
