@@ -108,7 +108,10 @@
   function activateTab(tabName) {
     state.activeTab = tabName;
     document.querySelectorAll(".nav-btn").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.tab === tabName);
+      const current = btn.dataset.tab === tabName;
+      btn.classList.toggle("active", current);
+      if (current) btn.setAttribute("aria-current", "page");
+      else btn.removeAttribute("aria-current");
     });
     document.querySelectorAll(".tab-panel").forEach((panel) => {
       panel.classList.toggle("active", panel.id === `tab-${tabName}`);
@@ -118,9 +121,8 @@
       loadDevices();
     } else if (tabName === "config") {
       loadConfig();
-    } else if (tabName === "logs") {
-      loadLogs();
     }
+    syncLogsAutoRefresh();
   }
 
   // ==========================================
@@ -128,6 +130,21 @@
   // ==========================================
   function renderStatus(data) {
     const srv = data.server || {};
+    const running = srv.state === "running";
+    const paired = data.devices_count > 0;
+    setText($("homeState"), running ? "Host disponible" : srv.status_label || "Host detenido");
+    setText($("homeDetail"), running
+      ? (paired ? `${data.devices_count} dispositivos vinculados a este PC.` : "Vincula tu primer teléfono para controlar este PC.")
+      : "Consulta el diagnóstico para recuperar la conexión.");
+    const qrButton = $("btnOpenQr");
+    const placement = running && !paired ? $("homeActions") : $("diagnosticActions");
+    if (qrButton.parentElement !== placement) placement.appendChild(qrButton);
+    qrButton.classList.remove("hidden");
+    qrButton.classList.toggle("btn-primary", running && !paired);
+    qrButton.classList.toggle("btn-secondary", !running || paired);
+    $("btnManageDevices").classList.toggle("hidden", !running || !paired);
+    $("btnHomeDiagnostic").classList.toggle("hidden", running);
+    $("diagnosticData").hidden = false;
     const ts = data.tailscale || {};
     const dc = data.discord || {};
     const sp = data.spotify || {};
@@ -264,6 +281,16 @@
       const data = await apiRequest("/api/status");
       renderStatus(data);
     } catch (_err) {
+      setText($("homeState"), "Se perdió la conexión con el Host");
+      setText($("homeDetail"), "Los datos del servidor están temporalmente fuera de alcance.");
+      setText($("navDevicesCount"), "—");
+      $("diagnosticData").hidden = true;
+      $("tlsErrorBanner").classList.add("hidden");
+      const qrButton = $("btnOpenQr");
+      if (qrButton.parentElement !== $("diagnosticActions")) $("diagnosticActions").appendChild(qrButton);
+      setClass(qrButton, "btn btn-secondary");
+      $("btnManageDevices").classList.add("hidden");
+      $("btnHomeDiagnostic").classList.remove("hidden");
       setPill($("pillTlsState"), "Panel desconectado", "danger");
     } finally {
       state.statusInFlight = false;
@@ -546,7 +573,7 @@
       sub.className = "device-sub mono";
       const shortId = dev.device_id ? `${dev.device_id.slice(0, 16)}...` : "—";
       sub.textContent = `ID: ${shortId} · Vinculado: ${formatTimestamp(dev.registered_at)}`;
-      sub.title = dev.device_id || "";
+
 
       meta.appendChild(title);
       meta.appendChild(sub);
@@ -604,8 +631,13 @@
     try {
       const data = await apiRequest("/api/devices");
       state.devices = data.devices || [];
+      $("devicesMessage").textContent = "";
       renderDevicesList();
     } catch (err) {
+      state.devices = [];
+      $("devicesList").replaceChildren();
+      $("devicesEmpty").classList.add("hidden");
+      setText($("devicesMessage"), "No se pudo consultar la lista de dispositivos.");
       showToast(err.message, "danger");
     }
   }
@@ -675,7 +707,11 @@
       $("cfgSpotifyClientId").value = "";
       $("cfgSpotifyClientSecret").value = "";
       $("cfgSpotifyRedirectUri").value = sp.redirect_uri || "";
+      setText($("configMessage"), "");
+      document.querySelectorAll(".config-form").forEach(form => form.inert = false);
     } catch (err) {
+      setText($("configMessage"), "Ajustes no disponibles. Pulsa Recargar para volver a consultarlos.");
+      document.querySelectorAll(".config-form").forEach(form => form.inert = true);
       showToast(err.message, "danger");
     }
   }
@@ -860,6 +896,9 @@
       consoleEl.appendChild(fragment);
       consoleEl.scrollTop = prevScrollTop;
     } catch (err) {
+      setText($("logsMeta"), "Registro no disponible");
+      $("logsConsole").replaceChildren();
+      state.lastLogsSignature = null;
       showToast(err.message, "danger");
     } finally {
       state.logsInFlight = false;
@@ -871,11 +910,12 @@
       window.clearInterval(state.logsTimerId);
       state.logsTimerId = null;
     }
-    if ($("chkAutoRefreshLogs").checked) {
+    const visible = state.activeTab === "status" && $("diagnostic").open &&
+      !$("tab-logs").classList.contains("hidden") && !document.hidden;
+    if (visible) loadLogs();
+    if (visible && $("chkAutoRefreshLogs").checked) {
       state.logsTimerId = window.setInterval(() => {
-        if (state.activeTab === "logs") {
-          loadLogs();
-        }
+        loadLogs();
       }, 5000);
     }
   }
@@ -888,6 +928,22 @@
       btn.addEventListener("click", () => activateTab(btn.dataset.tab));
     });
 
+    $("btnManageDevices").addEventListener("click", () => {
+      activateTab("devices");
+      document.querySelector('[data-tab="devices"]').focus();
+    });
+    $("btnHomeDiagnostic").addEventListener("click", () => {
+      $("diagnostic").open = true;
+      $("diagnostic").querySelector("summary").focus();
+    });
+    const logsButton = document.querySelector('[data-tab="logs"]');
+    logsButton.addEventListener("click", () => {
+      const hidden = $("tab-logs").classList.toggle("hidden");
+      logsButton.setAttribute("aria-expanded", String(!hidden));
+      syncLogsAutoRefresh();
+    });
+    $("diagnostic").addEventListener("toggle", syncLogsAutoRefresh);
+    document.addEventListener("visibilitychange", syncLogsAutoRefresh);
     $("btnRetryHeader").addEventListener("click", retryServerStart);
     $("btnRetryBanner").addEventListener("click", retryServerStart);
     $("btnCheckHostUpdate").addEventListener("click", checkHostUpdate);
@@ -1002,7 +1058,6 @@
   document.addEventListener("DOMContentLoaded", () => {
     bindEvents();
     refreshStatus();
-    loadConfig();
     syncLogsAutoRefresh();
     state.statusTimerId = window.setInterval(refreshStatus, 3000);
   });
