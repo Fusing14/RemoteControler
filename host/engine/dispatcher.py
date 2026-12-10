@@ -327,7 +327,7 @@ class CommandDispatcher:
                 )
             elif envelope.command_id == CommandCatalog.SPOTIFY_STATUS:
                 assert isinstance(parsed_payload, SpotifyStatusPayload)
-                extra_data = get_spotify_status()
+                extra_data = get_spotify_status(include_lyrics=parsed_payload.include_lyrics)
             elif envelope.command_id == CommandCatalog.SPOTIFY_ACTION:
                 assert isinstance(parsed_payload, SpotifyActionPayload)
                 extra_data = execute_spotify_action(

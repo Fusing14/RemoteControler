@@ -586,6 +586,7 @@ class DiscordActionPayload(BaseModel):
 class SpotifyStatusPayload(BaseModel):
     """Payload para consultar el estado en tiempo real de Spotify (pista, cola y letra)."""
     model_config = ConfigDict(extra="forbid", frozen=True)
+    include_lyrics: bool = Field(default=False, strict=True)
 
 
 AllowedSpotifyAction = Literal[
