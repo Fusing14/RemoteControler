@@ -42,6 +42,10 @@ class MainActivity : FlutterActivity() {
     private var isRecording = false
     @Volatile
     private var activeSampleRate = 48000
+    private var permissionReply: MethodChannel.Result? = null
+    private var startReply: MethodChannel.Result? = null
+    private var foreground = false
+    @Volatile
     private var audioRecord: AudioRecord? = null
     private var recordingThread: Thread? = null
     private var micEventSink: EventChannel.EventSink? = null
@@ -155,31 +159,38 @@ class MainActivity : FlutterActivity() {
         // 2. Canal de control de micrófono (permisos y estado)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MIC_METHOD_CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
-                "hasPermission" -> {
-                    val granted = ContextCompat.checkSelfPermission(
-                        this,
-                        Manifest.permission.RECORD_AUDIO
-                    ) == PackageManager.PERMISSION_GRANTED
-                    result.success(granted)
-                }
                 "requestPermission" -> {
-                    ActivityCompat.requestPermissions(
-                        this,
-                        arrayOf(Manifest.permission.RECORD_AUDIO),
-                        RECORD_AUDIO_REQ_CODE
-                    )
-                    result.success(true)
+                    when {
+                        !foreground || permissionReply != null -> result.success(false)
+                        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+                            PackageManager.PERMISSION_GRANTED -> result.success(true)
+                        else -> {
+                            permissionReply = result
+                            try {
+                                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), RECORD_AUDIO_REQ_CODE)
+                            } catch (_: Exception) {
+                                permissionReply = null
+                                result.success(false)
+                            }
+                        }
+                    }
                 }
                 "startMic" -> {
-                    startRecording()
-                    result.success(isRecording)
-                }
-                "getMicSampleRate" -> {
-                    result.success(activeSampleRate)
+                    if (!foreground || audioRecord != null || startReply != null || micEventSink == null) {
+                        result.success(0)
+                    } else {
+                        startReply = result
+                        try {
+                            startRecording()
+                        } catch (_: Exception) {
+                            stopRecording()
+                        }
+                        if (!isRecording) finishStart(0)
+                    }
                 }
                 "stopMic" -> {
-                    stopRecording()
-                    result.success(true)
+                    if (stopRecording()) result.success(null)
+                    else result.error("MIC_STOP", "No se pudo liberar el micrófono.", null)
                 }
                 else -> result.notImplemented()
             }
@@ -190,7 +201,6 @@ class MainActivity : FlutterActivity() {
             object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                     micEventSink = events
-                    startRecording()
                 }
 
                 override fun onCancel(arguments: Any?) {
@@ -344,18 +354,36 @@ class MainActivity : FlutterActivity() {
         try {
             activeSampleRate = selectedRate
             audioRecord = record
-            isRecording = true
             record.startRecording()
-
+            check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+            isRecording = true
+            val delivering = java.util.concurrent.atomic.AtomicBoolean(false)
             recordingThread = Thread {
-                // Bloques compactos de 20 ms (ej. 960 frames * 2 bytes = 1920 bytes @ 48 kHz)
                 val buffer = ByteArray(selectedChunkBytes)
-                while (isRecording) {
-                    val read = record.read(buffer, 0, buffer.size)
-                    if (read > 0) {
-                        val base64Chunk = Base64.encodeToString(buffer, 0, read, Base64.NO_WRAP)
+                try {
+                    while (audioRecord === record && isRecording) {
+                        val read = record.read(buffer, 0, buffer.size)
+                        if (read <= 0) break
+                        if (!delivering.compareAndSet(false, true)) continue
+                        val chunk = Base64.encodeToString(buffer, 0, read, Base64.NO_WRAP)
                         runOnUiThread {
-                            micEventSink?.success(base64Chunk)
+                            try {
+                                if (audioRecord === record && foreground && isRecording) {
+                                    finishStart(activeSampleRate)
+                                    micEventSink?.success(chunk)
+                                }
+                            } finally {
+                                delivering.set(false)
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    // Reportar únicamente el estado de la captura.
+                } finally {
+                    runOnUiThread {
+                        if (audioRecord === record && isRecording) {
+                            stopRecording()
+                            micEventSink?.error("MIC_READ", "Captura interrumpida.", null)
                         }
                     }
                 }
@@ -370,25 +398,59 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    @Synchronized
-    private fun stopRecording() {
+    private fun finishStart(rate: Int) {
+        val reply = startReply
+        startReply = null
+        reply?.success(rate)
+    }
+
+    private fun stopRecording(): Boolean {
         isRecording = false
+        finishStart(0)
+        val record = audioRecord ?: return true
         try {
-            audioRecord?.stop()
-            audioRecord?.release()
+            record.stop()
         } catch (_: Exception) {
-        } finally {
+            // release también es necesario si stop falla.
+        }
+        return try {
+            record.release()
             audioRecord = null
             recordingThread = null
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, permissions, results)
+        if (code == RECORD_AUDIO_REQ_CODE) {
+            val reply = permissionReply
+            permissionReply = null
+            reply?.success(results.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        foreground = true
+    }
+
     override fun onPause() {
+        foreground = false
+        if (audioRecord != null) {
+            stopRecording()
+            micEventSink?.error("MIC_PAUSED", "Captura detenida.", null)
+        }
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         super.onPause()
     }
 
     override fun onDestroy() {
+        foreground = false
+        permissionReply?.success(false)
+        permissionReply = null
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         stopRecording()
         super.onDestroy()
