@@ -104,6 +104,7 @@ class RemoteControlClient {
   Stream<PcNotificationEvent> get notificationStream =>
       _notificationController.stream;
   DeckConnectionState get state => _state;
+  // Identidad opaca del canal para invalidar operaciones al reconectar.
   Object? get sessionIdentity => _channel;
   bool get isConnected => _state == DeckConnectionState.connected;
   int get lastLatencyMs => _lastLatencyMs;
