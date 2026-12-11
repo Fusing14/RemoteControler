@@ -1,3 +1,5 @@
+import 'package:remote_controler_mobile/services/standby_service.dart';
+import 'package:remote_controler_mobile/ui/widgets/standby_wrapper.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +10,7 @@ import 'package:remote_controler_mobile/ui/utils/spotify_route_observer.dart';
 class _Client implements RemoteControlClient {
   final changes = StreamController<DeckConnectionState>.broadcast();
   int requests = 0;
+  Completer<Map<String, dynamic>>? pending;
   @override
   bool isConnected = true;
   @override
@@ -16,7 +19,8 @@ class _Client implements RemoteControlClient {
   Future<Map<String, dynamic>> getSpotifyStatus(
       {bool Function()? lyricsVisible}) async {
     if (lyricsVisible?.call() == true) requests++;
-    return {'status': 'ERROR', 'message': 'Fixture'};
+    return pending?.future ??
+        Future.value({'status': 'ERROR', 'message': 'Fixture'});
   }
 
   @override
@@ -27,7 +31,8 @@ void main() {
   testWidgets(
       'Spotify cubierto, desconectado o en segundo plano no pide letras',
       (tester) async {
-    final client = _Client();
+    final lateReply = Completer<Map<String, dynamic>>();
+    final client = _Client()..pending = lateReply;
     final nav = GlobalKey<NavigatorState>();
     await tester.pumpWidget(MaterialApp(
         navigatorKey: nav,
@@ -35,6 +40,21 @@ void main() {
         home: SpotifyScreen(controlClient: client)));
     await tester.pump();
     expect(client.requests, greaterThan(0));
+    StandbyController.notifier.value = const StandbyState(
+        enabled: true,
+        isStandbyActive: true,
+        isSuppressed: false,
+        isAppForeground: true);
+    final standby = client.requests;
+    await tester.pump(const Duration(seconds: 4));
+    expect(client.requests, standby);
+    client.pending = null;
+    StandbyController.notifier.value = StandbyState.initial;
+    expect(client.requests, standby);
+    lateReply.complete({'status': 'ERROR', 'message': 'Respuesta caducada'});
+    await tester.pump();
+    expect(client.requests, standby + 1);
+    expect(find.text('Respuesta caducada'), findsNothing);
     nav.currentState!
         .push(MaterialPageRoute<void>(builder: (_) => const Scaffold()));
     await tester.pumpAndSettle();

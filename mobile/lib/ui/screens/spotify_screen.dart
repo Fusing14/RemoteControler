@@ -1,5 +1,6 @@
 import 'dart:async';
 import '../utils/spotify_route_observer.dart';
+import '../widgets/standby_wrapper.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -42,10 +43,12 @@ class _SpotifyScreenState extends State<SpotifyScreen>
   ModalRoute<dynamic>? _route;
   StreamSubscription<DeckConnectionState>? _connection;
   bool? _active;
+  int _visibilityEpoch = 0;
   bool _covered = false;
   bool get _visible =>
       mounted &&
       !_covered &&
+      !StandbyController.notifier.value.isStandbyActive &&
       _route?.isCurrent == true &&
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
       widget.controlClient.isConnected;
@@ -55,6 +58,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
     if (active == _active) return;
     _active = active;
     ++_stateEpoch;
+    ++_visibilityEpoch;
     _stopTimers();
     if (active) {
       _fetchStatus();
@@ -126,8 +130,22 @@ class _SpotifyScreenState extends State<SpotifyScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    StandbyController.notifier.addListener(_syncVisibility);
     _connection =
         widget.controlClient.stateStream.listen((_) => _syncVisibility());
+  }
+
+  @override
+  void didUpdateWidget(SpotifyScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (identical(widget.controlClient, oldWidget.controlClient)) return;
+    _connection?.cancel();
+    _connection =
+        widget.controlClient.stateStream.listen((_) => _syncVisibility());
+    _status = null;
+    _lastTrackId = null;
+    _active = null;
+    _syncVisibility();
   }
 
   @override
@@ -135,6 +153,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
     _stopTimers();
     spotifyRouteObserver.unsubscribe(this);
     _connection?.cancel();
+    StandbyController.notifier.removeListener(_syncVisibility);
     _lyricsScrollController.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -244,6 +263,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
     if (_isSendingAction && !force) return;
     _isRequestInFlight = true;
     final requestEpoch = _stateEpoch;
+    final visibilityEpoch = _visibilityEpoch;
 
     try {
       final res = await widget.controlClient.getSpotifyStatus(
@@ -314,6 +334,8 @@ class _SpotifyScreenState extends State<SpotifyScreen>
       }
     } finally {
       _isRequestInFlight = false;
+      if (_visible && visibilityEpoch != _visibilityEpoch)
+        unawaited(_fetchStatus());
     }
   }
 
