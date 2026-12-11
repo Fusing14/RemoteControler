@@ -1439,11 +1439,19 @@ def _execute_basic_media_fallback(action: str) -> Dict[str, Any]:
 
 
 def _play_queue_track(uri: str) -> Dict[str, Any]:
-    ok, player, _ = _spotify_api_call_with_refresh("GET", "/me/player", timeout_seconds=2.0)
-    device = player.get("device") if ok and isinstance(player, dict) else None
-    if not (isinstance(device, dict) and device.get("is_active") and not device.get("is_restricted")
-            and device.get("type") == "Computer" and isinstance(device.get("id"), str)
-            and device["id"] and str(device.get("name", "")).casefold() == socket.gethostname().casefold()):
+    ok, data, _ = _spotify_api_call_with_refresh("GET", "/me/player/devices", timeout_seconds=2.0)
+    devices = data.get("devices") if ok and isinstance(data, dict) else None
+    if not isinstance(devices, list) or not all(isinstance(d, dict) for d in devices):
+        raise SpotifyControllerError("No se pudo verificar el dispositivo Spotify.")
+    name = socket.gethostname().casefold()
+    matches = [d for d in devices if str(d.get("name") or "").casefold() == name]
+    if len(matches) != 1:
+        raise SpotifyControllerError("El nombre de este PC debe identificar un único dispositivo Spotify.")
+    device = matches[0]
+    if (device.get("type") != "Computer" or device.get("is_active") is not True
+            or device.get("is_restricted") is not False or not isinstance(device.get("id"), str)
+            or not device["id"].strip() or sum(d.get("id") == device["id"] for d in devices) != 1
+            or sum(d.get("is_active") is True for d in devices) != 1):
         raise SpotifyControllerError("Activa Spotify en este PC antes de reproducir una pista.")
     ok, queue, _ = _spotify_api_call_with_refresh("GET", "/me/player/queue", timeout_seconds=2.0)
     if not ok or not any(item["play_uri"] == uri for item in parse_spotify_queue(queue)):

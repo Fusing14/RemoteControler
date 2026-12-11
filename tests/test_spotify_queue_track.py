@@ -9,7 +9,7 @@ from host.engine.handlers import spotify_controller as spotify
 
 URI = "spotify:track:" + "A" * 22
 TRACK = {"type": "track", "name": "Fixture", "uri": URI}
-DEVICE = {"id": "test-pc", "name": "Fixture", "type": "Computer", "is_active": True}
+DEVICE = {"id": "test-pc", "name": "Fixture", "type": "Computer", "is_active": True, "is_restricted": False}
 
 
 @pytest.mark.parametrize("payload", [
@@ -31,7 +31,7 @@ def test_unsupported_items_remain_visible(change):
 
 @pytest.mark.parametrize("status", [204, 403, 404, 429, None])
 def test_select_later_duplicate_or_report_failure_once(status):
-    responses = [(True, {"device": DEVICE}, 200),
+    responses = [(True, {"devices": [DEVICE]}, 200),
                  (True, {"queue": [{**TRACK, "uri": URI.replace("A", "B")}, TRACK, TRACK]}, 200),
                  (status == 204, None, status)]
     with patch.object(spotify.socket, "gethostname", return_value="Fixture"), patch.object(
@@ -50,7 +50,21 @@ def test_select_later_duplicate_or_report_failure_once(status):
 def test_wrong_device_or_stale_queue_never_writes(device, queue):
     with patch.object(spotify.socket, "gethostname", return_value="Fixture"), patch.object(
         spotify, "_spotify_api_call_with_refresh",
-        side_effect=[(True, {"device": device}, 200), (True, queue, 200)]
+        side_effect=[(True, {"devices": [device]}, 200), (True, queue, 200)]
     ) as api, pytest.raises(spotify.SpotifyControllerError):
         spotify._play_queue_track(URI)
     assert all(call.args[0] == "GET" for call in api.call_args_list)
+
+@pytest.mark.parametrize("data", [
+    {"devices": [DEVICE, {**DEVICE, "id": "other", "name": "FIXTURE", "is_active": False}]},
+    {"devices": [DEVICE, {**DEVICE, "name": "Other", "is_active": False}]},
+    {"devices": [DEVICE, {**DEVICE, "id": "other", "name": "Other"}]},
+    {"devices": [{**DEVICE, "is_restricted": True}]},
+    {"devices": []}, {}, None,
+])
+def test_ambiguous_or_unavailable_inventory_blocks_playback(data):
+    with patch.object(spotify.socket, "gethostname", return_value="Fixture"), patch.object(
+            spotify, "_spotify_api_call_with_refresh", return_value=(True, data, 200)) as api:
+        with pytest.raises(spotify.SpotifyControllerError):
+            spotify._play_queue_track(URI)
+    api.assert_called_once_with("GET", "/me/player/devices", timeout_seconds=2.0)
