@@ -14,6 +14,8 @@ class _Client implements RemoteControlClient {
   @override
   bool isConnected = true;
   @override
+  final Object sessionIdentity = Object();
+  @override
   Stream<DeckConnectionState> get stateStream => changes.stream;
   @override
   Future<Map<String, dynamic>> getSpotifyStatus(
