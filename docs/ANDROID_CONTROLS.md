@@ -1,0 +1,102 @@
+# Inventario funcional Android
+
+Base `9c822cb`. Cada fila cuenta una operación o familia de gestos del componente indicado. Las variantes horizontales y verticales comparten fila. La validación táctil queda abierta.
+
+| ID | Capacidad/control | Pantalla o componente original | Disponibilidad | Destino | Prueba | Estado |
+|---|---|---|---|---|---|---|
+| AND-001 | Seleccionar PC | DeckHeaderBar | siempre | Cabecera | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-002 | Reconectar | DeckHeaderBar | siempre | Cabecera | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-003 | Fondo de pantalla | DeckHeaderBar | siempre | Cabecera | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-004 | Preferencias de notificación | DeckHeaderBar | siempre | Cabecera | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-005 | Reposo automático | DeckHeaderBar | siempre | Cabecera | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-006 | Buscar e instalar actualización | DeckHeaderBar | siempre | Cabecera | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-007 | Desvincular teléfono | DeckHeaderBar | siempre | Cabecera | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-008 | Reparar vínculo TLS | DeckHeaderBar | siempre | Cabecera | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-009 | Consultar estado | HostsManagerScreen | equipos guardados | Selector de PC | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-010 | Seleccionar equipo | HostsManagerScreen | equipos guardados | Selector de PC | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-011 | Renombrar equipo | HostsManagerScreen | equipos guardados | Selector de PC | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-012 | Eliminar equipo | HostsManagerScreen | equipos guardados | Selector de PC | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-013 | Añadir por QR | HostsManagerScreen | equipos guardados | Selector de PC | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-014 | Escanear QR | ScannerScreen | inicio o reparación | Emparejamiento | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-015 | Introducir payload manual | ScannerScreen | inicio o reparación | Emparejamiento | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-016 | Confirmar vinculación | ScannerScreen | inicio o reparación | Emparejamiento | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-017 | Anterior | DeckMediaControls | sesión de control | Mando | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-018 | Reproducir o pausar | DeckMediaControls | sesión de control | Mando | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-019 | Siguiente | DeckMediaControls | sesión de control | Mando | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-020 | Silenciar | DeckMediaControls | sesión de control | Mando | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-021 | Subir volumen | DeckMediaControls | sesión de control | Mando | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-022 | Bajar volumen | DeckMediaControls | sesión de control | Mando | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-023 | Bloquear | DeckSystemGrid | sesión y confirmación | Mando → Energía | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-024 | Suspender | DeckSystemGrid | sesión y confirmación | Mando → Energía | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-025 | Reiniciar | DeckSystemGrid | sesión y confirmación | Mando → Energía | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-026 | Apagar | DeckSystemGrid | sesión y confirmación | Mando → Energía | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-027 | Iniciar micrófono | DeckSystemGrid | permiso y sesión | Herramientas | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-028 | Detener micrófono | DeckSystemGrid | permiso y sesión | Herramientas | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-029 | Consultar o refrescar | SpotifyScreen | integración y sesión | Mando → Spotify | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-030 | Anterior | SpotifyScreen | integración y sesión | Mando → Spotify | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-031 | Reproducir o pausar | SpotifyScreen | integración y sesión | Mando → Spotify | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-032 | Siguiente | SpotifyScreen | integración y sesión | Mando → Spotify | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-033 | Buscar posición | SpotifyScreen | integración y sesión | Mando → Spotify | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-034 | Aleatorio | SpotifyScreen | integración y sesión | Mando → Spotify | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-035 | Repetición | SpotifyScreen | integración y sesión | Mando → Spotify | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-036 | Volumen | SpotifyScreen | integración y sesión | Mando → Spotify | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-037 | Guardar o quitar favorito | SpotifyScreen | integración y sesión | Mando → Spotify | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-038 | Consultar cola | SpotifyScreen | integración y sesión | Mando → Spotify | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-039 | Letras sincronizadas o planas | SpotifyScreen | integración y sesión | Mando → Spotify | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-040 | Consultar estado | DiscordScreen | estado de Discord | Mando → Discord | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-041 | Silenciar micrófono | DiscordScreen | estado de Discord | Mando → Discord | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-042 | Ensordecer | DiscordScreen | estado de Discord | Mando → Discord | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-043 | Finalizar llamada | DiscordScreen | estado de Discord | Mando → Discord | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-044 | Responder o rechazar llamada | DiscordScreen | estado de Discord | Mando → Discord | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-045 | Participantes | DiscordScreen | estado de Discord | Mando → Discord | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-046 | Iniciar o detener Go Live | DiscordScreen | estado de Discord | Mando → Discord | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-047 | Seleccionar ventana | DiscordScreen | estado de Discord | Mando → Discord | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-048 | Preferencias de transmisión | DiscordScreen | estado de Discord | Mando → Discord | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-049 | Abrir favorito | AppsScreen | según biblioteca del PC | Mando → Favoritos y aplicaciones | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-050 | Añadir favorito | AppsScreen | según biblioteca del PC | Mando → Favoritos y aplicaciones | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-051 | Eliminar favorito | AppsScreen | según biblioteca del PC | Mando → Favoritos y aplicaciones | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-052 | Buscar aplicaciones | AppsScreen | según biblioteca del PC | Mando → Favoritos y aplicaciones | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-053 | Lanzar aplicación | AppsScreen | según biblioteca del PC | Mando → Favoritos y aplicaciones | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-054 | Buscar juegos | AppsScreen | según biblioteca del PC | Mando → Favoritos y aplicaciones | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-055 | Lanzar juego | AppsScreen | según biblioteca del PC | Mando → Favoritos y aplicaciones | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-056 | Listar procesos | AppsScreen | según biblioteca del PC | Mando → Favoritos y aplicaciones | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-057 | Cerrar proceso | AppsScreen | según biblioteca del PC | Mando → Favoritos y aplicaciones | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-058 | Forzar cierre | AppsScreen | según biblioteca del PC | Mando → Favoritos y aplicaciones | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-059 | Refrescar o reintentar | AppsScreen | según biblioteca del PC | Mando → Favoritos y aplicaciones | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-060 | Movimiento y desplazamiento | InputPadScreen | sesión | Herramientas → Touchpad | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-061 | Clic izquierdo | InputPadScreen | sesión | Herramientas → Touchpad | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-062 | Doble clic | InputPadScreen | sesión | Herramientas → Touchpad | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-063 | Clic derecho | InputPadScreen | sesión | Herramientas → Touchpad | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-064 | Teclado y texto | InputPadScreen | sesión | Herramientas → Touchpad | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-065 | Enter | InputPadScreen | sesión | Herramientas → Touchpad | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-066 | Borrar | InputPadScreen | sesión | Herramientas → Touchpad | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-067 | Escape | InputPadScreen | sesión | Herramientas → Touchpad | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-068 | Copiar | InputPadScreen | sesión | Herramientas → Touchpad | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-069 | Pegar | InputPadScreen | sesión | Herramientas → Touchpad | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-070 | Deshacer | InputPadScreen | sesión | Herramientas → Touchpad | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-071 | Tab | InputPadScreen | sesión | Herramientas → Touchpad | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-072 | Alt+Tab | InputPadScreen | sesión | Herramientas → Touchpad | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-073 | Win+D | InputPadScreen | sesión | Herramientas → Touchpad | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-074 | Seleccionar monitor o todos | ScreenViewerScreen | sesión y captura | Herramientas → Pantalla | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-075 | Alternar calidad | ScreenViewerScreen | sesión y captura | Herramientas → Pantalla | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-076 | Restablecer zoom | ScreenViewerScreen | sesión y captura | Herramientas → Pantalla | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-077 | Zoom y desplazamiento | ScreenViewerScreen | sesión y captura | Herramientas → Pantalla | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-078 | Interacción táctil remota | ScreenViewerScreen | sesión y captura | Herramientas → Pantalla | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-079 | Pausar o reanudar | ScreenViewerScreen | sesión y captura | Herramientas → Pantalla | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-080 | Expandir controles horizontales | ScreenViewerScreen | sesión y captura | Herramientas → Pantalla | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-081 | Salir o reintentar | ScreenViewerScreen | sesión y captura | Herramientas → Pantalla | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-082 | Ver cámara | CameraViewerScreen | cámara disponible | Herramientas → Cámara | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-083 | Controlar captura y reintentar | CameraViewerScreen | cámara disponible | Herramientas → Cámara | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-084 | Brillo | QuickSettingsScreen | según hardware | Herramientas → Centro de control | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-085 | Wi-Fi | QuickSettingsScreen | según hardware | Herramientas → Centro de control | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-086 | Bluetooth | QuickSettingsScreen | según hardware | Herramientas → Centro de control | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-087 | Luz nocturna | QuickSettingsScreen | según hardware | Herramientas → Centro de control | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-088 | Refrescar estado o reintentar | QuickSettingsScreen | según hardware | Herramientas → Centro de control | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-089 | Ver CPU RAM y GPU | SystemMonitorScreen | sesión | Herramientas → Monitor | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-090 | Pausar o reanudar lectura | SystemMonitorScreen | sesión | Herramientas → Monitor | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-091 | Refrescar | SystemMonitorScreen | sesión | Herramientas → Monitor | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-092 | Preferencias de métricas | SystemMonitorScreen | sesión | Herramientas → Monitor | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-093 | Volumen maestro | AudioMixerScreen | sesiones de audio | Herramientas → Mezclador | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-094 | Volumen por aplicación | AudioMixerScreen | sesiones de audio | Herramientas → Mezclador | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-095 | Silenciar o activar audio | AudioMixerScreen | sesiones de audio | Herramientas → Mezclador | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-096 | Refrescar sesiones | AudioMixerScreen | sesiones de audio | Herramientas → Mezclador | Recorrido de aceptación con fixture y dispositivo | Inventariada |
