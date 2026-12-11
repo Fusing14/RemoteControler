@@ -598,6 +598,7 @@ AllowedSpotifyAction = Literal[
     "seek",
     "set_volume",
     "toggle_like",
+    "play_queue_track",
 ]
 
 
@@ -605,6 +606,7 @@ class SpotifyActionPayload(BaseModel):
     """Payload validado por lista blanca cerrada para acciones de control de Spotify."""
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    track_uri: Optional[str] = Field(default=None, pattern=r"^spotify:track:[A-Za-z0-9]{22}$")
     action: AllowedSpotifyAction = Field(..., description="Acción de Spotify permitida.")
     position_ms: Optional[int] = Field(
         default=None,
@@ -621,6 +623,8 @@ class SpotifyActionPayload(BaseModel):
 
     @model_validator(mode="after")
     def validate_spotify_action(self) -> "SpotifyActionPayload":
+        if (self.action == "play_queue_track") != (self.track_uri is not None):
+            raise ValueError("track_uri solo se admite y se requiere para reproducir una pista de la cola.")
         if self.action == "seek" and self.position_ms is None:
             raise ValueError("position_ms es obligatorio cuando action es 'seek'.")
         if self.action != "seek" and self.position_ms is not None:

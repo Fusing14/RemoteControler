@@ -1661,86 +1661,153 @@ class _SpotifyScreenState extends State<SpotifyScreen>
     );
   }
 
+  int? _pendingQueueIndex;
+
+  Future<void> _playQueueTrack(SpotifyQueueItem item, int index) async {
+    final uri = item.playUri;
+    final client = widget.controlClient;
+    if (uri == null || _isSendingAction || !client.isConnected) return;
+    final session = client.sessionIdentity;
+    bool valid() =>
+        mounted &&
+        client == widget.controlClient &&
+        client.isConnected &&
+        session == client.sessionIdentity &&
+        ModalRoute.of(context)?.isCurrent == true &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    if (!valid()) return;
+    ++_stateEpoch;
+    setState(() {
+      _pendingQueueIndex = index;
+      _isSendingAction = true;
+    });
+    try {
+      final reply = await client.sendCommand(
+          commandId: 'SPOTIFY_ACTION',
+          payload: {'action': 'play_queue_track', 'track_uri': uri},
+          sessionValid: valid,
+          timeout: const Duration(seconds: 9));
+      if (!valid()) return;
+      if (reply['status'] != 'SUCCESS') {
+        setState(() => _errorMessage =
+            reply['message']?.toString() ?? 'Reproducción rechazada.');
+      } else {
+        await _fetchStatus(force: true);
+      }
+    } catch (_) {
+      if (valid())
+        setState(
+            () => _errorMessage = 'Resultado desconocido. Actualiza Spotify.');
+    } finally {
+      if (mounted)
+        setState(() {
+          _pendingQueueIndex = null;
+          _isSendingAction = false;
+        });
+    }
+  }
+
   Widget _buildQueueItemRow(SpotifyQueueItem item, int index) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-      decoration: BoxDecoration(
-        color: const Color(0xFF191E2D).withOpacity(0.82),
-        borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: const Color(0xFF232A3E)),
-      ),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 18,
-            child: Text(
-              '${index + 1}',
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: Color(0xFF64748B),
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                fontFeatures: _tabularFigures,
-              ),
-            ),
-          ),
-          const SizedBox(width: 6),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(7),
-            child: (item.albumArtUrl != null &&
-                    item.albumArtUrl!.startsWith('https://'))
-                ? Image.network(
-                    item.albumArtUrl!,
-                    width: 36,
-                    height: 36,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) => _buildQueueArtFallback(),
-                  )
-                : _buildQueueArtFallback(),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  item.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
+    final enabled = item.playUri != null &&
+        widget.controlClient.isConnected &&
+        !_isSendingAction;
+    return Semantics(
+        button: true,
+        enabled: enabled,
+        child: Tooltip(
+            message: item.playUri == null
+                ? 'Pista no reproducible'
+                : 'Reproducir ${item.title} de ${item.artist}',
+            child: InkWell(
+                onTap: enabled ? () => _playQueueTrack(item, index) : null,
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF191E2D).withOpacity(0.82),
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(color: const Color(0xFF232A3E)),
                   ),
-                ),
-                const SizedBox(height: 1),
-                Text(
-                  item.artist,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Color(0xFF94A3B8),
-                    fontSize: 11,
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 18,
+                        child: Text(
+                          '${index + 1}',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: Color(0xFF64748B),
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            fontFeatures: _tabularFigures,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(7),
+                        child: (item.albumArtUrl != null &&
+                                item.albumArtUrl!.startsWith('https://'))
+                            ? Image.network(
+                                item.albumArtUrl!,
+                                width: 36,
+                                height: 36,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, __, ___) =>
+                                    _buildQueueArtFallback(),
+                              )
+                            : _buildQueueArtFallback(),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              item.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 1),
+                            Text(
+                              item.artist,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Color(0xFF94A3B8),
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (item.durationMs > 0) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          SpotifyStatusSnapshot.formatDurationMs(
+                              item.durationMs),
+                          style: const TextStyle(
+                            color: Color(0xFF64748B),
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: _tabularFigures,
+                          ),
+                        ),
+                      ],
+                      Icon(_pendingQueueIndex == index
+                          ? Icons.hourglass_top
+                          : item.playUri == null
+                              ? Icons.block
+                              : Icons.play_arrow),
+                    ],
                   ),
-                ),
-              ],
-            ),
-          ),
-          if (item.durationMs > 0) ...[
-            const SizedBox(width: 8),
-            Text(
-              SpotifyStatusSnapshot.formatDurationMs(item.durationMs),
-              style: const TextStyle(
-                color: Color(0xFF64748B),
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                fontFeatures: _tabularFigures,
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
+                ))));
   }
 
   Widget _buildQueueArtFallback() {

@@ -729,6 +729,7 @@ Map<String, dynamic>? _safeMap(dynamic value) {
 /// Elemento individual de la cola de reproducción de Spotify.
 class SpotifyQueueItem {
   final String? trackId;
+  final String? playUri;
   final String title;
   final String artist;
   final String? album;
@@ -737,6 +738,7 @@ class SpotifyQueueItem {
 
   const SpotifyQueueItem({
     this.trackId,
+    this.playUri,
     required this.title,
     required this.artist,
     this.album,
@@ -753,6 +755,10 @@ class SpotifyQueueItem {
     final rawDuration = _safeInt(map['duration_ms']);
 
     return SpotifyQueueItem(
+      playUri: RegExp(r'^spotify:track:[A-Za-z0-9]{22}$')
+              .hasMatch(map['play_uri']?.toString() ?? '')
+          ? map['play_uri'].toString()
+          : null,
       trackId: (rawId != null && rawId.isNotEmpty) ? rawId : null,
       title: rawTitle.isNotEmpty ? rawTitle : 'Pista sin título',
       artist: rawArtist.isNotEmpty ? rawArtist : 'Artista desconocido',

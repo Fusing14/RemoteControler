@@ -73,6 +73,7 @@ ALLOWED_SPOTIFY_ACTIONS = frozenset({
     "seek",
     "set_volume",
     "toggle_like",
+    "play_queue_track",
 })
 
 SPOTIFY_PROCESS_NAMES = frozenset({"spotify.exe"})
@@ -866,7 +867,12 @@ def parse_spotify_queue(
         )
         album_name = str(album_obj.get("name") or show_obj.get("name") or "").strip() or None
 
+        uri = entry.get("uri")
+        playable = (entry.get("type") == "track" and not entry.get("is_local")
+                    and entry.get("is_playable") is not False and not entry.get("restrictions")
+                    and isinstance(uri, str) and re.fullmatch(r"spotify:track:[A-Za-z0-9]{22}", uri))
         result.append({
+            "play_uri": uri if playable else None,
             "track_id": str(entry.get("id") or "").strip() or None,
             "title": title,
             "artist": _extract_artists_str(entry),
@@ -1432,10 +1438,39 @@ def _execute_basic_media_fallback(action: str) -> Dict[str, Any]:
     )
 
 
+def _play_queue_track(uri: str) -> Dict[str, Any]:
+    ok, data, _ = _spotify_api_call_with_refresh("GET", "/me/player/devices", timeout_seconds=2.0)
+    devices = data.get("devices") if ok and isinstance(data, dict) else None
+    if not isinstance(devices, list) or not all(isinstance(d, dict) for d in devices):
+        raise SpotifyControllerError("No se pudo verificar el dispositivo Spotify.")
+    name = socket.gethostname().casefold()
+    matches = [d for d in devices if str(d.get("name") or "").casefold() == name]
+    if len(matches) != 1:
+        raise SpotifyControllerError("El nombre de este PC debe identificar un único dispositivo Spotify.")
+    device = matches[0]
+    if (device.get("type") != "Computer" or device.get("is_active") is not True
+            or device.get("is_restricted") is not False or not isinstance(device.get("id"), str)
+            or not device["id"].strip() or sum(d.get("id") == device["id"] for d in devices) != 1
+            or sum(d.get("is_active") is True for d in devices) != 1):
+        raise SpotifyControllerError("Activa Spotify en este PC antes de reproducir una pista.")
+    ok, queue, _ = _spotify_api_call_with_refresh("GET", "/me/player/queue", timeout_seconds=2.0)
+    if not ok or not any(item["play_uri"] == uri for item in parse_spotify_queue(queue)):
+        raise SpotifyControllerError("Cola no disponible o pista caducada. Actualiza Spotify.")
+    ok, _, status = _spotify_api_call_with_refresh("PUT", "/me/player/play",
+        query={"device_id": device["id"]}, json_body={"uris": [uri]}, timeout_seconds=2.5)
+    if not ok:
+        message = {401: "Autoriza Spotify.", 403: "Comprueba los permisos y Spotify Premium.",
+                   404: "El dispositivo Spotify ya no está disponible.", 429: "Spotify ha limitado las solicitudes."}
+        raise SpotifyControllerError(message.get(status, "No se pudo confirmar la reproducción."))
+    invalidate_queue_cache()
+    return {"action": "play_queue_track", "status": "accepted"}
+
+
 def execute_spotify_action(
     action: str,
     position_ms: Optional[int] = None,
     volume_percent: Optional[int] = None,
+    track_uri: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Ejecuta una acción de Spotify validada estrictamente contra la lista blanca cerrada.
@@ -1461,6 +1496,11 @@ def execute_spotify_action(
     has_tokens = bool(creds and (creds.get("access_token") or creds.get("refresh_token")))
     if not has_tokens:
         return _execute_basic_media_fallback(clean_action)
+
+    if clean_action == "play_queue_track":
+        if not isinstance(track_uri, str) or not re.fullmatch(r"spotify:track:[A-Za-z0-9]{22}", track_uri):
+            raise ValueError("URI de pista no válida.")
+        return _play_queue_track(track_uri)
 
     # Ejecutar acción contra Spotify Web API
     if clean_action == "play_pause":

@@ -334,6 +334,7 @@ class CommandDispatcher:
                     action=parsed_payload.action,
                     position_ms=parsed_payload.position_ms,
                     volume_percent=parsed_payload.volume_percent,
+                    track_uri=parsed_payload.track_uri,
                 )
             elif envelope.command_id == CommandCatalog.QUICK_SETTINGS_STATUS:
                 assert isinstance(parsed_payload, QuickSettingsStatusPayload)
