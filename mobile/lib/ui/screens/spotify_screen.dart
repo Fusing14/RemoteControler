@@ -1,4 +1,7 @@
 import 'dart:async';
+import '../utils/spotify_route_observer.dart';
+import '../../services/spotify_status_requests.dart';
+import '../widgets/standby_wrapper.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -30,7 +33,7 @@ class SpotifyScreen extends StatefulWidget {
 }
 
 class _SpotifyScreenState extends State<SpotifyScreen>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, RouteAware {
   static const Color _spotifyGreen = Color(0xFF1DB954);
   static const Color _cardSurface = Color(0xFF141824);
   static const Color _cardBorder = Color(0xFF1E2436);
@@ -38,11 +41,78 @@ class _SpotifyScreenState extends State<SpotifyScreen>
     FontFeature.tabularFigures(),
   ];
 
+  ModalRoute<dynamic>? _route;
+  StreamSubscription<DeckConnectionState>? _connection;
+  final _requests = SpotifyStatusRequests();
+  Object? get _visibleChannel =>
+      _visible ? widget.controlClient.sessionIdentity : null;
+  bool _covered = false;
+  bool get _visible =>
+      mounted &&
+      !_covered &&
+      !StandbyController.notifier.value.isStandbyActive &&
+      _route?.isCurrent == true &&
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+      widget.controlClient.isConnected;
+
+  void _syncVisibility() {
+    final channel = _visibleChannel;
+    if (!_requests.update(channel)) return;
+    ++_stateEpoch;
+    _stopTimers();
+    if (channel != null) {
+      setState(() {
+        _status = null;
+        _lastTrackId = null;
+        _isLoading = true;
+        _errorMessage = null;
+      });
+      _fetchStatus();
+      _startTimers();
+    } else {
+      setState(() {
+        _status = null;
+        _lastTrackId = null;
+        _isLoading = false;
+        _errorMessage = 'Spotify no disponible en esta sesión.';
+      });
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route != null && route != _route) {
+      spotifyRouteObserver.unsubscribe(this);
+      _route = route;
+      spotifyRouteObserver.subscribe(this, route);
+      _syncVisibility();
+    }
+  }
+
+  @override
+  void didPushNext() {
+    _covered = true;
+    _syncVisibility();
+  }
+
+  @override
+  void didPopNext() {
+    _covered = false;
+    _syncVisibility();
+  }
+
+  @override
+  void didPop() {
+    _covered = true;
+    _syncVisibility();
+  }
+
   Timer? _pollTimer;
   Timer? _progressTickTimer;
   final ScrollController _lyricsScrollController = ScrollController();
 
-  bool _isRequestInFlight = false;
   bool _isLoading = true;
   bool _isSendingAction = false;
   int _stateEpoch = 0;
@@ -65,13 +135,30 @@ class _SpotifyScreenState extends State<SpotifyScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _fetchStatus();
-    _startTimers();
+    StandbyController.notifier.addListener(_syncVisibility);
+    _connection =
+        widget.controlClient.stateStream.listen((_) => _syncVisibility());
+  }
+
+  @override
+  void didUpdateWidget(SpotifyScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (identical(widget.controlClient, oldWidget.controlClient)) return;
+    _connection?.cancel();
+    _connection =
+        widget.controlClient.stateStream.listen((_) => _syncVisibility());
+    _status = null;
+    _lastTrackId = null;
+    _requests.update(null);
+    _syncVisibility();
   }
 
   @override
   void dispose() {
     _stopTimers();
+    spotifyRouteObserver.unsubscribe(this);
+    _connection?.cancel();
+    StandbyController.notifier.removeListener(_syncVisibility);
     _lyricsScrollController.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -79,17 +166,11 @@ class _SpotifyScreenState extends State<SpotifyScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.hidden) {
-      _stopTimers();
-    } else if (state == AppLifecycleState.resumed && mounted) {
-      _fetchStatus();
-      _startTimers();
-    }
+    _syncVisibility();
   }
 
   void _startTimers() {
+    if (!_visible) return;
     _pollTimer?.cancel();
     _pollTimer = Timer.periodic(
       const Duration(milliseconds: 1800),
@@ -183,14 +264,19 @@ class _SpotifyScreenState extends State<SpotifyScreen>
   }
 
   Future<void> _fetchStatus({bool force = false}) async {
-    if (!mounted || _isRequestInFlight) return;
+    if (!_visible) return;
     if (_isSendingAction && !force) return;
-    _isRequestInFlight = true;
+    final revision = _requests.begin();
+    if (revision == null) return;
     final requestEpoch = _stateEpoch;
+    bool current() =>
+        _requests.current(revision, _visibleChannel) &&
+        requestEpoch == _stateEpoch;
 
     try {
-      final res = await widget.controlClient.getSpotifyStatus();
-      if (!mounted || requestEpoch != _stateEpoch) return;
+      final res =
+          await widget.controlClient.getSpotifyStatus(lyricsVisible: current);
+      if (!current()) return;
 
       final status = res['status'] as String?;
       if (status == 'SUCCESS') {
@@ -245,7 +331,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
         });
       }
     } catch (e) {
-      if (mounted && requestEpoch == _stateEpoch) {
+      if (current()) {
         setState(() {
           _errorMessage = e
               .toString()
@@ -255,7 +341,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
         });
       }
     } finally {
-      _isRequestInFlight = false;
+      if (_requests.finish(revision) && _visible) unawaited(_fetchStatus());
     }
   }
 
@@ -299,7 +385,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
     int? positionMs,
     int? volumePercent,
   }) async {
-    if (_isSendingAction) return;
+    if (_isSendingAction || !_visible) return;
     HapticFeedback.lightImpact();
     _pollTimer?.cancel();
 
@@ -311,7 +397,8 @@ class _SpotifyScreenState extends State<SpotifyScreen>
       positionMs: positionMs,
       volumePercent: volumePercent,
     );
-    _stateEpoch++;
+    final epoch = ++_stateEpoch;
+    bool current() => _visible && _stateEpoch == epoch;
 
     setState(() {
       _isSendingAction = true;
@@ -336,6 +423,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
         positionMs: positionMs,
         volumePercent: volumePercent,
       );
+      if (!current()) return;
       final status = res['status'] as String?;
       if (status == 'SUCCESS') {
         succeeded = true;
@@ -381,7 +469,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
         );
       }
     } catch (e) {
-      if (mounted) {
+      if (current()) {
         setState(() {
           _status = previousStatus;
           _localProgressMs = previousProgress;
@@ -394,16 +482,16 @@ class _SpotifyScreenState extends State<SpotifyScreen>
     } finally {
       if (mounted) {
         setState(() => _isSendingAction = false);
-        if (succeeded) {
+        if (succeeded && current()) {
           // Breve respiro para que Spotify Web API refleje el cambio de pista y cola
           if (action == 'next' || action == 'previous') {
             await Future<void>.delayed(const Duration(milliseconds: 350));
           }
-          if (mounted) {
+          if (current()) {
             await _fetchStatus(force: true);
           }
         }
-        if (mounted) {
+        if (current()) {
           _startTimers();
         }
       }
@@ -484,8 +572,8 @@ class _SpotifyScreenState extends State<SpotifyScreen>
                     ),
                   ),
                 IconButton(
-                  icon: const Icon(Icons.refresh_rounded,
-                      color: Colors.white70),
+                  icon:
+                      const Icon(Icons.refresh_rounded, color: Colors.white70),
                   tooltip: 'Actualizar Spotify',
                   onPressed: () => _fetchStatus(force: true),
                 ),
@@ -684,7 +772,8 @@ class _SpotifyScreenState extends State<SpotifyScreen>
             availableHeight: constraints.maxHeight,
           ),
           const SizedBox(height: 12),
-          // Justo encima de la cola: Letra de la canción (o franja compacta si no existe)
+          _buildQueuePanel(s, compact: false, embeddedScroll: true),
+          const SizedBox(height: 10),
           if (s.lyrics.available)
             SizedBox(
               height: 220,
@@ -693,8 +782,6 @@ class _SpotifyScreenState extends State<SpotifyScreen>
           else
             _buildCompactNoLyricsStrip(s),
           const SizedBox(height: 10),
-          // Debajo de la letra: Cola de reproducción
-          _buildQueuePanel(s, compact: false, embeddedScroll: true),
         ],
       ),
     );
@@ -735,9 +822,8 @@ class _SpotifyScreenState extends State<SpotifyScreen>
     required bool isLandscape,
     required double availableHeight,
   }) {
-    final artSize = isLandscape
-        ? (availableHeight * 0.34).clamp(72.0, 132.0)
-        : 188.0;
+    final artSize =
+        isLandscape ? (availableHeight * 0.34).clamp(72.0, 132.0) : 188.0;
     final canFullApi = s.connected;
     final durationMs = s.durationMs > 0 ? s.durationMs : 1;
     final progressMs = _effectiveProgressMs.clamp(0, durationMs);
@@ -769,7 +855,8 @@ class _SpotifyScreenState extends State<SpotifyScreen>
           )
         else ...[
           Center(
-            child: _buildAlbumArt(s.albumArtUrl, size: artSize, keyId: trackKey),
+            child:
+                _buildAlbumArt(s.albumArtUrl, size: artSize, keyId: trackKey),
           ),
           const SizedBox(height: 14),
           Row(
@@ -844,7 +931,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
                     });
                   }
                 : null,
-                  onChangeEnd: (canFullApi && s.hasActiveTrack && s.durationMs > 0)
+            onChangeEnd: (canFullApi && s.hasActiveTrack && s.durationMs > 0)
                 ? (v) {
                     final targetMs = v.round().clamp(0, s.durationMs);
                     setState(() {
@@ -1032,14 +1119,10 @@ class _SpotifyScreenState extends State<SpotifyScreen>
         color: _cardSurface.withOpacity(0.92),
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: s.isPlaying
-              ? _spotifyGreen.withOpacity(0.4)
-              : _cardBorder,
+          color: s.isPlaying ? _spotifyGreen.withOpacity(0.4) : _cardBorder,
         ),
       ),
-      child: isLandscape
-          ? SingleChildScrollView(child: content)
-          : content,
+      child: isLandscape ? SingleChildScrollView(child: content) : content,
     );
   }
 
@@ -1112,7 +1195,9 @@ class _SpotifyScreenState extends State<SpotifyScreen>
   }) {
     final title = s.hasActiveTrack
         ? (s.title ?? 'Reproduciendo en Spotify')
-        : (s.connected ? 'Sin reproducción activa' : 'Control Multimedia Básico');
+        : (s.connected
+            ? 'Sin reproducción activa'
+            : 'Control Multimedia Básico');
     final artist = s.hasActiveTrack
         ? (s.artist ?? 'Artista desconocido')
         : (s.connected
@@ -1321,9 +1406,8 @@ class _SpotifyScreenState extends State<SpotifyScreen>
   }) {
     final lyrics = s.lyrics;
     _ensureLyricKeys(s);
-    final activeIdx = lyrics.synced
-        ? lyrics.activeLineIndex(_effectiveProgressMs)
-        : -1;
+    final activeIdx =
+        lyrics.synced ? lyrics.activeLineIndex(_effectiveProgressMs) : -1;
 
     return Container(
       padding: EdgeInsets.all(compact ? 10 : 14),
@@ -1337,8 +1421,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
         children: [
           Row(
             children: [
-              const Icon(Icons.lyrics_rounded,
-                  color: _spotifyGreen, size: 17),
+              const Icon(Icons.lyrics_rounded, color: _spotifyGreen, size: 17),
               const SizedBox(width: 7),
               const Text(
                 'LETRA',
@@ -1463,8 +1546,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
       ),
       child: Row(
         children: [
-          const Icon(Icons.lyrics_outlined,
-              color: Color(0xFF64748B), size: 16),
+          const Icon(Icons.lyrics_outlined, color: Color(0xFF64748B), size: 16),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -1579,86 +1661,153 @@ class _SpotifyScreenState extends State<SpotifyScreen>
     );
   }
 
+  int? _pendingQueueIndex;
+
+  Future<void> _playQueueTrack(SpotifyQueueItem item, int index) async {
+    final uri = item.playUri;
+    final client = widget.controlClient;
+    if (uri == null || _isSendingAction || !client.isConnected) return;
+    final session = client.sessionIdentity;
+    bool valid() =>
+        mounted &&
+        client == widget.controlClient &&
+        client.isConnected &&
+        session == client.sessionIdentity &&
+        ModalRoute.of(context)?.isCurrent == true &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    if (!valid()) return;
+    ++_stateEpoch;
+    setState(() {
+      _pendingQueueIndex = index;
+      _isSendingAction = true;
+    });
+    try {
+      final reply = await client.sendCommand(
+          commandId: 'SPOTIFY_ACTION',
+          payload: {'action': 'play_queue_track', 'track_uri': uri},
+          sessionValid: valid,
+          timeout: const Duration(seconds: 9));
+      if (!valid()) return;
+      if (reply['status'] != 'SUCCESS') {
+        setState(() => _errorMessage =
+            reply['message']?.toString() ?? 'Reproducción rechazada.');
+      } else {
+        await _fetchStatus(force: true);
+      }
+    } catch (_) {
+      if (valid())
+        setState(
+            () => _errorMessage = 'Resultado desconocido. Actualiza Spotify.');
+    } finally {
+      if (mounted)
+        setState(() {
+          _pendingQueueIndex = null;
+          _isSendingAction = false;
+        });
+    }
+  }
+
   Widget _buildQueueItemRow(SpotifyQueueItem item, int index) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-      decoration: BoxDecoration(
-        color: const Color(0xFF191E2D).withOpacity(0.82),
-        borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: const Color(0xFF232A3E)),
-      ),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 18,
-            child: Text(
-              '${index + 1}',
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: Color(0xFF64748B),
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                fontFeatures: _tabularFigures,
-              ),
-            ),
-          ),
-          const SizedBox(width: 6),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(7),
-            child: (item.albumArtUrl != null &&
-                    item.albumArtUrl!.startsWith('https://'))
-                ? Image.network(
-                    item.albumArtUrl!,
-                    width: 36,
-                    height: 36,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) => _buildQueueArtFallback(),
-                  )
-                : _buildQueueArtFallback(),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  item.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
+    final enabled = item.playUri != null &&
+        widget.controlClient.isConnected &&
+        !_isSendingAction;
+    return Semantics(
+        button: true,
+        enabled: enabled,
+        child: Tooltip(
+            message: item.playUri == null
+                ? 'Pista no reproducible'
+                : 'Reproducir ${item.title} de ${item.artist}',
+            child: InkWell(
+                onTap: enabled ? () => _playQueueTrack(item, index) : null,
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF191E2D).withOpacity(0.82),
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(color: const Color(0xFF232A3E)),
                   ),
-                ),
-                const SizedBox(height: 1),
-                Text(
-                  item.artist,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Color(0xFF94A3B8),
-                    fontSize: 11,
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 18,
+                        child: Text(
+                          '${index + 1}',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: Color(0xFF64748B),
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            fontFeatures: _tabularFigures,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(7),
+                        child: (item.albumArtUrl != null &&
+                                item.albumArtUrl!.startsWith('https://'))
+                            ? Image.network(
+                                item.albumArtUrl!,
+                                width: 36,
+                                height: 36,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, __, ___) =>
+                                    _buildQueueArtFallback(),
+                              )
+                            : _buildQueueArtFallback(),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              item.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 1),
+                            Text(
+                              item.artist,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Color(0xFF94A3B8),
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (item.durationMs > 0) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          SpotifyStatusSnapshot.formatDurationMs(
+                              item.durationMs),
+                          style: const TextStyle(
+                            color: Color(0xFF64748B),
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: _tabularFigures,
+                          ),
+                        ),
+                      ],
+                      Icon(_pendingQueueIndex == index
+                          ? Icons.hourglass_top
+                          : item.playUri == null
+                              ? Icons.block
+                              : Icons.play_arrow),
+                    ],
                   ),
-                ),
-              ],
-            ),
-          ),
-          if (item.durationMs > 0) ...[
-            const SizedBox(width: 8),
-            Text(
-              SpotifyStatusSnapshot.formatDurationMs(item.durationMs),
-              style: const TextStyle(
-                color: Color(0xFF64748B),
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                fontFeatures: _tabularFigures,
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
+                ))));
   }
 
   Widget _buildQueueArtFallback() {

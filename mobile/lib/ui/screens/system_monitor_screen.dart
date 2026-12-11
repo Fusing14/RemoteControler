@@ -21,12 +21,14 @@ class SystemMonitorScreen extends StatefulWidget {
   final RemoteControlClient controlClient;
   final SecureStorageAdapter? storage;
   final String hostId;
+  final VoidCallback? onProcesses;
 
   const SystemMonitorScreen({
     super.key,
     required this.controlClient,
     this.storage,
     this.hostId = 'default_host',
+    this.onProcesses,
   });
 
   @override
@@ -138,8 +140,8 @@ class _SystemMonitorScreenState extends State<SystemMonitorScreen>
         }
       } else if (mounted) {
         setState(() {
-          _errorMessage = res['message'] as String? ??
-              'Error obteniendo métricas del PC.';
+          _errorMessage =
+              res['message'] as String? ?? 'Error obteniendo métricas del PC.';
           _isLoading = false;
         });
       }
@@ -160,6 +162,11 @@ class _SystemMonitorScreenState extends State<SystemMonitorScreen>
 
   void _openProcessesTab() {
     HapticFeedback.lightImpact();
+    final open = widget.onProcesses;
+    if (open != null) {
+      open();
+      return;
+    }
     Navigator.of(context).push(
       AppPageRoute(
         builder: (_) => AppsScreen(
@@ -247,8 +254,8 @@ class _SystemMonitorScreenState extends State<SystemMonitorScreen>
                   onPressed: _togglePolling,
                 ),
                 IconButton(
-                  icon: const Icon(Icons.refresh_rounded,
-                      color: Colors.white70),
+                  icon:
+                      const Icon(Icons.refresh_rounded, color: Colors.white70),
                   tooltip: 'Refrescar ahora',
                   onPressed: _fetchStats,
                 ),
@@ -508,7 +515,9 @@ class _SystemMonitorScreenState extends State<SystemMonitorScreen>
     }
     final sub = subParts.isNotEmpty
         ? subParts.join(' • ')
-        : (s.gpuName != null && s.gpuName!.isNotEmpty ? s.gpuName! : 'Sin sensor');
+        : (s.gpuName != null && s.gpuName!.isNotEmpty
+            ? s.gpuName!
+            : 'Sin sensor');
 
     return _buildCircularGaugeCard(
       label: 'GPU',
@@ -744,8 +753,7 @@ class _SystemMonitorScreenState extends State<SystemMonitorScreen>
         children: [
           const Row(
             children: [
-              Icon(Icons.swap_vert_rounded,
-                  color: Color(0xFF3B82F6), size: 17),
+              Icon(Icons.swap_vert_rounded, color: Color(0xFF3B82F6), size: 17),
               SizedBox(width: 6),
               Text(
                 'Red en Vivo',
@@ -813,8 +821,7 @@ class _SystemMonitorScreenState extends State<SystemMonitorScreen>
         children: [
           const Row(
             children: [
-              Icon(Icons.schedule_rounded,
-                  color: Color(0xFF38BDF8), size: 17),
+              Icon(Icons.schedule_rounded, color: Color(0xFF38BDF8), size: 17),
               SizedBox(width: 6),
               Text(
                 'Tiempo Activo',
@@ -875,8 +882,7 @@ class _SystemMonitorScreenState extends State<SystemMonitorScreen>
           children: [
             const Row(
               children: [
-                Icon(Icons.memory_rounded,
-                    color: Color(0xFF818CF8), size: 18),
+                Icon(Icons.memory_rounded, color: Color(0xFF818CF8), size: 18),
                 Spacer(),
                 Icon(Icons.arrow_forward_ios_rounded,
                     color: Color(0xFF818CF8), size: 13),

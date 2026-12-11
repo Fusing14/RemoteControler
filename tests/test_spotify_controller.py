@@ -209,8 +209,12 @@ class TestSpotifyStatusQueueLyricsAndFallback:
              patch.object(spotify_controller, "get_spotify_credentials", return_value=fake_creds), \
              patch.object(spotify_controller, "_spotify_api_call_with_refresh", side_effect=fake_api), \
              patch.object(spotify_controller, "_lrclib_fetch_raw", return_value=fake_lrclib) as mock_lrc:
-            status1 = spotify_controller.get_spotify_status()
-            status2 = spotify_controller.get_spotify_status()
+            ordinary = spotify_controller.get_spotify_status()
+            assert ordinary["lyrics"]["available"] is False
+            mock_lrc.assert_not_called()
+            status1 = spotify_controller.get_spotify_status(include_lyrics=True)
+            status2 = spotify_controller.get_spotify_status(include_lyrics=True)
+            assert not spotify_controller.get_spotify_status()["lyrics"]["available"]
 
             assert status1["connected"] is True
             assert status1["basic_mode"] is False

@@ -12,6 +12,12 @@ class MicrophoneSession {
   StreamSubscription<String>? _sub;
   Future<bool>? _stopping;
   bool _releasePending = false;
+  bool _standby = false;
+
+  Future<void> setStandby(bool active) async {
+    _standby = active;
+    if (active) await stop();
+  }
 
   void _state(MicPhase next, [String? message]) {
     phase = next;
@@ -25,7 +31,8 @@ class MicrophoneSession {
     required Stream<String> chunks,
     required Future<void> Function(String, int, bool Function()) send,
   }) async {
-    if (_releasePending ||
+    if (_standby ||
+        _releasePending ||
         _stopping != null ||
         (phase != MicPhase.idle && phase != MicPhase.error) ||
         !valid()) return;

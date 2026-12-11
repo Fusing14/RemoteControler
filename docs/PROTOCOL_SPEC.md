@@ -141,3 +141,7 @@ El servidor responde siempre con códigos HTTP estándar y envolturas JSON tipad
 ### Comando retirado (SEC-001)
 
 Un host actualizado rechaza el antiguo identificador de desbloqueo durante la validación del sobre con `INVALID_ENVELOPE`, antes de despachar. Las operaciones de bloqueo y entrada conservan sus contratos.
+
+### Letras de Spotify
+
+`SPOTIFY_STATUS {}` devuelve el estado y la cola. Las letras requieren `{"include_lyrics":true}` en esa misma petición firmada. El Host solo entrega el resultado al solicitante. El permiso caduca con la petición. El teléfono comprueba ruta, primer plano y conexión antes de transmitir. Una petición ya transmitida puede terminar tras abandonar la pantalla. Los clientes anteriores obtienen letras vacías del Host actualizado.

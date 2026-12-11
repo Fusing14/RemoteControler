@@ -14,7 +14,7 @@ Ambos jobs se ejecutan en paralelo con cancelación automática de ejecuciones o
 | Job | Runner | Timeout | Cobertura principal |
 | :--- | :--- | :--- | :--- |
 | `host-windows` | `windows-latest` | 15 min | AST Python (`host/` y `tests/`), `node --check host/ui/web/app.js`, auditoría AST de `shell=True`, guardia de inventario de fuente única de verdad y ejecución `pytest` de los módulos seguros clasificados. |
-| `mobile-android` | `ubuntu-latest` | 25 min | `flutter pub get`, `flutter analyze --no-fatal-infos`, `flutter test`, contrato criptográfico cruzado Python ↔ Dart (RFC 8785 + Ed25519 + `SignedEnvelope`), `flutter build apk --debug` y publicación del artefacto de prueba (retención 7 días). |
+| `mobile-android` | `ubuntu-latest` | 25 min | `flutter pub get`, `flutter analyze --no-fatal-infos`, `flutter test --reporter expanded` (con reporte JSON diagnóstico ante fallos), contrato criptográfico cruzado Python ↔ Dart (RFC 8785 + Ed25519 + `SignedEnvelope`), `flutter build apk --debug` y publicación del artefacto de prueba (retención 7 días). |
 
 ### Acciones externas fijadas por SHA completo verificado
 Todas las acciones utilizadas en `ci_validation.yml` están fijadas a su SHA de commit de 40 caracteres verificado contra los tags oficiales de GitHub:
@@ -35,9 +35,9 @@ El job falla con error explicativo si detecta:
 3. Un módulo excluido que ya no existe en disco.
 4. Duplicados dentro o entre categorías.
 
-### Clasificación vigente (26 módulos)
+### Clasificación vigente (27 módulos)
 - **Seguros e incluidos — Categoría A (3):** `test_canonical.py`, `test_protocol.py`, `test_panel_controls.py`.
-- **Dependientes de Windows, aislados con `tmp_path`/mocks e incluidos — Categoría B (20):** `test_audit.py`, `test_host_entrypoints.py`, `test_removed_unlock.py`, `test_nonce_admission.py`, `test_storage.py`, `test_dispatcher.py`, `test_handlers.py`, `test_server.py`, `test_security_hardening.py`, `test_zero_trust_audit.py`, `test_tls_startup.py`, `test_port_recovery.py`, `test_web_panel.py`, `test_updater.py`, `test_quick_settings.py`, `test_discord_rpc.py`, `test_spotify_controller.py`, `test_windows_notifications.py`, `test_realtime_performance.py`, `test_ux_and_new_screens.py`.
+- **Dependientes de Windows, aislados con `tmp_path`/mocks e incluidos — Categoría B (21):** `test_audit.py`, `test_host_entrypoints.py`, `test_removed_unlock.py`, `test_nonce_admission.py`, `test_storage.py`, `test_dispatcher.py`, `test_handlers.py`, `test_server.py`, `test_security_hardening.py`, `test_zero_trust_audit.py`, `test_tls_startup.py`, `test_port_recovery.py`, `test_web_panel.py`, `test_updater.py`, `test_quick_settings.py`, `test_discord_rpc.py`, `test_spotify_controller.py`, `test_spotify_queue_track.py`, `test_windows_notifications.py`, `test_realtime_performance.py`, `test_ux_and_new_screens.py`.
 - **Excluidos por efectos sobre sistema o hardware — Categoría C (2):**
   - `tests/test_major_update.py`: acceso directo real en Escritorio, autoarranque real en Registro y enumeración real de procesos interactivos.
   - `tests/test_new_features.py`: captura real de pantalla (`mss`), webcam real (OpenCV), ventanas GUI reales (`primary`) y terminación real de subprocesos (`APP_CLOSE`).

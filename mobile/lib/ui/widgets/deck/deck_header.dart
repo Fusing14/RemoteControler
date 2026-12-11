@@ -4,6 +4,13 @@ import '../../../transport/control_client.dart';
 import '../pc_notification_overlay.dart';
 import '../standby_wrapper.dart';
 
+String connectionLabel(DeckConnectionState state) => switch (state) {
+      DeckConnectionState.connected => 'Conectado',
+      DeckConnectionState.connecting => 'Conectando',
+      DeckConnectionState.reconnecting => 'Reconectando',
+      DeckConnectionState.disconnected => 'Desconectado',
+    };
+
 /// Cabecera SliverAppBar del Deck principal con indicador de estado TLS,
 /// selector de ordenadores, reconexión y menú de ajustes.
 class DeckHeaderBar extends StatelessWidget {
@@ -27,11 +34,12 @@ class DeckHeaderBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SliverAppBar(
+      pinned: true,
       floating: true,
       snap: true,
       backgroundColor: const Color(0xFF11141C).withOpacity(0.92),
       elevation: 0,
-      toolbarHeight: isLandscape ? 42 : 52,
+      toolbarHeight: isLandscape ? 48 : 56,
       title: _buildStatusIndicator(),
       actions: [
         IconButton(
@@ -151,21 +159,17 @@ class DeckHeaderBar extends StatelessWidget {
 
   Widget _buildStatusIndicator() {
     Color color;
-    String label;
 
     switch (connectionState) {
       case DeckConnectionState.connected:
         color = const Color(0xFF10B981); // Verde esmeralda
-        label = currentEndpoint;
         break;
       case DeckConnectionState.connecting:
       case DeckConnectionState.reconnecting:
         color = const Color(0xFFF59E0B); // Ámbar
-        label = 'Conectando...';
         break;
       case DeckConnectionState.disconnected:
         color = const Color(0xFFEF4444); // Rojo
-        label = 'Desconectado';
         break;
     }
 
@@ -194,7 +198,7 @@ class DeckHeaderBar extends StatelessWidget {
         ],
         Flexible(
           child: Text(
-            label,
+            '$currentEndpoint · ${connectionLabel(connectionState)}',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(
