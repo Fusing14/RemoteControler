@@ -115,6 +115,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
     _currentHostId = widget.hostEndpoint;
     WidgetsBinding.instance.addObserver(this);
     StandbyController.notifier.addListener(_standbyChanged);
+    _standbyChanged();
     _savedHostsService.ensureInitialized().then((_) async {
       final active = await _savedHostsService.getActiveHost();
       if (active != null && mounted && active.endpoint == _currentEndpoint) {
@@ -270,8 +271,8 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
   }
 
   void _standbyChanged() {
-    if (StandbyController.notifier.value.isStandbyActive)
-      unawaited(_mic.stop());
+    unawaited(
+        _mic.setStandby(StandbyController.notifier.value.isStandbyActive));
   }
 
   Future<void> _toggleMic() async {
@@ -620,7 +621,9 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                       label: Text(
                           '$_displayHost · ${connectionLabel(state.data ?? client.state)}'),
                       onPressed: () {
-                        Navigator.of(routeContext).pop();
+                        final deckRoute = ModalRoute.of(context);
+                        Navigator.of(routeContext).popUntil(
+                            (route) => route == deckRoute || route.isFirst);
                         _openHostsManager();
                       },
                     ),
@@ -737,6 +740,12 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                               controlClient: client,
                               storage: widget.pairingClient.storage,
                               hostId: activeHostId,
+                              onProcesses: () => _pushIfReady((current) =>
+                                  AppsScreen(
+                                      controlClient: current,
+                                      storage: widget.pairingClient.storage,
+                                      hostId: activeHostId,
+                                      initialTabIndex: 1)),
                             ),
                           ),
                           onOpenSpotify: () => _pushIfReady(
