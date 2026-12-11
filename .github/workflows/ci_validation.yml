@@ -305,8 +305,168 @@ jobs:
         run: flutter analyze --no-fatal-infos
 
       - name: Run Flutter unit tests
+        id: flutter_tests
         working-directory: mobile
-        run: flutter test
+        run: flutter test --reporter expanded --file-reporter "json:${RUNNER_TEMP}/flutter-test-results.json"
+
+      - name: Print Flutter test failure diagnostics
+        if: failure() && steps.flutter_tests.outcome == 'failure'
+        run: |
+          set -euo pipefail
+          FLUTTER_REPORT="${RUNNER_TEMP}/flutter-test-results.json" python3 - <<'PY'
+          import json
+          import os
+          from collections import defaultdict
+          from pathlib import Path
+
+          report_path = Path(os.environ["FLUTTER_REPORT"])
+          summary_path = Path(os.environ["GITHUB_STEP_SUMMARY"]) if os.environ.get("GITHUB_STEP_SUMMARY") else None
+
+          def emit(lines: list[str]) -> None:
+              text = "\n".join(lines)
+              print(text)
+              if summary_path is not None:
+                  with summary_path.open("a", encoding="utf-8") as fh:
+                      fh.write(text + "\n")
+
+          if not report_path.exists():
+              emit([
+                  "### Flutter Test Failure Diagnostics",
+                  "",
+                  "::warning::Flutter JSON report not found; inspect the expanded output in 'Run Flutter unit tests'.",
+              ])
+              raise SystemExit(0)
+
+          raw_lines = report_path.read_text(encoding="utf-8", errors="replace").splitlines()
+          if not raw_lines:
+              emit([
+                  "### Flutter Test Failure Diagnostics",
+                  "",
+                  "::warning::Flutter JSON report is empty; inspect the expanded output in 'Run Flutter unit tests'.",
+              ])
+              raise SystemExit(0)
+
+          suites: dict[int, str] = {}
+          tests: dict[int, dict] = {}
+          errors_by_test: dict[int, list[dict]] = defaultdict(list)
+          prints_by_test: dict[int, list[str]] = defaultdict(list)
+          results_by_test: dict[int, str] = {}
+          hidden_tests: set[int] = set()
+          malformed_lines = 0
+
+          for line in raw_lines:
+              stripped = line.strip()
+              if not stripped:
+                  continue
+              try:
+                  event = json.loads(stripped)
+              except json.JSONDecodeError:
+                  malformed_lines += 1
+                  continue
+              if not isinstance(event, dict):
+                  malformed_lines += 1
+                  continue
+
+              etype = event.get("type")
+              if etype == "suite":
+                  suite = event.get("suite") or {}
+                  if isinstance(suite.get("id"), int):
+                      suites[suite["id"]] = str(suite.get("path") or "")
+              elif etype == "testStart":
+                  t = event.get("test") or {}
+                  if isinstance(t.get("id"), int):
+                      tests[t["id"]] = t
+              elif etype == "error":
+                  tid = event.get("testID")
+                  if isinstance(tid, int):
+                      errors_by_test[tid].append({
+                          "error": str(event.get("error") or ""),
+                          "stackTrace": str(event.get("stackTrace") or ""),
+                          "isFailure": bool(event.get("isFailure", False)),
+                      })
+              elif etype == "print":
+                  tid = event.get("testID")
+                  msg = event.get("message")
+                  if isinstance(tid, int) and msg is not None:
+                      prints_by_test[tid].append(str(msg))
+              elif etype == "testDone":
+                  tid = event.get("testID")
+                  if isinstance(tid, int):
+                      results_by_test[tid] = str(event.get("result") or "")
+                      if event.get("hidden"):
+                          hidden_tests.add(tid)
+
+          failed_ids = sorted(
+              {
+                  tid for tid, res in results_by_test.items() if res in ("failure", "error")
+              }
+              | set(errors_by_test.keys())
+          )
+          # Include hidden setup/loading tests only if they recorded explicit errors
+          failed_ids = [
+              tid for tid in failed_ids
+              if (tid not in hidden_tests) or (tid in errors_by_test)
+          ]
+
+          out: list[str] = [
+              "### Flutter Test Failure Diagnostics",
+              "",
+              f"- **Failed test IDs detected:** {len(failed_ids)}",
+              f"- **Malformed/incomplete JSON lines skipped:** {malformed_lines}",
+              "",
+          ]
+
+          if not failed_ids:
+              out.append(
+                  "::warning::No failed test events were parsed from the JSON report; inspect raw expanded output above."
+              )
+              emit(out)
+              raise SystemExit(0)
+
+          for idx, tid in enumerate(failed_ids, start=1):
+              meta = tests.get(tid, {})
+              suite_id = meta.get("suiteID")
+              file_path = (
+                  suites.get(suite_id)
+                  or meta.get("root_url")
+                  or meta.get("url")
+                  or "<unknown file>"
+              )
+              test_name = meta.get("name") or f"<unknown test #{tid}>"
+              result_label = results_by_test.get(tid, "error")
+              errs = errors_by_test.get(tid, [])
+              logs = prints_by_test.get(tid, [])
+
+              out.append(f"#### {idx}. `{file_path}` — {test_name}")
+              out.append(f"- **testID:** `{tid}` | **result:** `{result_label}` | **error events:** {len(errs)}")
+              if logs:
+                  out.append("")
+                  out.append("**Test framework / print output (includes Expected/Actual when emitted):**")
+                  out.append("```text")
+                  out.extend(logs)
+                  out.append("```")
+              for eidx, err in enumerate(errs, start=1):
+                  out.append("")
+                  out.append(f"**Error event #{eidx} (isFailure={err['isFailure']}):**")
+                  out.append("```text")
+                  out.append(err["error"] or "<empty error message>")
+                  if err["stackTrace"].strip():
+                      out.append("--- Stack trace ---")
+                      out.append(err["stackTrace"].rstrip())
+                  out.append("```")
+              out.append("")
+
+          emit(out)
+          PY
+
+      - name: Upload Flutter test diagnostic report on failure
+        if: failure() && steps.flutter_tests.outcome == 'failure'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: SecureDeck-Flutter-Test-Diagnostics-run-${{ github.run_number }}
+          path: ${{ runner.temp }}/flutter-test-results.json
+          retention-days: 7
+          if-no-files-found: warn
 
       - name: Set up Python 3.12 for Python-Dart contract verification
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0

@@ -14,7 +14,7 @@ Ambos jobs se ejecutan en paralelo con cancelación automática de ejecuciones o
 | Job | Runner | Timeout | Cobertura principal |
 | :--- | :--- | :--- | :--- |
 | `host-windows` | `windows-latest` | 15 min | AST Python (`host/` y `tests/`), `node --check host/ui/web/app.js`, auditoría AST de `shell=True`, guardia de inventario de fuente única de verdad y ejecución `pytest` de los módulos seguros clasificados. |
-| `mobile-android` | `ubuntu-latest` | 25 min | `flutter pub get`, `flutter analyze --no-fatal-infos`, `flutter test`, contrato criptográfico cruzado Python ↔ Dart (RFC 8785 + Ed25519 + `SignedEnvelope`), `flutter build apk --debug` y publicación del artefacto de prueba (retención 7 días). |
+| `mobile-android` | `ubuntu-latest` | 25 min | `flutter pub get`, `flutter analyze --no-fatal-infos`, `flutter test --reporter expanded` (con reporte JSON diagnóstico ante fallos), contrato criptográfico cruzado Python ↔ Dart (RFC 8785 + Ed25519 + `SignedEnvelope`), `flutter build apk --debug` y publicación del artefacto de prueba (retención 7 días). |
 
 ### Acciones externas fijadas por SHA completo verificado
 Todas las acciones utilizadas en `ci_validation.yml` están fijadas a su SHA de commit de 40 caracteres verificado contra los tags oficiales de GitHub:
