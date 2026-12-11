@@ -1183,7 +1183,7 @@ def parse_spotify_player_payload(
     return base
 
 
-def get_spotify_status() -> Dict[str, Any]:
+def get_spotify_status(*, include_lyrics: bool = False) -> Dict[str, Any]:
     """
     Obtiene en una sola respuesta optimizada el estado de reproducción de Spotify,
     cola de próximas canciones y letra cacheada por `track_id`.
@@ -1321,7 +1321,7 @@ def get_spotify_status() -> Dict[str, Any]:
 
     with ThreadPoolExecutor(max_workers=3) as pool:
         fut_queue = pool.submit(_fetch_queue_safe)
-        fut_lyrics = pool.submit(_fetch_lyrics_safe)
+        fut_lyrics = pool.submit(_fetch_lyrics_safe) if include_lyrics else None
         fut_liked = pool.submit(_fetch_liked_safe)
 
         try:
@@ -1334,7 +1334,7 @@ def get_spotify_status() -> Dict[str, Any]:
             queue_ok = False
 
         try:
-            res_lyrics = fut_lyrics.result(timeout=3.0)
+            res_lyrics = fut_lyrics.result(timeout=3.0) if fut_lyrics is not None else None
             if isinstance(res_lyrics, dict):
                 lyrics_payload = res_lyrics
         except Exception:

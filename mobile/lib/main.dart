@@ -1,3 +1,4 @@
+import 'ui/utils/spotify_route_observer.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -74,6 +75,7 @@ class SecureDeckApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorObservers: [spotifyRouteObserver],
       title: 'SecureDeck',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(

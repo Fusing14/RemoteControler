@@ -1,4 +1,7 @@
 import 'dart:async';
+import '../utils/spotify_route_observer.dart';
+import '../../services/spotify_status_requests.dart';
+import '../widgets/standby_wrapper.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -30,7 +33,7 @@ class SpotifyScreen extends StatefulWidget {
 }
 
 class _SpotifyScreenState extends State<SpotifyScreen>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, RouteAware {
   static const Color _spotifyGreen = Color(0xFF1DB954);
   static const Color _cardSurface = Color(0xFF141824);
   static const Color _cardBorder = Color(0xFF1E2436);
@@ -38,11 +41,78 @@ class _SpotifyScreenState extends State<SpotifyScreen>
     FontFeature.tabularFigures(),
   ];
 
+  ModalRoute<dynamic>? _route;
+  StreamSubscription<DeckConnectionState>? _connection;
+  final _requests = SpotifyStatusRequests();
+  Object? get _visibleChannel =>
+      _visible ? widget.controlClient.sessionIdentity : null;
+  bool _covered = false;
+  bool get _visible =>
+      mounted &&
+      !_covered &&
+      !StandbyController.notifier.value.isStandbyActive &&
+      _route?.isCurrent == true &&
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+      widget.controlClient.isConnected;
+
+  void _syncVisibility() {
+    final channel = _visibleChannel;
+    if (!_requests.update(channel)) return;
+    ++_stateEpoch;
+    _stopTimers();
+    if (channel != null) {
+      setState(() {
+        _status = null;
+        _lastTrackId = null;
+        _isLoading = true;
+        _errorMessage = null;
+      });
+      _fetchStatus();
+      _startTimers();
+    } else {
+      setState(() {
+        _status = null;
+        _lastTrackId = null;
+        _isLoading = false;
+        _errorMessage = 'Spotify no disponible en esta sesión.';
+      });
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route != null && route != _route) {
+      spotifyRouteObserver.unsubscribe(this);
+      _route = route;
+      spotifyRouteObserver.subscribe(this, route);
+      _syncVisibility();
+    }
+  }
+
+  @override
+  void didPushNext() {
+    _covered = true;
+    _syncVisibility();
+  }
+
+  @override
+  void didPopNext() {
+    _covered = false;
+    _syncVisibility();
+  }
+
+  @override
+  void didPop() {
+    _covered = true;
+    _syncVisibility();
+  }
+
   Timer? _pollTimer;
   Timer? _progressTickTimer;
   final ScrollController _lyricsScrollController = ScrollController();
 
-  bool _isRequestInFlight = false;
   bool _isLoading = true;
   bool _isSendingAction = false;
   int _stateEpoch = 0;
@@ -65,13 +135,30 @@ class _SpotifyScreenState extends State<SpotifyScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _fetchStatus();
-    _startTimers();
+    StandbyController.notifier.addListener(_syncVisibility);
+    _connection =
+        widget.controlClient.stateStream.listen((_) => _syncVisibility());
+  }
+
+  @override
+  void didUpdateWidget(SpotifyScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (identical(widget.controlClient, oldWidget.controlClient)) return;
+    _connection?.cancel();
+    _connection =
+        widget.controlClient.stateStream.listen((_) => _syncVisibility());
+    _status = null;
+    _lastTrackId = null;
+    _requests.update(null);
+    _syncVisibility();
   }
 
   @override
   void dispose() {
     _stopTimers();
+    spotifyRouteObserver.unsubscribe(this);
+    _connection?.cancel();
+    StandbyController.notifier.removeListener(_syncVisibility);
     _lyricsScrollController.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -79,17 +166,11 @@ class _SpotifyScreenState extends State<SpotifyScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.hidden) {
-      _stopTimers();
-    } else if (state == AppLifecycleState.resumed && mounted) {
-      _fetchStatus();
-      _startTimers();
-    }
+    _syncVisibility();
   }
 
   void _startTimers() {
+    if (!_visible) return;
     _pollTimer?.cancel();
     _pollTimer = Timer.periodic(
       const Duration(milliseconds: 1800),
@@ -183,14 +264,19 @@ class _SpotifyScreenState extends State<SpotifyScreen>
   }
 
   Future<void> _fetchStatus({bool force = false}) async {
-    if (!mounted || _isRequestInFlight) return;
+    if (!_visible) return;
     if (_isSendingAction && !force) return;
-    _isRequestInFlight = true;
+    final revision = _requests.begin();
+    if (revision == null) return;
     final requestEpoch = _stateEpoch;
+    bool current() =>
+        _requests.current(revision, _visibleChannel) &&
+        requestEpoch == _stateEpoch;
 
     try {
-      final res = await widget.controlClient.getSpotifyStatus();
-      if (!mounted || requestEpoch != _stateEpoch) return;
+      final res =
+          await widget.controlClient.getSpotifyStatus(lyricsVisible: current);
+      if (!current()) return;
 
       final status = res['status'] as String?;
       if (status == 'SUCCESS') {
@@ -245,7 +331,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
         });
       }
     } catch (e) {
-      if (mounted && requestEpoch == _stateEpoch) {
+      if (current()) {
         setState(() {
           _errorMessage = e
               .toString()
@@ -255,7 +341,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
         });
       }
     } finally {
-      _isRequestInFlight = false;
+      if (_requests.finish(revision) && _visible) unawaited(_fetchStatus());
     }
   }
 
@@ -299,7 +385,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
     int? positionMs,
     int? volumePercent,
   }) async {
-    if (_isSendingAction) return;
+    if (_isSendingAction || !_visible) return;
     HapticFeedback.lightImpact();
     _pollTimer?.cancel();
 
@@ -311,7 +397,8 @@ class _SpotifyScreenState extends State<SpotifyScreen>
       positionMs: positionMs,
       volumePercent: volumePercent,
     );
-    _stateEpoch++;
+    final epoch = ++_stateEpoch;
+    bool current() => _visible && _stateEpoch == epoch;
 
     setState(() {
       _isSendingAction = true;
@@ -336,6 +423,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
         positionMs: positionMs,
         volumePercent: volumePercent,
       );
+      if (!current()) return;
       final status = res['status'] as String?;
       if (status == 'SUCCESS') {
         succeeded = true;
@@ -381,7 +469,7 @@ class _SpotifyScreenState extends State<SpotifyScreen>
         );
       }
     } catch (e) {
-      if (mounted) {
+      if (current()) {
         setState(() {
           _status = previousStatus;
           _localProgressMs = previousProgress;
@@ -394,16 +482,16 @@ class _SpotifyScreenState extends State<SpotifyScreen>
     } finally {
       if (mounted) {
         setState(() => _isSendingAction = false);
-        if (succeeded) {
+        if (succeeded && current()) {
           // Breve respiro para que Spotify Web API refleje el cambio de pista y cola
           if (action == 'next' || action == 'previous') {
             await Future<void>.delayed(const Duration(milliseconds: 350));
           }
-          if (mounted) {
+          if (current()) {
             await _fetchStatus(force: true);
           }
         }
-        if (mounted) {
+        if (current()) {
           _startTimers();
         }
       }

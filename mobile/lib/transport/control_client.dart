@@ -767,9 +767,12 @@ class RemoteControlClient {
       );
 
   /// Obtiene el estado completo de Spotify (pista actual, carátula, cola y letra cacheada).
-  Future<Map<String, dynamic>> getSpotifyStatus() async => await sendCommand(
+  Future<Map<String, dynamic>> getSpotifyStatus(
+          {bool Function()? lyricsVisible}) async =>
+      await sendCommand(
         commandId: 'SPOTIFY_STATUS',
-        payload: {},
+        sessionValid: lyricsVisible,
+        payload: {if (lyricsVisible != null) 'include_lyrics': true},
         timeout: const Duration(seconds: 10),
       );
 
