@@ -52,6 +52,7 @@ void main() {
   testWidgets(
       'Dos pulsaciones envían una pista y una respuesta de otra sesión se descarta',
       (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final client = _QueueClient();
     await tester.binding.setSurfaceSize(const Size(600, 1000));
     addTearDown(() => tester.binding.setSurfaceSize(null));

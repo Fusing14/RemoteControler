@@ -33,6 +33,7 @@ void main() {
   testWidgets(
       'Spotify cubierto, desconectado o en segundo plano no pide letras',
       (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final lateReply = Completer<Map<String, dynamic>>();
     final client = _Client()..pending = lateReply;
     final nav = GlobalKey<NavigatorState>();
