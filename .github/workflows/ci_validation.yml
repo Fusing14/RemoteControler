@@ -175,6 +175,7 @@ jobs:
                   "tests/test_quick_settings.py",
                   "tests/test_discord_rpc.py",
                   "tests/test_spotify_controller.py",
+                  "tests/test_spotify_queue_track.py",
                   "tests/test_windows_notifications.py",
                   "tests/test_realtime_performance.py",
                   "tests/test_ux_and_new_screens.py",

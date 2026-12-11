@@ -35,9 +35,9 @@ El job falla con error explicativo si detecta:
 3. Un módulo excluido que ya no existe en disco.
 4. Duplicados dentro o entre categorías.
 
-### Clasificación vigente (26 módulos)
+### Clasificación vigente (27 módulos)
 - **Seguros e incluidos — Categoría A (3):** `test_canonical.py`, `test_protocol.py`, `test_panel_controls.py`.
-- **Dependientes de Windows, aislados con `tmp_path`/mocks e incluidos — Categoría B (20):** `test_audit.py`, `test_host_entrypoints.py`, `test_removed_unlock.py`, `test_nonce_admission.py`, `test_storage.py`, `test_dispatcher.py`, `test_handlers.py`, `test_server.py`, `test_security_hardening.py`, `test_zero_trust_audit.py`, `test_tls_startup.py`, `test_port_recovery.py`, `test_web_panel.py`, `test_updater.py`, `test_quick_settings.py`, `test_discord_rpc.py`, `test_spotify_controller.py`, `test_windows_notifications.py`, `test_realtime_performance.py`, `test_ux_and_new_screens.py`.
+- **Dependientes de Windows, aislados con `tmp_path`/mocks e incluidos — Categoría B (21):** `test_audit.py`, `test_host_entrypoints.py`, `test_removed_unlock.py`, `test_nonce_admission.py`, `test_storage.py`, `test_dispatcher.py`, `test_handlers.py`, `test_server.py`, `test_security_hardening.py`, `test_zero_trust_audit.py`, `test_tls_startup.py`, `test_port_recovery.py`, `test_web_panel.py`, `test_updater.py`, `test_quick_settings.py`, `test_discord_rpc.py`, `test_spotify_controller.py`, `test_spotify_queue_track.py`, `test_windows_notifications.py`, `test_realtime_performance.py`, `test_ux_and_new_screens.py`.
 - **Excluidos por efectos sobre sistema o hardware — Categoría C (2):**
   - `tests/test_major_update.py`: acceso directo real en Escritorio, autoarranque real en Registro y enumeración real de procesos interactivos.
   - `tests/test_new_features.py`: captura real de pantalla (`mss`), webcam real (OpenCV), ventanas GUI reales (`primary`) y terminación real de subprocesos (`APP_CLOSE`).
