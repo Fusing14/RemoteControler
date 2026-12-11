@@ -5,6 +5,9 @@ import 'package:flutter/services.dart';
 import '../../crypto/key_manager.dart';
 import '../../protocol/envelope_builder.dart';
 import '../../services/microphone_session.dart';
+import '../../services/control_target.dart';
+import '../../services/deck_actions.dart';
+import '../../services/favorite_apps_service.dart';
 import '../../services/flutter_updater_adapter.dart';
 import '../../services/pairing_client.dart';
 import '../../services/saved_hosts_service.dart';
@@ -15,6 +18,7 @@ import '../widgets/app_background.dart';
 import '../widgets/deck/deck_dialogs.dart';
 import '../widgets/deck/deck_header.dart';
 import '../widgets/deck/deck_media_controls.dart';
+import '../widgets/deck/power_sheet.dart';
 import '../widgets/deck/deck_system_grid.dart';
 import '../widgets/deck/deck_tools_grid.dart';
 import '../widgets/notification_settings_sheet.dart';
@@ -67,8 +71,24 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
   int _tab = 0;
   String _hostName = '';
   int _clientGeneration = 0;
+  int _installedGeneration = -1;
+  Future<List<FavoriteApp>>? _favorites;
+  String? _favoritesHost;
+  Future<List<FavoriteApp>> _loadFavorites(String host) {
+    if (_favoritesHost != host || _favorites == null) {
+      _favoritesHost = host;
+      _favorites = FavoriteAppsService(storage: widget.pairingClient.storage)
+          .getFavorites(host);
+    }
+    return _favorites!;
+  }
+
+  bool get _ready =>
+      _controlClient?.isConnected == true &&
+      _installedGeneration == _clientGeneration;
   String get _displayHost => _hostName.isEmpty ? _currentEndpoint : _hostName;
-  bool _isPlaying = true;
+  final _playback = PlaybackToggle();
+  bool _powerOpen = false;
 
   // Estado del micrófono (Intercom de baja latencia con jitter buffer acotado)
   late final _mic = MicrophoneSession(
@@ -94,6 +114,8 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
     _currentEndpoint = widget.hostEndpoint;
     _currentHostId = widget.hostEndpoint;
     WidgetsBinding.instance.addObserver(this);
+    StandbyController.notifier.addListener(_standbyChanged);
+    _standbyChanged();
     _savedHostsService.ensureInitialized().then((_) async {
       final active = await _savedHostsService.getActiveHost();
       if (active != null && mounted && active.endpoint == _currentEndpoint) {
@@ -169,6 +191,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
     }
 
     setState(() {
+      _installedGeneration = generation;
       _controlClient = client;
       _connectionState = client.state;
     });
@@ -239,11 +262,17 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
     _updateTimer?.cancel();
     _disposing = true;
     unawaited(_mic.stop());
+    StandbyController.notifier.removeListener(_standbyChanged);
     WidgetsBinding.instance.removeObserver(this);
     _stateSubscription?.cancel();
     PcNotificationHub.detachClient(_controlClient);
     _controlClient?.dispose();
     super.dispose();
+  }
+
+  void _standbyChanged() {
+    unawaited(
+        _mic.setStandby(StandbyController.notifier.value.isStandbyActive));
   }
 
   Future<void> _toggleMic() async {
@@ -253,14 +282,15 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
     }
     if (_mic.phase == MicPhase.error && !await _mic.stop()) return;
     final client = _controlClient;
-    if (client == null || !client.isConnected) return;
+    if (!_ready || client == null || !client.isConnected) return;
+    final target = _captureTarget();
     await _mic.start(
       valid: () =>
           _tab == 1 &&
+          !StandbyController.notifier.value.isStandbyActive &&
           mounted &&
           !_disposing &&
-          identical(client, _controlClient) &&
-          client.isConnected &&
+          _isCurrent(target) &&
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
       permission: () async =>
           await _micMethodChannel.invokeMethod<bool>('requestPermission') ??
@@ -292,16 +322,6 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _ensureClientReady() async {
-    if (_controlClient == null) {
-      final km = widget.keyManager ?? widget.pairingClient.keyManager;
-      await km.ensureInitialized();
-      if (_controlClient == null) {
-        await _initControlClient();
-      }
-    }
-  }
-
   void _showErrorSnack(Object error) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -317,53 +337,113 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
     );
   }
 
+  ControlTarget _captureTarget() => ControlTarget(
+      _currentHostId, _clientGeneration, _controlClient?.sessionIdentity);
+
+  bool _isCurrent(ControlTarget target) =>
+      mounted &&
+      _ready &&
+      target.matches(
+          _currentHostId, _clientGeneration, _controlClient?.sessionIdentity);
+
   Future<void> _sendCommand(
       String commandId, Map<String, dynamic> payload) async {
-    await _ensureClientReady();
+    final client = _controlClient;
+    if (client == null || !_ready) {
+      _showErrorSnack('Se necesita una conexión activa.');
+      return;
+    }
+    final target = _captureTarget();
+    bool valid() => _isCurrent(target);
     try {
-      final res = await _controlClient!.sendCommand(
-        commandId: commandId,
-        payload: payload,
-      );
-      if (res['status'] != 'SUCCESS') {
-        throw Exception(res['message'] ?? 'Comando rechazado por el Host.');
-      }
-    } catch (e) {
-      _showErrorSnack(e);
-      rethrow;
+      final result = await client.sendCommand(
+          commandId: commandId, payload: payload, sessionValid: valid);
+      if (valid() && result['status'] != 'SUCCESS')
+        _showErrorSnack('El Host rechazó la operación.');
+    } catch (_) {
+      if (valid()) _showErrorSnack('No se pudo confirmar la operación.');
     }
   }
 
-  Future<void> _mediaPrevious() async {
-    await _ensureClientReady();
-    try {
-      await _controlClient!.mediaPrevious();
-    } catch (e) {
-      _showErrorSnack(e);
-      rethrow;
-    }
-  }
+  Future<void> _mediaPrevious() => _sendCommand('MEDIA_PREVIOUS', {});
 
   Future<void> _mediaPlayPause() async {
-    setState(() => _isPlaying = !_isPlaying);
-    await _ensureClientReady();
-    try {
-      await _controlClient!.mediaPlayPause();
-    } catch (e) {
-      _showErrorSnack(e);
-      rethrow;
+    final client = _controlClient;
+    if (!_ready || client == null || !client.isConnected) {
+      _showErrorSnack('Se necesita una conexión activa.');
+      return;
+    }
+    final session = client.sessionIdentity;
+    if (session == null) return;
+    final target = _captureTarget();
+    bool valid() => _isCurrent(target);
+    final outcome = await _playback.request(session, valid, () async {
+      final reply = await client.sendCommand(
+          commandId: 'MEDIA',
+          payload: {'action': 'PLAY_PAUSE'},
+          sessionValid: valid);
+      return reply['status'] == 'SUCCESS';
+    }, () {
+      if (mounted) setState(() {});
+    });
+    if (!valid()) return;
+    if (outcome == ToggleResult.accepted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content:
+              Text('Comando aceptado. Estado del reproductor desconocido.')));
+    } else if (outcome == ToggleResult.failed) {
+      _showErrorSnack('No se pudo confirmar la operación.');
     }
   }
 
-  Future<void> _mediaNext() async {
-    await _ensureClientReady();
+  Future<void> _openPower() async {
+    final client = _controlClient;
+    if (!_ready || client == null || !client.isConnected) {
+      _showErrorSnack('Conecta el PC para usar Energía.');
+      return;
+    }
+    final target = _captureTarget();
+    final name = _displayHost;
+    bool valid() => _isCurrent(target);
+    if (_powerOpen) return;
+    _powerOpen = true;
     try {
-      await _controlClient!.mediaNext();
-    } catch (e) {
-      _showErrorSnack(e);
-      rethrow;
+      await confirmPowerAction<PowerChoice>(
+          () => showModalBottomSheet<PowerChoice>(
+              context: context, builder: (_) => PowerSheet(host: name)),
+          (action) => showDialog<bool>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                    title: Text('${action.label} · $name'),
+                    content: Text(action.consequence),
+                    actions: [
+                      TextButton(
+                          onPressed: () => Navigator.pop(ctx, false),
+                          child: const Text('Cancelar')),
+                      FilledButton(
+                          onPressed: () => Navigator.pop(ctx, true),
+                          child: Text(action.label)),
+                    ],
+                  )),
+          valid, (action) async {
+        final result = await client
+            .sendCommand(commandId: 'SYS_POWER', sessionValid: valid, payload: {
+          'action': action.command,
+          if (action != PowerChoice.lock)
+            'force':
+                action == PowerChoice.reboot || action == PowerChoice.shutdown
+        });
+        if (valid() && result['status'] != 'SUCCESS')
+          _showErrorSnack('El Host rechazó la operación.');
+      });
+    } catch (_) {
+      if (valid()) _showErrorSnack('Resultado de energía desconocido.');
+    } finally {
+      _powerOpen = false;
     }
   }
+
+  Future<void> _mediaNext() => _sendCommand('MEDIA_NEXT', {});
 
   Future<void> _fetchHostInfo() async {
     final client = _controlClient;
@@ -471,6 +551,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _handleSettingsMenuAction(String value) async {
+    if (!await _mic.stop() || !mounted) return;
     if (value == 'wallpaper') {
       WallpaperSettingsSheet.show(context);
     } else if (value == 'notifications') {
@@ -523,8 +604,11 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
   void _pushIfReady(Widget Function(RemoteControlClient client) builder) async {
     if (!await _mic.stop() || !mounted) return;
     final client = _controlClient;
-    if (client == null) return;
-    Navigator.of(context).push(
+    if (client == null || _installedGeneration != _clientGeneration) {
+      _showErrorSnack('Conexión no disponible.');
+      return;
+    }
+    await Navigator.of(context).push(
       AppPageRoute(
           builder: (routeContext) => Scaffold(
                 body: SafeArea(
@@ -537,7 +621,9 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                       label: Text(
                           '$_displayHost · ${connectionLabel(state.data ?? client.state)}'),
                       onPressed: () {
-                        Navigator.of(routeContext).pop();
+                        final deckRoute = ModalRoute.of(context);
+                        Navigator.of(routeContext).popUntil(
+                            (route) => route == deckRoute || route.isFirst);
                         _openHostsManager();
                       },
                     ),
@@ -546,6 +632,7 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                 ])),
               )),
     );
+    if (mounted) setState(() => _favorites = null);
   }
 
   @override
@@ -564,7 +651,9 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
         final isLandscape = constraints.maxWidth > constraints.maxHeight;
         final gridColumns =
             constraints.maxWidth >= 860 ? 4 : (isLandscape ? 3 : 2);
-        final gridAspectRatio = isLandscape ? 1.75 : 1.38;
+        final scale = MediaQuery.textScalerOf(context).scale(1);
+        final gridAspectRatio =
+            (isLandscape ? 1.75 : 1.38) / scale.clamp(1.0, 3.0);
 
         return AppBackground(
           child: Scaffold(
@@ -615,48 +704,12 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                           ),
                         ),
 
-                        // 1. Sección Control Remoto y Herramientas
-                        if (_tab == 1)
-                          DeckToolsGrid(
-                            isLandscape: isLandscape,
-                            gridColumns: gridColumns,
-                            gridAspectRatio: gridAspectRatio,
-                            onOpenInputPad: () => _pushIfReady(
-                              (client) => InputPadScreen(controlClient: client),
-                            ),
-                            onOpenAudioMixer: () => _pushIfReady(
-                              (client) =>
-                                  AudioMixerScreen(controlClient: client),
-                            ),
-                            onOpenSystemMonitor: () => _pushIfReady(
-                              (client) => SystemMonitorScreen(
-                                controlClient: client,
-                                storage: widget.pairingClient.storage,
-                                hostId: activeHostId,
-                              ),
-                            ),
-                            onOpenSpotify: () => _pushIfReady(
-                              (client) => SpotifyScreen(controlClient: client),
-                            ),
-                            onOpenDiscord: () => _pushIfReady(
-                              (client) => DiscordScreen(controlClient: client),
-                            ),
-                            onOpenApps: () => _pushIfReady(
-                              (client) => AppsScreen(
-                                controlClient: client,
-                                storage: widget.pairingClient.storage,
-                                hostId: activeHostId,
-                              ),
-                            ),
-                          ),
-
-                        SizedBox(height: isLandscape ? 14 : 20),
-
                         // 2. Sección Multimedia
                         if (_tab == 0)
                           DeckMediaControls(
                             isLandscape: isLandscape,
-                            isPlaying: _isPlaying,
+                            pending: _playback
+                                .pendingFor(_controlClient?.sessionIdentity),
                             onPrevious: _mediaPrevious,
                             onPlayPause: _mediaPlayPause,
                             onNext: _mediaNext,
@@ -667,6 +720,48 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                             onVolumeDown: () => _sendCommand(
                                 'MEDIA', {'action': 'VOLUME_DOWN'}),
                           ),
+
+                        SizedBox(height: isLandscape ? 14 : 20),
+
+                        // 1. Sección Control Remoto y Herramientas
+                        DeckToolsGrid(
+                          integrations: _tab == 0,
+                          isLandscape: isLandscape,
+                          gridColumns: gridColumns,
+                          gridAspectRatio: gridAspectRatio,
+                          onOpenInputPad: () => _pushIfReady(
+                            (client) => InputPadScreen(controlClient: client),
+                          ),
+                          onOpenAudioMixer: () => _pushIfReady(
+                            (client) => AudioMixerScreen(controlClient: client),
+                          ),
+                          onOpenSystemMonitor: () => _pushIfReady(
+                            (client) => SystemMonitorScreen(
+                              controlClient: client,
+                              storage: widget.pairingClient.storage,
+                              hostId: activeHostId,
+                              onProcesses: () => _pushIfReady((current) =>
+                                  AppsScreen(
+                                      controlClient: current,
+                                      storage: widget.pairingClient.storage,
+                                      hostId: activeHostId,
+                                      initialTabIndex: 1)),
+                            ),
+                          ),
+                          onOpenSpotify: () => _pushIfReady(
+                            (client) => SpotifyScreen(controlClient: client),
+                          ),
+                          onOpenDiscord: () => _pushIfReady(
+                            (client) => DiscordScreen(controlClient: client),
+                          ),
+                          onOpenApps: () => _pushIfReady(
+                            (client) => AppsScreen(
+                              controlClient: client,
+                              storage: widget.pairingClient.storage,
+                              hostId: activeHostId,
+                            ),
+                          ),
+                        ),
 
                         SizedBox(height: isLandscape ? 14 : 20),
 
@@ -697,32 +792,30 @@ class _DeckScreenState extends State<DeckScreen> with WidgetsBindingObserver {
                                   CameraViewerScreen(controlClient: client),
                             ),
                             onToggleMic: _toggleMic,
-                            onLockPc: () =>
-                                _sendCommand('SYS_POWER', {'action': 'LOCK'}),
-                            onSleepPc: () => _sendCommand(
-                              'SYS_POWER',
-                              {'action': 'SLEEP', 'force': false},
-                            ),
-                            onRebootPc: () => showDeckCriticalConfirmDialog(
-                              context,
-                              title: 'Reiniciar PC',
-                              message:
-                                  '¿Confirmas reiniciar el equipo de inmediato?',
-                              onConfirm: () => _sendCommand(
-                                'SYS_POWER',
-                                {'action': 'REBOOT', 'force': true},
-                              ),
-                            ),
-                            onShutdownPc: () => showDeckCriticalConfirmDialog(
-                              context,
-                              title: 'Apagar PC',
-                              message: '¿Confirmas el apagado del PC?',
-                              onConfirm: () => _sendCommand(
-                                'SYS_POWER',
-                                {'action': 'SHUTDOWN', 'force': true},
-                              ),
-                            ),
                           ),
+                        if (_tab == 0)
+                          FutureBuilder<List<FavoriteApp>>(
+                            key: ValueKey(activeHostId),
+                            future: _loadFavorites(activeHostId),
+                            builder: (_, state) =>
+                                Wrap(spacing: 8, runSpacing: 8, children: [
+                              for (final fav
+                                  in state.data ?? const <FavoriteApp>[])
+                                ActionChip(
+                                    label: Text(fav.name),
+                                    avatar: Icon(
+                                        fav.isWeb ? Icons.public : Icons.apps),
+                                    onPressed: _ready
+                                        ? () => _sendCommand(fav.commandId,
+                                            fav.toLaunchPayload())
+                                        : null),
+                            ]),
+                          ),
+                        if (_tab == 0)
+                          ListTile(
+                              leading: const Icon(Icons.power_settings_new),
+                              title: const Text('Energía'),
+                              onTap: _openPower),
                         const SizedBox(height: 18),
                       ]),
                     ),

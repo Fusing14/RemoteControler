@@ -95,8 +95,50 @@ Base `9c822cb`. Cada fila cuenta una operación o familia de gestos del componen
 | AND-089 | Ver CPU RAM y GPU | SystemMonitorScreen | sesión | Herramientas → Monitor | Recorrido de aceptación con fixture y dispositivo | Inventariada |
 | AND-090 | Pausar o reanudar lectura | SystemMonitorScreen | sesión | Herramientas → Monitor | Recorrido de aceptación con fixture y dispositivo | Inventariada |
 | AND-091 | Refrescar | SystemMonitorScreen | sesión | Herramientas → Monitor | Recorrido de aceptación con fixture y dispositivo | Inventariada |
-| AND-092 | Preferencias de métricas | SystemMonitorScreen | sesión | Herramientas → Monitor | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-092 | Consultar métricas de red y abrir procesos | SystemMonitorScreen | sesión | Herramientas → Monitor | Recorrido de aceptación con fixture y dispositivo | Inventariada |
 | AND-093 | Volumen maestro | AudioMixerScreen | sesiones de audio | Herramientas → Mezclador | Recorrido de aceptación con fixture y dispositivo | Inventariada |
 | AND-094 | Volumen por aplicación | AudioMixerScreen | sesiones de audio | Herramientas → Mezclador | Recorrido de aceptación con fixture y dispositivo | Inventariada |
 | AND-095 | Silenciar o activar audio | AudioMixerScreen | sesiones de audio | Herramientas → Mezclador | Recorrido de aceptación con fixture y dispositivo | Inventariada |
 | AND-096 | Refrescar sesiones | AudioMixerScreen | sesiones de audio | Herramientas → Mezclador | Recorrido de aceptación con fixture y dispositivo | Inventariada |
+| AND-097 | Fijar y desfijar | Aplicaciones y favoritos | Herramienta abierta | Aplicaciones y favoritos | Recorrido de aceptación | Inventariada |
+| AND-098 | Seleccionar varios favoritos | Aplicaciones y favoritos | Herramienta abierta | Aplicaciones y favoritos | Recorrido de aceptación | Inventariada |
+| AND-099 | Cancelar selección | Aplicaciones y favoritos | Herramienta abierta | Aplicaciones y favoritos | Recorrido de aceptación | Inventariada |
+| AND-100 | Reordenar mediante arrastre | Aplicaciones y favoritos | Herramienta abierta | Aplicaciones y favoritos | Recorrido de aceptación | Inventariada |
+| AND-101 | Eliminar selección | Aplicaciones y favoritos | Herramienta abierta | Aplicaciones y favoritos | Recorrido de aceptación | Inventariada |
+| AND-102 | Abrir URL | Aplicaciones y favoritos | Herramienta abierta | Aplicaciones y favoritos | Recorrido de aceptación | Inventariada |
+| AND-103 | Mostrar procesos de fondo | Aplicaciones y favoritos | Herramienta abierta | Aplicaciones y favoritos | Recorrido de aceptación | Inventariada |
+| AND-104 | Filtrar juegos por plataforma | Aplicaciones y favoritos | Herramienta abierta | Aplicaciones y favoritos | Recorrido de aceptación | Inventariada |
+| AND-105 | Cambiar sensibilidad | Touchpad | Herramienta abierta | Touchpad | Recorrido de aceptación | Inventariada |
+| AND-106 | Cambiar cámara | Cámara | Herramienta abierta | Cámara | Recorrido de aceptación | Inventariada |
+| AND-107 | Zoom y restablecimiento | Cámara | Herramienta abierta | Cámara | Recorrido de aceptación | Inventariada |
+| AND-108 | Elegir imagen | Ajustes de fondo | Herramienta abierta | Ajustes de fondo | Recorrido de aceptación | Inventariada |
+| AND-109 | Oscurecimiento | Ajustes de fondo | Herramienta abierta | Ajustes de fondo | Recorrido de aceptación | Inventariada |
+| AND-110 | Desenfoque | Ajustes de fondo | Herramienta abierta | Ajustes de fondo | Recorrido de aceptación | Inventariada |
+| AND-111 | Restaurar fondo | Ajustes de fondo | Herramienta abierta | Ajustes de fondo | Recorrido de aceptación | Inventariada |
+| AND-112 | Activar o desactivar | Avisos | Herramienta abierta | Avisos | Recorrido de aceptación | Inventariada |
+| AND-113 | Duración estándar | Avisos | Herramienta abierta | Avisos | Recorrido de aceptación | Inventariada |
+| AND-114 | Duración en cola | Avisos | Herramienta abierta | Avisos | Recorrido de aceptación | Inventariada |
+| AND-115 | Probar notificación | Avisos | Herramienta abierta | Avisos | Recorrido de aceptación | Inventariada |
+| AND-116 | Calidad | Discord → Transmisión | Herramienta abierta | Discord → Transmisión | Recorrido de aceptación | Inventariada |
+| AND-117 | FPS | Discord → Transmisión | Herramienta abierta | Discord → Transmisión | Recorrido de aceptación | Inventariada |
+| AND-118 | Audio | Discord → Transmisión | Herramienta abierta | Discord → Transmisión | Recorrido de aceptación | Inventariada |
+| AND-119 | Supresión de ruido | Discord → Transmisión | Herramienta abierta | Discord → Transmisión | Recorrido de aceptación | Inventariada |
+| AND-120 | Cancelación de eco | Discord → Transmisión | Herramienta abierta | Discord → Transmisión | Recorrido de aceptación | Inventariada |
+| AND-121 | Silenciar micro | Discord → Transmisión | Herramienta abierta | Discord → Transmisión | Recorrido de aceptación | Inventariada |
+
+## Recorridos de aceptación
+
+| Vista | Jerarquía y acción principal | Casos para probar en el dispositivo |
+|---|---|---|
+| Mando | PC y conexión, multimedia, Spotify y Discord, favoritos del PC, Energía | Arranque normal y en horizontal, doble pulsación en play, error del Host, cambio de PC con favoritos diferentes |
+| Herramientas | Touchpad, mezclador, monitor, centro de control, pantalla, cámara y micro | Recorrer con TalkBack y texto al 200 %, confirmar que iniciar el micro requiere pulsación y que salir de la pestaña lo detiene |
+| Selector | Nombre guardado, estado y administración de equipos | Seleccionar A y B con nombres distintos, renombrar, escanear y reparar. Contrastar el estado con el canal de control |
+| Energía | Elegir operación y confirmar nombre y consecuencia | Cancelar cada operación. Simular pérdida de conexión y reconexión entre elección y confirmación con transporte inerte |
+| Spotify | Reproducción actual, transporte y cola, letras de la pista | Abrir, cubrir con otra ruta, volver, ir a segundo plano, cambiar de pista y observar el contador LRCLIB de prueba |
+| Cola | Nombre, artista, posición y selección en la fila | Pista duplicada, episodio y cambio de cuenta o dispositivo. Comparar pista actual y cola tras releer Spotify |
+| Discord | Voz, llamada entrante y participantes, controles de transmisión | Llamada entrante, mute, audio, cancelar y abrir configuración Go Live |
+| Touchpad y pantalla | Área de gesto y selector de PC compacto | Clic, doble clic, scroll, teclado, zoom, cambio de monitor, orientación y retorno |
+| Micrófono | Permiso, inicio, captura, detención y error | Denegar primero, conceder después, cerrar durante el permiso, desconectar, volver a primer plano y alternar equipos |
+| Aplicaciones, mezclador, monitor, cámara y ajustes | Controles especializados y retorno al mismo PC | Ejecutar cada fila del inventario con datos de prueba. Verificar controles condicionales y recuperación de error |
+
+Para dejar evidencia, guardar capturas reales de Mando y Herramientas en vertical y horizontal, Energía con el nombre del PC de prueba, y Spotify con cola vacía y con pistas. Repetir con letra ampliada y movimiento reducido. No incluir claves, códigos de vinculación ni información personal.
